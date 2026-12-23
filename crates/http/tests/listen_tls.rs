@@ -11,13 +11,14 @@ mod support;
 
 use std::io::{Read, Write};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sr_core::poll::TimerWaiter;
 use sr_h2::frame::PREFACE;
 use sr_http::listen::{Limits, TlsListener, DEFAULT_DRAIN};
-use sr_http::tls::{CertRegistry, CertSource, Identity, TlsSettings, DEFAULT_INTERVAL};
+use sr_http::tls::{CertRegistry, CertSource, Identity, Redacted, TlsSettings, DEFAULT_INTERVAL};
 use sr_rt::{ManualTimer, Runtime};
+use sr_tls::SelfSignedSpec;
 use sr_tls::{
     ClientSettings, ClientTls, PlainRead, Protocol, Rustls, TlsBackend, TlsSession, Version,
 };
@@ -37,25 +38,46 @@ fn start(bound: impl FnOnce(TlsListener) -> TlsListener) -> Listener {
 }
 
 fn listening(http2: bool, bound: impl FnOnce(TlsListener) -> TlsListener) -> Listener {
+    serving(http2, false, |files, _| files, bound)
+}
+
+/// A listener of the pair that `source` picks: the files written for the test, or another.
+fn serving(
+    http2: bool,
+    min_tls13: bool,
+    source: impl FnOnce(CertSource, &Certs) -> CertSource,
+    bound: impl FnOnce(TlsListener) -> TlsListener,
+) -> Listener {
     let runtime = Runtime::new(2).unwrap();
     let (dir, certs) = (Dir::new(), certs());
     let (cert_file, key_file) = dir.write(&certs);
     let settings = TlsSettings {
         name: "api".to_owned(),
-        source: CertSource::Files {
-            cert_file,
-            key_file,
-        },
-        min_tls13: false,
+        source: source(
+            CertSource::Files {
+                cert_file,
+                key_file,
+            },
+            &certs,
+        ),
+        min_tls13,
         http2,
     };
     let registry = Arc::new(CertRegistry::default());
+    // a generated certificate is dated from the start, and a client judges it by the real time
+    let started = match &settings.source {
+        CertSource::SelfSigned(_) => SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+        CertSource::Files { .. } | CertSource::Pem { .. } => 1_700_000_000,
+    };
     let identity = runtime
         .block_on(Identity::load(
             &runtime.handle(),
             settings,
             Arc::clone(&registry),
-            at(1_700_000_000),
+            at(started),
             logger().0,
         ))
         .unwrap();
@@ -242,25 +264,38 @@ struct Tls {
 
 impl Tls {
     fn connect(listener: &Listener, offered: &[Protocol]) -> Self {
+        let socket = listener.server.client().0;
+        Self::over(socket, &listener.certs.ca, offered, Version::Tls13).unwrap()
+    }
+
+    /// The handshake over `socket` of a client that trusts `ca` and speaks no version above `max`.
+    fn over(
+        socket: std::net::TcpStream,
+        ca: &[u8],
+        offered: &[Protocol],
+        max: Version,
+    ) -> std::io::Result<Self> {
         let config = Rustls
-            .client(&ClientSettings::new(
-                false,
-                &listener.certs.ca,
-                offered,
-                Version::Tls13,
-            ))
+            .client(&ClientSettings::new(false, ca, offered, max))
             .unwrap();
         let session = config.session("localhost").unwrap();
-        let socket = listener.server.client().0;
         let mut stream = Self { socket, session };
         while stream.session.is_handshaking() {
-            stream.push().unwrap();
+            stream.push()?;
             if stream.session.is_handshaking() {
-                stream.pull().unwrap();
+                stream.pull()?;
             }
         }
-        stream.push().unwrap();
-        stream
+        stream.push()?;
+        Ok(stream)
+    }
+
+    /// Sends `request` and gives back all that comes until the end.
+    fn answer(mut self, request: &[u8]) -> String {
+        self.write_all(request).unwrap();
+        let mut answer = String::new();
+        self.read_to_string(&mut answer).unwrap();
+        answer
     }
 
     fn push(&mut self) -> std::io::Result<()> {
@@ -424,4 +459,87 @@ fn an_h2_client_that_sends_no_preface_is_closed_after_ten_seconds() {
         drop(stream);
         listener.server.joined();
     }
+}
+
+#[test]
+fn a_client_of_tls_12_is_taken_unless_the_floor_is_tls_13() {
+    let cases = [
+        ("default minimum accepts a TLS 1.2 client", false, true),
+        ("minimum version 1.3 refuses a TLS 1.2 client", true, false),
+    ];
+    for (name, min_tls13, taken) in cases {
+        let listener = serving(true, min_tls13, |files, _| files, |tls| tls);
+        let socket = listener.server.client().0;
+        let both = [Protocol::H2, Protocol::Http11];
+        let stream = Tls::over(socket, &listener.certs.ca, &both, Version::Tls12);
+        assert_eq!(stream.is_ok(), taken, "{name}");
+        if let Ok(stream) = stream {
+            assert_eq!(stream.session.alpn(), Some(Protocol::H2), "{name}");
+            let mut client = support::h2::H2::start(stream, &[]);
+            client.get(1, "/");
+            assert_eq!(client.answers(1)[&1].body, b"ok", "{name}");
+        }
+        listener.server.until(|stats| stats.connections() == 0);
+        listener.server.joined();
+    }
+}
+
+#[test]
+fn a_full_set_of_young_handshakes_closes_none_for_the_clients_that_wait() {
+    let listener = start(|tls| tls.with_max_pending_handshakes(2));
+    let server = &listener.server;
+    // all are connected before the first of them says anything: the set is full and three wait
+    let sockets: Vec<_> = (0..5).map(|_| server.client().0).collect();
+    // the two handshake limits and the grace of the oldest
+    server.timer.wait_for_sleepers(3);
+    for (at, socket) in sockets.into_iter().enumerate() {
+        let stream = Tls::over(
+            socket,
+            &listener.certs.ca,
+            &[Protocol::Http11],
+            Version::Tls13,
+        )
+        .unwrap();
+        assert!(stream.answer(GET).ends_with("ok"), "client {at}");
+    }
+    assert_eq!(server.stats.handshake_failures(), 0);
+    listener.server.joined();
+}
+
+#[test]
+fn a_pair_given_as_secrets_is_served() {
+    let listener = serving(
+        false,
+        false,
+        |_, certs| CertSource::Pem {
+            cert: certs.cert.clone(),
+            key: Redacted::new(certs.key.clone()),
+        },
+        |tls| tls,
+    );
+    assert_eq!(listener.registry.snapshot()[0].source().name(), "env");
+    assert!(https(&listener, &listener.certs.ca, GET)
+        .unwrap()
+        .ends_with("ok"));
+    listener.server.joined();
+}
+
+#[test]
+fn a_client_that_pins_the_generated_certificate_reaches_the_listener() {
+    let spec = SelfSignedSpec::new("127.0.0.1", vec!["relay.test".to_owned()], None);
+    let listener = serving(false, false, |_, _| CertSource::SelfSigned(spec), |tls| tls);
+    let pinned = listener.registry.snapshot()[0].certificate().to_owned();
+    assert!(https(&listener, pinned.as_bytes(), GET)
+        .unwrap()
+        .ends_with("ok"));
+    listener.server.joined();
+}
+
+#[test]
+fn a_tls_connection_of_http1_sends_without_delay() {
+    let listener = start(|tls| tls);
+    let request = b"GET /peer HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n";
+    let answer = Tls::connect(&listener, &[Protocol::Http11]).answer(request);
+    assert!(answer.ends_with("127.0.0.1 true"), "{answer}");
+    listener.server.joined();
 }

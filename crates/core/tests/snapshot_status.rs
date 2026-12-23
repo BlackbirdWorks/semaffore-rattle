@@ -16,9 +16,11 @@ use support::run;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use seg_support::{segments_file, watch_pass};
 use seg_support::{ManualTicker, MemoryStore};
 use sr_config::SegmentsDocument;
 use sr_core::segments::{default_key, ConnStates, Due, SegmentSetup, Segments, Store};
+use sr_core::trace::Trace;
 use sr_rules::SegmentStatus;
 use sr_rules::{SegmentLookup, SegmentState};
 
@@ -39,7 +41,11 @@ fn rig(missing: &str, store: &Arc<MemoryStore>) -> Segments {
     let yaml = format!(
         "segments:\n  - {{name: sa, connection: a, mode: snapshot, missingKey: {missing}, onError: unknown, version: {{key: ver, interval: 1s}}}}\n"
     );
-    setup.build(&SegmentsDocument::from_yaml(&yaml).unwrap().segments)
+    setup.build(
+        &SegmentsDocument::from_yaml(&segments_file(&yaml))
+            .unwrap()
+            .segments,
+    )
 }
 
 /// How the store and the set got to the state a row asks about.
@@ -181,7 +187,12 @@ fn a_snapshot_answers_by_what_the_store_last_said() {
                     let _ = segments.watch_due("a", std::time::Duration::ZERO, &mut |_| {
                         std::time::Duration::ZERO
                     });
-                    assert_eq!(segments.watch_pass("a", Due::ALL).await, 1, "{}", row.name);
+                    assert_eq!(
+                        watch_pass(&segments, "a", Due::ALL, None).await,
+                        1,
+                        "{}",
+                        row.name
+                    );
                 }
                 Setup::Overdue => {
                     let _ = segments.watch_due("a", std::time::Duration::ZERO, &mut |_| {
@@ -192,7 +203,9 @@ fn a_snapshot_answers_by_what_the_store_last_said() {
                 }
                 Setup::NeverLoaded | Setup::FirstLoadFailed | Setup::Loaded | Setup::Missing => {}
             }
-            let got = segments.prefetch(&[("sa", row.id)]).await;
+            let got = segments
+                .prefetch_traced(&[("sa", row.id)], &Trace::off())
+                .await;
             let subject = sr_json::Value::String(row.id.to_owned());
             let have = (
                 got.state("sa", Some(&subject)),

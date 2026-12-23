@@ -9,6 +9,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use sr_core::poll::Waiter;
+use sr_core::refresh::Places;
 use sr_core::source::BoxFuture;
 use sr_core::usage::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
 use sr_rt::{Handle, Runtime, Semaphore};
@@ -235,4 +236,25 @@ pub fn logger() -> (sr_log::Logger, sr_log::Capture) {
         std::sync::Arc::new(capture.clone()),
     );
     (log, capture)
+}
+
+/// The places, among the first 64, with a pass that a call asked for and the poll loop has not begun.
+pub fn asked_places(places: &Places) -> Vec<usize> {
+    (0..64)
+        .filter(|place| places.get(*place).is_some_and(|gate| gate.is_asked()))
+        .collect()
+}
+
+/// A pass of the place `place` begins; nothing for a place that is not there.
+pub fn begin_place(places: &Places, place: usize) {
+    if let Some(refresher) = places.get(place) {
+        refresher.begin();
+    }
+}
+
+/// A pass of the place `place` ended, with the failures of every place by its number.
+pub fn end_place(places: &Places, place: usize, failures: &[usize]) {
+    if let Some(refresher) = places.get(place) {
+        refresher.end(failures.get(place).copied().unwrap_or(0) == 0);
+    }
 }

@@ -13,7 +13,7 @@
 mod seg_support;
 mod support;
 
-use seg_support::{run_single, Passes};
+use seg_support::{run_single, segments_file, Passes};
 use support::ManualWaiter;
 
 use std::collections::BTreeMap;
@@ -26,6 +26,7 @@ use sr_config::SegmentsDocument;
 use sr_core::poll::{run_meta_watch, MetaWatch};
 use sr_core::segments::{ConnStates, MetaRead, SdkMeta, SegmentSetup, Segments, Store};
 use sr_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
+use sr_core::trace::Trace;
 use sr_eval::Queries;
 use sr_rt::watch;
 use sr_rules::SegmentLookup;
@@ -59,7 +60,7 @@ fn setup(store: &Arc<MemoryStore>) -> SegmentSetup {
 
 /// Publish one flag set that uses the segments of `yaml`; the first read is the one the loader makes at build.
 async fn publish(registry: &Registry, setup: &SegmentSetup, yaml: &str) -> Arc<Segments> {
-    let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+    let doc = SegmentsDocument::from_yaml(&segments_file(yaml)).unwrap();
     let built = setup.build(&doc.segments);
     built.follow_meta().await;
     let handle = SegmentsHandle(Arc::new(built));
@@ -108,7 +109,7 @@ fn reads_of(store: &MemoryStore, key: &str) -> usize {
 }
 
 async fn ask(segments: &Segments, name: &str, id: &str) -> SegmentState {
-    let got = segments.prefetch(&[(name, id)]).await;
+    let got = segments.prefetch_traced(&[(name, id)], &Trace::off()).await;
     got.state(name, Some(&sr_json::Value::String(id.to_owned())))
 }
 
@@ -287,7 +288,7 @@ fn two_flag_sets_on_one_connection_each_read_on_their_own_schedule() {
         let handles: Vec<SegmentsHandle> = [FAST, SLOW]
             .iter()
             .map(|yaml| {
-                let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+                let doc = SegmentsDocument::from_yaml(&segments_file(yaml)).unwrap();
                 SegmentsHandle(Arc::new(setup.build(&doc.segments)))
             })
             .collect();
@@ -509,7 +510,9 @@ fn a_set_whose_refresh_fails_answers_stale_until_a_refresh_works() {
         let stale = |segments: Arc<Segments>| {
             let alice = alice.clone();
             async move {
-                let got = segments.prefetch(&[("s", "alice")]).await;
+                let got = segments
+                    .prefetch_traced(&[("s", "alice")], &Trace::off())
+                    .await;
                 (
                     got.state("s", Some(&alice)),
                     got.answer("s", Some(&alice)).status == SegmentStatus::Stale,

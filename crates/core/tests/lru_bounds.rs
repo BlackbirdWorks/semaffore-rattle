@@ -11,6 +11,8 @@
 mod seg_support;
 mod support;
 
+use seg_support::segments_file;
+
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -21,6 +23,7 @@ use sr_config::{Bootstrap, LruSettings, SegmentsDocument};
 use sr_core::poll::TimerWaiter;
 use sr_core::segments::{CallBound, Command, ConnStates, Reply, SegmentSetup, Store, StoreError};
 use sr_core::source::BoxFuture;
+use sr_core::trace::Trace;
 use sr_rules::SegmentLookup;
 use sr_rules::SegmentState::Member;
 
@@ -115,7 +118,7 @@ fn a_huge_cache_setting_is_not_allocated_up_front() {
             let yaml = format!(
                 "segments:\n  - {{name: big, connection: c, mode: lookup{lru}}}\n  - {{name: other, connection: c, mode: lookup}}\n"
             );
-            let definitions = SegmentsDocument::from_yaml(&yaml)
+            let definitions = SegmentsDocument::from_yaml(&segments_file(&yaml))
                 .map_or_else(|_| Vec::new(), |document| document.segments);
             let store: Arc<dyn Store> = Arc::new(All);
             let setup = SegmentSetup {
@@ -133,7 +136,9 @@ fn a_huge_cache_setting_is_not_allocated_up_front() {
                 ),
             };
             let segments = setup.build(&definitions);
-            let got = segments.prefetch(&[("big", "u"), ("other", "u")]).await;
+            let got = segments
+                .prefetch_traced(&[("big", "u"), ("other", "u")], &Trace::off())
+                .await;
             let id = seg_support::text("u");
             assert_eq!(
                 [got.state("big", Some(&id)), got.state("other", Some(&id))],

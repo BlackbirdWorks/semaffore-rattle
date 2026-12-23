@@ -18,9 +18,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use support::run;
 
+use seg_support::{segments_file, watch_pass};
 use seg_support::{ManualTicker, MemoryStore};
 use sr_config::SegmentsDocument;
 use sr_core::segments::{meta_key, MetaRead, SdkMeta, SegmentSetup, Segments, Store};
+use sr_core::trace::Trace;
 use sr_rules::SegmentState::{self, Member, NotMember};
 
 const SET: &str = "semaphore:segment:{s}";
@@ -39,12 +41,12 @@ fn rig(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
         lru: None,
         max_id: 0,
     };
-    let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+    let doc = SegmentsDocument::from_yaml(&segments_file(yaml)).unwrap();
     (setup.build(&doc.segments), clock)
 }
 
 async fn ask(segments: &Segments, name: &str, id: &str) -> SegmentState {
-    let got = segments.prefetch(&[(name, id)]).await;
+    let got = segments.prefetch_traced(&[(name, id)], &Trace::off()).await;
     sr_rules::SegmentLookup::state(&got, name, Some(&sr_json::Value::String(id.to_owned())))
 }
 
@@ -286,9 +288,7 @@ async fn pass(segments: &Segments) -> usize {
     let mut unread = 0_usize;
     for connection in segments.meta_connections() {
         unread = unread.saturating_add(
-            segments
-                .watch_pass(&connection, sr_core::segments::Due::ALL)
-                .await,
+            watch_pass(segments, &connection, sr_core::segments::Due::ALL, None).await,
         );
     }
     unread.saturating_add(segments.refresh().await)

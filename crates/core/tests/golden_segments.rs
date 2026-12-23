@@ -15,9 +15,10 @@ mod support;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use seg_support::{ManualTicker, MemoryStore};
+use seg_support::{segments_file, ManualTicker, MemoryStore};
 use sr_config::{Flags, Layout, SegmentsDocument};
 use sr_core::segments::{default_key, SegmentSetup, Segments, Store};
+use sr_core::trace::Trace;
 use sr_eval::{evaluate, Clock, Context, EvalInputs, PreparedFlag, Queries, SegmentStatus};
 use sr_json::{Map, Value};
 use sr_rules::EvalContext;
@@ -138,7 +139,11 @@ fn segments(members: &BTreeMap<String, Vec<String>>, down: bool) -> Segments {
   - {{name: err-unknown, connection: v, mode: lookup, onError: unknown}}
 "
     );
-    setup.build(&SegmentsDocument::from_yaml(&yaml).unwrap().segments)
+    setup.build(
+        &SegmentsDocument::from_yaml(&segments_file(&yaml))
+            .unwrap()
+            .segments,
+    )
 }
 
 fn text(line: &Value, name: &str) -> String {
@@ -181,7 +186,9 @@ fn segment_rules_agree_with_semaphore() {
             };
             let terms = queries.segment_terms(flag);
             let eval_ctx = EvalContext::new(&ctx.attributes, &ctx.key, ctx.anonymous);
-            let fetched = segs.prefetch_terms(&terms, &eval_ctx).await;
+            let fetched = segs
+                .prefetch_terms_traced(&terms, &eval_ctx, &Trace::off())
+                .await;
             let prepared = PreparedFlag::new(flag.clone(), &queries);
             let got = evaluate(&prepared, &name, &ctx, EvalInputs::new(&Epoch, &fetched));
             let status = match got.segment_status {

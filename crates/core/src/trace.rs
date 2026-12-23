@@ -7,7 +7,6 @@
 use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
 use std::fmt;
-use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -583,23 +582,6 @@ impl Drop for PassSpan {
     fn drop(&mut self) {
         self.clear();
     }
-}
-
-/// Run `work` inside a background root span when a tracer is set; the span ends with `failed` of the outcome.
-pub async fn traced<T, F>(
-    tracer: Option<&SharedTracer>,
-    component: Component,
-    operation: &str,
-    work: F,
-    failed: impl FnOnce(&T) -> bool,
-) -> T
-where
-    F: Future<Output = T>,
-{
-    let span = BackgroundSpan::start(tracer, component, operation, "");
-    let outcome = work.await;
-    span.finish(failed(&outcome));
-    outcome
 }
 
 /// RAII handle for a background root span.

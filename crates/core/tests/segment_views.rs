@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use seg_support::{checked_by_file, probe_store, refresh_held, segments_file, watch_pass};
 use seg_support::{logged_states, text, ManualTicker, MemoryStore};
 use sr_config::{Layout, MissingKey, SegmentsDocument};
 use sr_core::poll::Class;
@@ -143,10 +144,8 @@ fn written() -> SdkMeta {
 fn segments(store: &Arc<MemoryStore>, states: ConnStates) -> Segments {
     let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
     let setup = setup(shared, states);
-    let file = Arc::new(SegmentsDocument::from_yaml(DOCUMENT).unwrap());
-    setup
-        .build(&file.segments)
-        .checked_by_file(&setup, [&file, &file])
+    let file = Arc::new(SegmentsDocument::from_yaml(&segments_file(DOCUMENT)).unwrap());
+    checked_by_file(setup.build(&file.segments), &setup, [&file, &file])
 }
 
 #[test]
@@ -167,11 +166,9 @@ fn info_and_bindings_tell_the_state_of_the_held_sets() {
             bindings.add(segments);
             (bindings.live(), bindings.snapshots().get("v").copied())
         };
-        assert!(!segments.snapshots_ready());
         assert_eq!(counted(&segments), (1, Some(held(0, 0, 0, 3, 0))));
         assert_eq!(segments.follow_meta().await, 0);
         assert_eq!(segments.refresh().await, 0);
-        assert!(segments.snapshots_ready());
         assert_eq!(counted(&segments), (1, Some(held(2, 0, 1, 0, 2))));
         let state = |name: &str, source| SnapshotState {
             name: name.to_owned(),
@@ -201,7 +198,7 @@ fn info_and_bindings_tell_the_state_of_the_held_sets() {
 
         store.set_down(true);
         store.put_meta(&meta_key("", "written"), MetaRead::Failed);
-        assert_eq!(segments.watch_pass("v", Due::ALL).await, 5);
+        assert_eq!(watch_pass(&segments, "v", Due::ALL, None).await, 5);
         assert_eq!(segments.health("v"), (true, 3, 3));
         assert_eq!(counted(&segments), (1, Some(held(0, 3, 0, 0, 2))));
     });
@@ -215,12 +212,7 @@ fn a_pass_tells_each_failure_and_its_spans() {
         let segments = segments(&store, states);
         let recorder = Recorder::default();
         let tracer: SharedTracer = Arc::new(recorder.clone());
-        assert_eq!(
-            segments
-                .watch_pass_traced("v", Due::ALL, Some(&tracer))
-                .await,
-            0
-        );
+        assert_eq!(watch_pass(&segments, "v", Due::ALL, Some(&tracer)).await, 0);
         let connection = "semaphore.segment.connection=Str(\"v\")";
         assert_eq!(
             recorder.lines(),
@@ -229,19 +221,14 @@ fn a_pass_tells_each_failure_and_its_spans() {
                 format!("segments snapshot refresh {connection}"),
             ]
         );
-        assert_eq!(segments.refresh_held_traced(Some(&tracer)).await, 0);
+        assert_eq!(refresh_held(&segments, Some(&tracer)).await, 0);
         assert_eq!(
             recorder.lines(),
             [format!("segments hold refresh {connection}")]
         );
 
         store.set_down(true);
-        assert!(
-            segments
-                .watch_pass_traced("v", Due::ALL, Some(&tracer))
-                .await
-                > 0
-        );
+        assert!(watch_pass(&segments, "v", Due::ALL, Some(&tracer)).await > 0);
         assert!(recorder
             .lines()
             .iter()
@@ -252,7 +239,7 @@ fn a_pass_tells_each_failure_and_its_spans() {
             "a segment could not be refreshed, it keeps the last good set",
         ];
         assert_eq!(told.map(|line| log.lines_with(line)), [1, 1, 3]);
-        segments.watch_pass("v", Due::ALL).await;
+        watch_pass(&segments, "v", Due::ALL, None).await;
         assert_eq!(
             told.map(|line| log.lines_with(line)),
             [2, 1, 3],
@@ -335,12 +322,13 @@ fn the_watcher_is_due_after_its_spread_and_then_at_each_interval() {
             segments.watch_probe("v", at(1)).is_empty(),
             "asked once a second"
         );
-        assert!(segments.probe_store("v").await.is_empty());
+        assert!(probe_store(&segments, "v", None).await.is_empty());
         assert!(!segments.needs_probe("v"));
         assert!(!segments.awaiting_first_dial());
         segments.declare_uses();
         assert_eq!(store.declared_plans().len(), 1);
-        assert_eq!(segments.held_wait(), Some(Duration::ZERO));
+        assert_eq!(refresh_held(&segments, None).await, 0);
+        assert_eq!(store.set_reads(), 1, "due at once");
     });
 }
 
@@ -541,7 +529,7 @@ fn static_and_rejected_definitions_answer_without_a_store() {
             ("lost", "alice"),
             ("x", "a"),
         ];
-        let got = segments.prefetch(&wanted).await;
+        let got = segments.prefetch_traced(&wanted, &Trace::off()).await;
         let told = wanted.map(|(name, id)| {
             let answer = sr_rules::SegmentLookup::answer(&got, name, Some(&text(id)));
             (answer.state, answer.status)

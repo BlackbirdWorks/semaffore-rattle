@@ -6,8 +6,8 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use sr_core::trace::{
-    traced, Attr, BackgroundSpan, Child, Component, Parent, PassTrace, ServerStart, SharedTracer,
-    Span, SpanEnd, SpanKind, SpanLink, Trace, Tracer,
+    Attr, BackgroundSpan, Child, Component, Parent, PassTrace, ServerStart, SharedTracer, Span,
+    SpanEnd, SpanKind, SpanLink, Trace, Tracer,
 };
 use support::run;
 
@@ -243,27 +243,18 @@ fn a_span_that_does_not_record_is_not_told_the_costly_values() {
 }
 
 #[test]
-fn traced_work_runs_in_a_root_span() {
-    run(|_| async {
-        let (tracer, seen) = recording(true);
-        let got = traced(
-            Some(&tracer),
-            Component::Segments,
-            "refresh",
-            async { 7 },
-            |n| *n > 1,
-        )
-        .await;
-        assert_eq!(got, 7);
-        assert_eq!(
-            told(&seen),
-            [
-                "start segments refresh",
-                "segments refresh fail ",
-                "segments refresh end failed=false",
-            ]
-        );
-    });
+fn a_failed_background_span_tells_it_and_ends() {
+    let (tracer, seen) = recording(true);
+    let span = BackgroundSpan::start(Some(&tracer), Component::Segments, "refresh", "");
+    span.finish(true);
+    assert_eq!(
+        told(&seen),
+        [
+            "start segments refresh",
+            "segments refresh fail ",
+            "segments refresh end failed=false",
+        ]
+    );
 }
 
 #[test]

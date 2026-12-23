@@ -18,7 +18,7 @@ use sr_core::poll::Waiter;
 use sr_core::ratelimit::{Elapsed, Monotonic};
 use sr_core::refresh::{RefreshError, Refresher};
 use sr_rt::{yield_now, Handle, JoinHandle, ManualTimer, Race2, ThreadTimer, Timer};
-use support::ManualWaiter;
+use support::{asked_places, begin_place, end_place, ManualWaiter};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -129,7 +129,8 @@ fn rig(handle: &Handle, interval: Duration) -> Rig {
 impl Rig {
     fn call(&self) -> JoinHandle<Result<(), RefreshError>> {
         let refresher = self.refresher.clone();
-        self.handle.spawn(async move { refresher.refresh().await })
+        self.handle
+            .spawn(async move { refresher.refresh_for(None).await })
     }
 
     /// Let the call get as far as it goes: to its wait for the interval, or to its ask.
@@ -275,17 +276,17 @@ impl Rig {
 fn begin_tells_whether_a_call_asked_for_the_pass() {
     support::run_single(|handle| async move {
         let rig = rig(&handle, SECOND);
-        assert!(!rig.refresher.begin(), "a pass of the schedule");
+        assert!(!rig.refresher.begin().0, "a pass of the schedule");
         rig.refresher.end(true);
         let call = rig.call();
         while !rig.pending_ask().await {
             yield_now().await;
         }
-        assert!(rig.refresher.begin(), "the pass that answers the call");
+        assert!(rig.refresher.begin().0, "the pass that answers the call");
         assert!(!rig.refresher.is_asked());
         rig.refresher.end(true);
         assert_eq!(call.await.unwrap(), Ok(()));
-        assert!(!rig.refresher.begin(), "the ask was taken");
+        assert!(!rig.refresher.begin().0, "the ask was taken");
         ended(&handle, 1).await;
     });
 }
@@ -311,7 +312,10 @@ fn stopping_ends_the_waiting_calls() {
         }
         rig.refresher.stop();
         assert_eq!(call.await.unwrap(), Err(RefreshError::Stopped));
-        assert_eq!(rig.refresher.refresh().await, Err(RefreshError::Stopped));
+        assert_eq!(
+            rig.refresher.refresh_for(None).await,
+            Err(RefreshError::Stopped)
+        );
         ended(&handle, 1).await;
     });
 }
@@ -384,9 +388,9 @@ fn checks_asked_at_once_all_end_while_the_map_is_replaced() {
                     .into_iter()
                     .collect(),
                 );
-                for place in gate.places.asked_places() {
-                    gate.places.begin(place);
-                    gate.places.end(place, &[0, 0]);
+                for place in asked_places(&gate.places) {
+                    begin_place(&gate.places, place);
+                    end_place(&gate.places, place, &[0, 0]);
                 }
                 yield_now().await;
             }
@@ -434,12 +438,12 @@ fn ask(
 ) -> JoinHandle<Result<(), RefreshError>> {
     let places = Arc::clone(places);
     let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
-    handle.spawn(async move { places.refresh(&names).await })
+    handle.spawn(async move { places.refresh_for(&names, None).await })
 }
 
 /// Let the loop see the asks that were made: the places that have a pass asked and not begun.
 async fn asked(places: &sr_core::refresh::Places, want: &[usize]) {
-    while places.asked_places() != want {
+    while asked_places(places) != want {
         yield_now().await;
     }
 }
@@ -450,10 +454,10 @@ fn an_ask_for_one_flag_set_looks_only_at_its_place() {
         let (places, _clock, _waiter) = places(&handle, SECOND);
         let call = ask(&handle, &places, &["a"]);
         asked(&places, &[0]).await;
-        places.begin(0);
-        places.end(0, &[0, 0]);
+        begin_place(&places, 0);
+        end_place(&places, 0, &[0, 0]);
         assert_eq!(call.await.unwrap(), Ok(()));
-        assert!(places.asked_places().is_empty(), "place 1 was not asked");
+        assert!(asked_places(&places).is_empty(), "place 1 was not asked");
         ended(&handle, 1).await;
     });
 }
@@ -466,12 +470,12 @@ fn asks_for_two_places_do_not_wait_for_each_other() {
         let second = ask(&handle, &places, &["b"]);
         asked(&places, &[0, 1]).await;
         assert_eq!(waiter.waits(), 0, "neither waits for an interval");
-        places.begin(1);
-        places.end(1, &[0, 0]);
+        begin_place(&places, 1);
+        end_place(&places, 1, &[0, 0]);
         assert_eq!(second.await.unwrap(), Ok(()), "b ended before a began");
         assert!(!first.is_finished());
-        places.begin(0);
-        places.end(0, &[0, 0]);
+        begin_place(&places, 0);
+        end_place(&places, 0, &[0, 0]);
         assert_eq!(first.await.unwrap(), Ok(()));
         ended(&handle, 1).await;
     });
@@ -483,8 +487,8 @@ fn the_interval_is_the_interval_of_a_place() {
         let (places, _clock, waiter) = places(&handle, SECOND);
         let first = ask(&handle, &places, &["a"]);
         asked(&places, &[0]).await;
-        places.begin(0);
-        places.end(0, &[0, 0]);
+        begin_place(&places, 0);
+        end_place(&places, 0, &[0, 0]);
         first.await.unwrap().unwrap();
         // a again inside its interval waits; b has an interval of its own and asks at once
         let again = ask(&handle, &places, &["a"]);
@@ -492,13 +496,13 @@ fn the_interval_is_the_interval_of_a_place() {
             yield_now().await;
         }
         assert!(
-            places.asked_places().is_empty(),
+            asked_places(&places).is_empty(),
             "a waits for the end of its interval"
         );
         let other = ask(&handle, &places, &["b"]);
         asked(&places, &[1]).await;
-        places.begin(1);
-        places.end(1, &[0, 0]);
+        begin_place(&places, 1);
+        end_place(&places, 1, &[0, 0]);
         other.await.unwrap().unwrap();
         again.abort();
         let _ = again.await;
@@ -513,8 +517,10 @@ fn a_failing_place_fails_only_its_own_asks() {
         let first = ask(&handle, &places, &["a"]);
         let second = ask(&handle, &places, &["b"]);
         asked(&places, &[0, 1]).await;
-        places.begin_all();
-        places.end_all(&[2, 0]);
+        for (place, failures) in [(0, [2, 0]), (1, [2, 0])] {
+            begin_place(&places, place);
+            end_place(&places, place, &failures);
+        }
         assert_eq!(first.await.unwrap(), Err(RefreshError::Pass));
         assert_eq!(second.await.unwrap(), Ok(()));
         ended(&handle, 1).await;
@@ -527,8 +533,10 @@ fn a_flag_set_that_no_place_holds_asks_every_place() {
         let (places, _clock, _waiter) = places(&handle, SECOND);
         let call = ask(&handle, &places, &["nobody"]);
         asked(&places, &[0, 1]).await;
-        places.begin_all();
-        places.end_all(&[0, 0]);
+        for place in [0, 1] {
+            begin_place(&places, place);
+            end_place(&places, place, &[0, 0]);
+        }
         assert_eq!(call.await.unwrap(), Ok(()));
         ended(&handle, 1).await;
     });
@@ -658,11 +666,11 @@ impl Gate {
 
     /// The poll loop takes the asks of the places and ends the passes: the places whose pass ran, in order.
     async fn pass(&self, place: usize) {
-        while !self.places.asked_places().contains(&place) {
+        while !asked_places(&self.places).contains(&place) {
             yield_now().await;
         }
-        self.places.begin(place);
-        self.places.end(place, &[0, 0]);
+        begin_place(&self.places, place);
+        end_place(&self.places, place, &[0, 0]);
     }
 
     async fn settle(&self) {
@@ -678,7 +686,7 @@ fn a_stop_ends_the_checks_that_run_and_waits_for_them() {
     support::run_single(|handle| async move {
         let gate = gate(&handle, Duration::ZERO);
         let waiting = gate.ask("a");
-        while !gate.places.asked_places().contains(&0) {
+        while !asked_places(&gate.places).contains(&0) {
             yield_now().await;
         }
         assert_eq!(gate.check.running(), 1);
@@ -731,7 +739,7 @@ fn the_gate_waits_for_the_rest_of_the_interval() {
         gate.slots.armed(1).await;
         assert_eq!(gate.slots.delays(), vec![Duration::from_millis(900)]);
         assert!(
-            gate.places.asked_places().is_empty(),
+            asked_places(&gate.places).is_empty(),
             "no check before the slot"
         );
 
@@ -798,7 +806,7 @@ fn each_flag_set_has_its_slot_and_requests_of_one_share_a_check() {
         }
         gate.settle().await;
         assert!(
-            gate.places.asked_places().is_empty(),
+            asked_places(&gate.places).is_empty(),
             "one pass answered the five"
         );
         assert_eq!(gate.place_waits.delays().len(), 0);
@@ -843,7 +851,7 @@ fn two_flag_sets_of_one_place_pass_at_0_1_and_2() {
             SECOND,
             "the interval of the place began at 1.0"
         );
-        assert!(gate.places.asked_places().is_empty(), "no pass before 2.0");
+        assert!(asked_places(&gate.places).is_empty(), "no pass before 2.0");
         gate.clock.advance(SECOND);
         gate.place_waits.tick();
         gate.pass(0).await;
@@ -1171,7 +1179,7 @@ fn stop_closes_every_gate_for_waiting_callers() {
                         case.name
                     );
                     assert_eq!(
-                        places.refresh(&["a".to_owned()]).await,
+                        places.refresh_for(&["a".to_owned()], None).await,
                         Err(RefreshError::Stopped),
                         "{}",
                         case.name
@@ -1181,8 +1189,8 @@ fn stop_closes_every_gate_for_waiting_callers() {
                     let (places, clock, waiter) = places(&handle, SECOND);
                     let first = ask(&handle, &places, &["a"]);
                     asked(&places, &[0]).await;
-                    places.begin(0);
-                    places.end(0, &[0, 0]);
+                    begin_place(&places, 0);
+                    end_place(&places, 0, &[0, 0]);
                     assert_eq!(
                         await_join(first, case.name, "initial ask").await,
                         Some(Ok(())),
@@ -1205,7 +1213,7 @@ fn stop_closes_every_gate_for_waiting_callers() {
                 Mode::BoundedCheckGate => {
                     let gate = gate(&handle, SECOND);
                     let call = gate.ask("a");
-                    while !gate.places.asked_places().contains(&0) {
+                    while !asked_places(&gate.places).contains(&0) {
                         yield_now().await;
                     }
                     gate.places.stop();
@@ -1266,7 +1274,7 @@ fn interval_wait_ends_on_stop_in_run_refreshable() {
             match case.mode {
                 Mode::ParkedInInterval => {
                     assert_eq!(
-                        rig.places.refresh(&["a".to_owned()]).await,
+                        rig.places.refresh_for(&["a".to_owned()], None).await,
                         Ok(()),
                         "{}",
                         case.name
@@ -1286,7 +1294,7 @@ fn interval_wait_ends_on_stop_in_run_refreshable() {
             }
             await_join(rig.task, case.name, "run_refreshable").await;
             assert_eq!(
-                rig.places.refresh(&["a".to_owned()]).await,
+                rig.places.refresh_for(&["a".to_owned()], None).await,
                 Err(RefreshError::Stopped),
                 "{}",
                 case.name
@@ -1304,7 +1312,7 @@ async fn run_handover_case(
 ) {
     let (a0, b0) = (first.lists(), second.lists());
     assert_eq!(
-        places.refresh(&["shared".to_owned()]).await,
+        places.refresh_for(&["shared".to_owned()], None).await,
         Ok(()),
         "{name}"
     );
@@ -1312,14 +1320,14 @@ async fn run_handover_case(
     assert_eq!(second.lists(), b0, "{name}");
     first.remove("sets/shared.yaml");
     assert_eq!(
-        places.refresh(&["shared".to_owned()]).await,
+        places.refresh_for(&["shared".to_owned()], None).await,
         Ok(()),
         "{name}"
     );
     assert_eq!(places.map().of(&["shared".to_owned()]), vec![1], "{name}");
     let (a1, b1) = (first.lists(), second.lists());
     assert_eq!(
-        places.refresh(&["shared".to_owned()]).await,
+        places.refresh_for(&["shared".to_owned()], None).await,
         Ok(()),
         "{name}"
     );
@@ -1386,7 +1394,12 @@ fn place_map_ownership_across_multiple_places() {
                     ];
                     assert_eq!(rig.places.map().of(&names), vec![0, 1], "{}", case.name);
                     let (a0, b0) = (rig.sources[0].lists(), rig.sources[1].lists());
-                    assert_eq!(rig.places.refresh(&names).await, Ok(()), "{}", case.name);
+                    assert_eq!(
+                        rig.places.refresh_for(&names, None).await,
+                        Ok(()),
+                        "{}",
+                        case.name
+                    );
                     assert_eq!(
                         rig.sources[0].lists(),
                         a0.saturating_add(1),
@@ -1469,7 +1482,7 @@ fn steady_asks_for_place_a_every_100ms_do_not_starve_place_b() {
                 scheduled.parked(2).await;
                 timer.advance(case.step);
                 assert_eq!(
-                    places.refresh(&["a".to_owned()]).await,
+                    places.refresh_for(&["a".to_owned()], None).await,
                     Ok(()),
                     "{}",
                     case.name
@@ -1531,7 +1544,7 @@ fn asked_passes_do_not_push_the_scheduled_deadline_later() {
             {
                 timer.advance(Duration::from_millis(*step_ms));
                 assert_eq!(
-                    places.refresh(&["a".to_owned()]).await,
+                    places.refresh_for(&["a".to_owned()], None).await,
                     Ok(()),
                     "{}",
                     case.name
@@ -1558,8 +1571,8 @@ fn a_place_that_goes_ends_a_call_that_waits_for_its_interval() {
         let (places, _clock, waiter) = places(&handle, SECOND);
         let first = ask(&handle, &places, &["a"]);
         asked(&places, &[0]).await;
-        places.begin(0);
-        places.end(0, &[0, 0]);
+        begin_place(&places, 0);
+        end_place(&places, 0, &[0, 0]);
         first.await.unwrap().unwrap();
         let again = ask(&handle, &places, &["a"]);
         while waiter.waits() < 1 {

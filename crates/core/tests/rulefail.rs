@@ -16,10 +16,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sr_config::Flags;
-use sr_core::evaluation::{evaluate_many, evaluate_one};
+use sr_core::evaluation::{evaluate_many_in, evaluate_one_in};
 use sr_core::ratelimit::Elapsed;
 use sr_core::rulefail::RuleFailureLog;
 use sr_core::state::FlagSetState;
+use sr_core::trace::Child;
 use sr_eval::{Clock, Context, PreparedFlag, Queries};
 use sr_log::{Capture, Format, Level, Logger};
 use sr_time::Timestamp;
@@ -154,7 +155,9 @@ fn failing_evaluations_are_counted_and_told_within_the_budget_of_each_second() {
             let set = load(case.flag_set, DIRECT_RULES, &failures);
             let before = log.text().len();
             for _ in 0..case.evaluations {
-                let got = evaluate_one(&set, "f", &context(), &Fixed).await.unwrap();
+                let got = evaluate_one_in(&set, "f", &context(), &Fixed, &mut Child::default())
+                    .await
+                    .unwrap();
                 assert_eq!(got.variation, "on", "{}", case.name);
             }
             let told = log.text().split_off(before);
@@ -208,7 +211,9 @@ fn a_failing_rule_of_a_scheduled_step_is_told() {
         let failures = relay_log(&Arc::default(), &log);
         let set = load("main", STEP_RULES, &failures);
         for _ in 0..2 {
-            evaluate_one(&set, "f", &context(), &Fixed).await.unwrap();
+            evaluate_one_in(&set, "f", &context(), &Fixed, &mut Child::default())
+                .await
+                .unwrap();
         }
         assert_eq!(
             failures.counter().load(Ordering::Relaxed),
@@ -245,7 +250,14 @@ fn the_rules_of_all_flags_share_one_budget() {
     "#;
         let set = load("main", yaml, &failures);
         for _ in 0..2 {
-            evaluate_many(&set, &std::collections::BTreeSet::new(), &context(), &Fixed).await;
+            evaluate_many_in(
+                &set,
+                &std::collections::BTreeSet::new(),
+                &context(),
+                &Fixed,
+                &mut Child::default(),
+            )
+            .await;
         }
         assert_eq!(
             failures.counter().load(Ordering::Relaxed),
@@ -280,11 +292,12 @@ fn a_flag_list_answers_the_named_flags_that_exist_in_key_order() {
         ];
         for (name, list, want) in cases {
             let wanted = list.iter().map(|&key| key.to_owned()).collect();
-            let got: Vec<&str> = evaluate_many(&set, &wanted, &context(), &Fixed)
-                .await
-                .into_iter()
-                .map(|(key, _)| key)
-                .collect();
+            let got: Vec<&str> =
+                evaluate_many_in(&set, &wanted, &context(), &Fixed, &mut Child::default())
+                    .await
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .collect();
             assert_eq!(got, want, "{name}");
         }
     });

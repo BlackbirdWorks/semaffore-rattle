@@ -14,7 +14,7 @@ use sr_rt::{race2, race3, watch, Race2, Race3, Timer};
 use crate::loader::Loader;
 use crate::ratelimit::{Elapsed, Monotonic};
 use crate::refresh::Places;
-use crate::segments::{Due, Segments, StoreCheck};
+use crate::segments::{Due, PassLines, Segments, StoreCheck};
 use crate::source::BoxFuture;
 use crate::state::{Registry, Snapshot, Status};
 
@@ -481,13 +481,7 @@ pub struct Polling {
 /// wait of the probes is cleared when every one answered (`connectcheck.Gate.Waiting`). A connection that does not
 /// answer fails the start (`connectcheck.Gate.Record`). Returns when `stop` turns true.
 ///
-/// # Errors
-/// [`StartFailed`]: the first connection that did not pass within `limit`, or that refused.
-pub async fn run_after_connections(gate: StartGate, polling: Polling) -> Result<(), StartFailed> {
-    run_after_connections_refreshable(gate, polling, None).await
-}
-
-/// [`run_after_connections`] with the checks that clients ask for ([`run_refreshable`]).
+/// `places` are the checks that clients ask for ([`run_refreshable`]).
 ///
 /// # Errors
 /// [`StartFailed`]: the first connection that did not pass within `limit`, or that refused.
@@ -596,27 +590,8 @@ async fn next_of<F: Future>(running: &mut [Option<Pin<Box<F>>>]) -> F::Output {
     .await
 }
 
-/// Run passes until `stop` turns true: a pass, then a wait. Returns when stopped.
-pub async fn run(
-    loader: Loader,
-    settings: PollSettings,
-    waiter: Arc<dyn Waiter>,
-    spread: Spread,
-    stop: watch::Receiver<bool>,
-    timer: Arc<dyn Timer>,
-) {
-    let polling = Polling {
-        loader,
-        settings,
-        waiter,
-        spread,
-        stop,
-        timer,
-    };
-    run_refreshable(polling, None).await;
-}
-
-/// [`run`] with the checks that clients ask for (`server.configSync`).
+/// Run passes until `stop` turns true: a pass, then a wait. Returns when stopped. `places` are the checks that
+/// clients ask for (`server.configSync`).
 ///
 /// Every place is looked at by a lane of its own, a task of its own ([`run_lanes`]).
 pub async fn run_refreshable(polling: Polling, places: Option<Arc<Places>>) {
@@ -650,12 +625,9 @@ pub const HOLD_STEP: Duration = Duration::from_millis(100);
 
 /// Read again the held sets of lookup segments until `stop` turns true.
 ///
-/// Each set is read when it is due. A step that fails is retried at the next due time; the failure is logged once per step, with no names or ids.
-pub async fn run_holder(registry: Arc<Registry>, waiter: &dyn Waiter, stop: watch::Receiver<bool>) {
-    run_holder_traced(registry, waiter, stop, None).await;
-}
-
-/// Like [`run_holder`], starting a `segments hold refresh` root span per connection with due held sets when `tracer` is set.
+/// Each set is read when it is due. A step that fails is retried at the next due time; the failure is logged once per
+/// step, with no names or ids. A `segments hold refresh` root span is started per connection with due held sets when
+/// `tracer` is set.
 pub async fn run_holder_traced(
     registry: Arc<Registry>,
     waiter: &dyn Waiter,
@@ -772,7 +744,7 @@ struct WatchPass {
 
 // A named function, because Rattle refuses the lifetimes of the same block boxed where it stands.
 async fn watch_pass(pass: WatchPass, work: Vec<(Arc<Segments>, Due, Vec<StoreCheck>)>) {
-    let mut lines = Vec::new();
+    let mut lines = PassLines::default();
     for (segments, due, checks) in work {
         // the check of the store first, then the reads (semaphore `poll`)
         let tracer = pass.tracer.as_ref();
@@ -786,9 +758,7 @@ async fn watch_pass(pass: WatchPass, work: Vec<(Arc<Segments>, Due, Vec<StoreChe
     // the lines after every read, by the state of the whole connection (`reportErrors`)
     if !lines.is_empty() {
         let down = connection_down(&pass.connection, &pass.served.load());
-        for line in lines {
-            line.write(&pass.log, &pass.connection, down);
-        }
+        lines.write_to(&pass.log, &pass.connection, down);
     }
     (pass.done)(false);
 }
@@ -1066,24 +1036,6 @@ pub fn log_verdict(
     }
 }
 
-/// The check of a `startup: skip` connection: it never holds the start, it only reports.
-///
-/// Port of `connectcheck.Run` for a target that is not gated: one bounded check (`bound`, tries `CHECK_RETRY_EVERY`
-/// apart, retried only for the classes that waiting cures), then ONE line: `connection check passed`, or
-/// `connection check failed` with the class and what to check. Nothing is told later, a recovery too. A stop ends
-/// the check with no line.
-pub async fn run_check(
-    name: &str,
-    store: &dyn Awaited,
-    bound: Duration,
-    waiter: &dyn Waiter,
-    stop: watch::Receiver<bool>,
-    log: Logger,
-) {
-    let checked = Checked { name, store, bound };
-    run_check_counted(checked, waiter, stop, &Tally::new(1).with_logger(log)).await;
-}
-
 /// The connection one start check looks at.
 ///
 /// # Examples
@@ -1110,7 +1062,13 @@ pub struct Checked<'a> {
     pub bound: Duration,
 }
 
-/// Like [`run_check`], recording the outcome in `tally` (the count of every connection of the start).
+/// The check of a `startup: skip` connection: it never holds the start, it only reports.
+///
+/// Port of `connectcheck.Run` for a target that is not gated: one bounded check (`bound`, tries `CHECK_RETRY_EVERY`
+/// apart, retried only for the classes that waiting cures), then ONE line: `connection check passed`, or
+/// `connection check failed` with the class and what to check. Nothing is told later, a recovery too. A stop ends
+/// the check with no line. The outcome is recorded in `tally` (the count of every
+/// connection of the start).
 pub async fn run_check_counted(
     checked: Checked<'_>,
     waiter: &dyn Waiter,

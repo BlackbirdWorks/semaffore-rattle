@@ -15,11 +15,13 @@ use std::sync::Arc;
 use std::time::Duration;
 use support::run;
 
+use seg_support::watch_pass;
 use seg_support::{ManualTicker, MemoryStore};
 use sr_config::{Layout, MissingKey, SegmentOnError};
 use sr_core::segments::{
     default_key, LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion,
 };
+use sr_core::trace::Trace;
 use sr_rules::SegmentState::{self, Member, NotMember, Unknown};
 use sr_rules::SegmentStatus;
 
@@ -50,7 +52,7 @@ fn rig(store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
 }
 
 async fn ask(segments: &Segments, name: &str, id: &str) -> SegmentState {
-    let got = segments.prefetch(&[(name, id)]).await;
+    let got = segments.prefetch_traced(&[(name, id)], &Trace::off()).await;
     sr_rules::SegmentLookup::state(&got, name, Some(&sr_json::Value::String(id.to_owned())))
 }
 
@@ -244,7 +246,7 @@ fn one_round_trip_for_one_three_and_ten_segments_mixed_layouts() {
             }
             let pairs: Vec<(&str, &str)> =
                 wanted.iter().map(|name| (name.as_str(), "alice")).collect();
-            let got = segments.prefetch(&pairs).await;
+            let got = segments.prefetch_traced(&pairs, &Trace::off()).await;
             for name in &wanted {
                 let state =
                     sr_rules::SegmentLookup::state(&got, name, Some(&seg_support::text("alice")));
@@ -253,7 +255,7 @@ fn one_round_trip_for_one_three_and_ten_segments_mixed_layouts() {
             assert_eq!(store.calls(), 1, "{count} segments");
             assert_eq!(segments.stats().round_trips, 1);
             // all hits now: no call
-            let _ = segments.prefetch(&pairs).await;
+            let _ = segments.prefetch_traced(&pairs, &Trace::off()).await;
             assert_eq!(store.calls(), 1, "{count} segments, all hits");
         }
     });
@@ -302,10 +304,8 @@ fn static_snapshot_normalisation_and_undefined() {
                 interval: sr_core::segments::DEFAULT_VERSION_INTERVAL,
             },
         );
-        assert!(!segments.snapshots_ready());
         assert_eq!(ask(&segments, "snap", "alice").await, Unknown); // not loaded yet: onError
         assert_eq!(segments.refresh().await, 0);
-        assert!(segments.snapshots_ready());
         assert_eq!(ask(&segments, "snap", "alice").await, Member);
         // same version: no reload; new members without a version bump are not seen
         store.put_set("semaphore:segment:{s}", &["alice", "dora"]);
@@ -315,7 +315,7 @@ fn static_snapshot_normalisation_and_undefined() {
         // a version bump reloads
         store.put_version("ver", "2");
         assert_eq!(
-            segments.watch_pass("v", sr_core::segments::Due::ALL).await,
+            watch_pass(&segments, "v", sr_core::segments::Due::ALL, None).await,
             0
         );
         assert_eq!(segments.stats().snapshot_loads, 2);
@@ -324,7 +324,7 @@ fn static_snapshot_normalisation_and_undefined() {
         store.set_down(true);
         store.put_version("ver", "3");
         assert_eq!(
-            segments.watch_pass("v", sr_core::segments::Due::ALL).await,
+            watch_pass(&segments, "v", sr_core::segments::Due::ALL, None).await,
             1
         ); // the read fails: one segment unread, the set stays
         assert_eq!(ask(&segments, "snap", "dora").await, Member);
@@ -349,7 +349,9 @@ fn an_id_over_the_limit_is_neither_a_hit_nor_a_miss() {
                 SegmentOnError::Unknown,
             ),
         );
-        let got = segments.prefetch(&[("s", "far-too-long-an-id")]).await;
+        let got = segments
+            .prefetch_traced(&[("s", "far-too-long-an-id")], &Trace::off())
+            .await;
         let tally = got.tally();
         assert_eq!(
             (tally.hits, tally.misses, tally.store_calls),
@@ -428,7 +430,9 @@ fn a_partial_failure_is_a_failed_call_in_the_tally() {
                     ),
                 );
             }
-            let got = segments.prefetch(&[("s", "alice"), ("t", "alice")]).await;
+            let got = segments
+                .prefetch_traced(&[("s", "alice"), ("t", "alice")], &Trace::off())
+                .await;
             let subject = sr_json::Value::String("alice".to_owned());
             let have = [
                 sr_rules::SegmentLookup::state(&got, "s", Some(&subject)),
@@ -466,7 +470,7 @@ fn a_missing_set_is_a_failed_answer_only_when_its_call_failed() {
                 );
             }
             let got = segments
-                .prefetch(&[("gone", "alice"), ("t", "alice")])
+                .prefetch_traced(&[("gone", "alice"), ("t", "alice")], &Trace::off())
                 .await;
             let subject = sr_json::Value::String("alice".to_owned());
             assert_eq!(

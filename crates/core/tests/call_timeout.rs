@@ -11,6 +11,8 @@
 mod seg_support;
 mod support;
 
+use seg_support::segments_file;
+
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashSet};
 use std::future::pending;
@@ -25,6 +27,7 @@ use sr_core::segments::{
     CallBound, Command, ConnStates, MetaRead, Reply, SegmentSetup, Store, StoreError,
 };
 use sr_core::source::BoxFuture;
+use sr_core::trace::Trace;
 use sr_rules::SegmentLookup;
 use sr_rules::SegmentState::{self, Member, NotMember};
 
@@ -119,8 +122,12 @@ fn a_lookup_on_a_silent_store_ends_at_the_call_timeout_and_follows_on_error() {
                 "segments:\n  - {{name: s, connection: a, mode: lookup, onError: {}, lru: {{hold: false}}}}\n",
                 case.on_error
             );
-            let segments = setup.build(&SegmentsDocument::from_yaml(&yaml).unwrap().segments);
-            let out = segments.prefetch(&[("s", "u")]).await;
+            let segments = setup.build(
+                &SegmentsDocument::from_yaml(&segments_file(&yaml))
+                    .unwrap()
+                    .segments,
+            );
+            let out = segments.prefetch_traced(&[("s", "u")], &Trace::off()).await;
             let state = out.state("s", Some(&seg_support::text("u")));
             assert_eq!(state, case.want, "{}", case.name);
             let tally = out.tally();
@@ -208,8 +215,15 @@ fn a_timeout_of_any_command_is_the_timeout_of_the_call() {
                 max_id: 0,
             };
             let yaml = "segments:\n  - {name: s, connection: a, mode: lookup, lru: {hold: false}}\n  - {name: t, connection: a, mode: lookup, lru: {hold: false}}\n";
-            let segments = setup.build(&SegmentsDocument::from_yaml(yaml).unwrap().segments);
-            let tally = segments.prefetch(&[("s", "u"), ("t", "u")]).await.tally();
+            let segments = setup.build(
+                &SegmentsDocument::from_yaml(&segments_file(yaml))
+                    .unwrap()
+                    .segments,
+            );
+            let tally = segments
+                .prefetch_traced(&[("s", "u"), ("t", "u")], &Trace::off())
+                .await
+                .tally();
             assert_eq!(
                 (tally.timed_out, tally.error_class),
                 (true, Some(Class::Timeout)),

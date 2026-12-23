@@ -16,8 +16,8 @@ use sr_config::SegmentsDocument;
 use sr_log::{Logger, Value};
 
 use super::{
-    bump, lock, Class, HeldSet, MetaRead, PassLine, SdkMeta, Segments, SnapshotVersion, StoreCheck,
-    StoreError, WatchRead, DEFAULT_VERSION_INTERVAL,
+    bump, lock, Class, HeldSet, MetaRead, PassLine, PassLines, SdkMeta, Segments, SnapshotVersion,
+    StoreCheck, StoreError, WatchRead, DEFAULT_VERSION_INTERVAL,
 };
 use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer};
 
@@ -665,41 +665,31 @@ impl Segments {
     /// semaphore tells them: a lookup version at every tick, the metadata once for each text, a snapshot once for each
     /// class. Returns how many segments could not be read.
     pub async fn watch_pass(&self, connection: &str, due: Due) -> usize {
-        self.watch_pass_traced(connection, due, None).await
-    }
-
-    /// Like [`Segments::watch_pass`], emitting `segments snapshot refresh` and `segments version check` root spans when `tracer` is set.
-    pub async fn watch_pass_traced(
-        &self,
-        connection: &str,
-        due: Due,
-        tracer: Option<&SharedTracer>,
-    ) -> usize {
-        let mut lines = Vec::new();
+        let mut lines = PassLines::default();
         let unread = self
-            .watch_pass_lines(connection, due, tracer, &mut lines)
+            .watch_pass_lines(connection, due, None, &mut lines)
             .await;
-        for line in lines {
-            line.write(self.states.log(), connection, false);
-        }
+        lines.write(connection, false);
         unread
     }
 
-    /// [`Segments::watch_pass_traced`] for a caller that writes the lines itself, once it has read every flag set.
-    pub(crate) async fn watch_pass_lines(
+    /// One tick for a caller that writes the lines itself, once it has read every flag set: they are added to `lines`.
+    /// `segments snapshot refresh` and `segments version check` root spans are started when `tracer` is set.
+    pub async fn watch_pass_lines(
         &self,
         connection: &str,
         due: Due,
         tracer: Option<&SharedTracer>,
-        lines: &mut Vec<PassLine>,
+        lines: &mut PassLines,
     ) -> usize {
+        lines.log = Some(self.states.log().clone());
         let tick = Tick {
             connection,
             due,
             versions: true,
             tracer,
         };
-        self.read(tick, lines).await
+        self.read(tick, &mut lines.lines).await
     }
 
     fn has_snapshots(&self, connection: &str) -> bool {
@@ -1133,17 +1123,12 @@ impl Segments {
         unread
     }
 
-    /// Like [`Segments::refresh_held`], starting a `segments hold refresh` root span per connection with due held sets.
-    pub async fn refresh_held_traced(&self, tracer: Option<&SharedTracer>) -> usize {
-        self.refresh_held_by_connection(tracer)
-            .await
-            .into_iter()
-            .map(|(_, failed)| failed)
-            .sum()
-    }
-
-    /// [`Segments::refresh_held_traced`] with the failures of each connection.
-    pub(crate) async fn refresh_held_by_connection(
+    /// One step of the holder: every lookup segment that may hold its set and is due reads it whole (a count first)
+    /// and holds it when it fits in `max_entries`; a read that fails keeps the old set until it is a ttl old.
+    ///
+    /// Returns how many segments failed on each connection with a failure. A `segments hold refresh` root span is
+    /// started per connection with due held sets when `tracer` is set.
+    pub async fn refresh_held_by_connection(
         &self,
         tracer: Option<&SharedTracer>,
     ) -> Vec<(String, usize)> {

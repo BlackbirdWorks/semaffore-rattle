@@ -14,9 +14,10 @@ use std::time::Duration;
 
 use seg_support::{ManualTicker, MemoryStore};
 use sr_config::{Flags, Layout, MissingKey, SegmentOnError};
-use sr_core::evaluation::evaluate_many;
+use sr_core::evaluation::evaluate_many_in;
 use sr_core::segments::{default_key, LookupSpec, Normalize, Segments};
 use sr_core::state::{FlagSetState, SegmentsHandle, Snapshot};
+use sr_core::trace::Child;
 use sr_eval::{Clock, Context, Queries};
 use sr_time::Timestamp;
 use support::run;
@@ -132,7 +133,8 @@ fn a_bulk_over_300_segments_asks_each_once_in_one_round_trip() {
                 key: case.key.to_owned(),
                 ..Context::default()
             };
-            let answers = evaluate_many(&set, case.wanted, &context, &Fixed).await;
+            let answers =
+                evaluate_many_in(&set, case.wanted, &context, &Fixed, &mut Child::default()).await;
             assert_eq!(answers.len(), case.answered, "{}", case.name);
             for (at, (flag, outcome)) in answers.iter().enumerate() {
                 let member = case.members_commands > 0 && at % 2 == 0;

@@ -12,6 +12,7 @@
 mod seg_support;
 mod support;
 
+use seg_support::{probe_store, segments_file, watch_pass};
 use seg_support::{run_single, Passes};
 use support::ManualWaiter;
 
@@ -109,7 +110,7 @@ fn logged_registry(
     let handles: Vec<SegmentsHandle> = documents
         .iter()
         .map(|yaml| {
-            let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+            let doc = SegmentsDocument::from_yaml(&segments_file(yaml)).unwrap();
             SegmentsHandle(Arc::new(setup.build(&doc.segments)))
         })
         .collect();
@@ -416,7 +417,9 @@ fn a_build_does_not_wait_behind_a_hanging_watcher_read() {
             Arc::clone(&handles.get(1).unwrap().0),
         );
         let read =
-            rt.spawn(async move { watcher.watch_pass("a", sr_core::segments::Due::ALL).await });
+            rt.spawn(
+                async move { watch_pass(&watcher, "a", sr_core::segments::Due::ALL, None).await },
+            );
         within(entered.notified())
             .await
             .expect("the watcher must reach the store read");
@@ -612,7 +615,7 @@ fn the_check_of_the_store_leaves_the_metadata_out_while_it_is_off() {
             let (_, handles) = registry(&setup, &[ONE]);
             let segments = &handles.first().unwrap().0;
             segments.follow_meta().await;
-            segments.probe_store("a").await;
+            probe_store(segments, "a", None).await;
             let asked: Vec<Option<String>> = store
                 .init_plans()
                 .into_iter()

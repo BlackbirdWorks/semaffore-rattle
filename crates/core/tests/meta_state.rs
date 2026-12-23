@@ -13,6 +13,7 @@ mod seg_support;
 mod support;
 
 use seg_support::run_single;
+use seg_support::{segments_file, watch_pass};
 use support::run;
 
 use std::collections::hash_map::RandomState;
@@ -28,6 +29,7 @@ use sr_core::segments::{
     Command, ConnStates, Due, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
 };
 use sr_core::source::BoxFuture;
+use sr_core::trace::Trace;
 use sr_rt::Notify;
 use sr_rules::SegmentLookup;
 use sr_rules::SegmentStatus;
@@ -78,7 +80,7 @@ fn rig_with(
         lru: None,
         max_id: 0,
     };
-    let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+    let doc = SegmentsDocument::from_yaml(&segments_file(yaml)).unwrap();
     (setup.build(&doc.segments), clock)
 }
 
@@ -255,7 +257,7 @@ fn the_last_good_read_stays_readable_while_a_read_is_in_flight() {
 async fn pass(segments: &Segments) -> usize {
     let mut unread = 0_usize;
     for connection in segments.meta_connections() {
-        unread = unread.saturating_add(segments.watch_pass(&connection, Due::ALL).await);
+        unread = unread.saturating_add(watch_pass(segments, &connection, Due::ALL, None).await);
     }
     unread.saturating_add(segments.refresh().await)
 }
@@ -290,7 +292,7 @@ impl Store for Slow {
 async fn stale_of(segments: &Segments) -> bool {
     let alice = sr_json::Value::String("alice".to_owned());
     segments
-        .prefetch(&[("sa", "alice")])
+        .prefetch_traced(&[("sa", "alice")], &Trace::off())
         .await
         .answer("sa", Some(&alice))
         .status
@@ -320,9 +322,7 @@ fn a_slow_read_that_worked_is_fresh_from_the_time_it_ended() {
             lru: None,
             max_id: 0,
         };
-        let doc = SegmentsDocument::from_yaml(
-            "segments:\n  - {name: sa, connection: a, mode: snapshot, version: {key: ver, interval: 1s}}\n",
-        )
+        let doc = SegmentsDocument::from_yaml(&segments_file("segments:\n  - {name: sa, connection: a, mode: snapshot, version: {key: ver, interval: 1s}}\n"))
         .unwrap();
         let segments = setup.build(&doc.segments);
         assert_eq!(segments.refresh().await, 0);
@@ -331,7 +331,7 @@ fn a_slow_read_that_worked_is_fresh_from_the_time_it_ended() {
         segments.watch_overdue("a", start);
         // the version moved: the watcher pulls the set, and the read takes four intervals
         inner.put_version("ver", "2");
-        assert_eq!(segments.watch_pass("a", Due::ALL).await, 0);
+        assert_eq!(watch_pass(&segments, "a", Due::ALL, None).await, 0);
         assert_eq!(clock.elapsed(), start + Duration::from_secs(4));
         // one second after the read ended is fresh; counted from its start it would be five intervals old
         segments.watch_overdue("a", start + Duration::from_secs(5));
@@ -350,7 +350,7 @@ fn a_load_that_works_after_a_failed_watcher_pass_ends_the_failure() {
         );
         let _ = segments.watch_due("a", Duration::ZERO, &mut |_| Duration::ZERO);
         store.set_down(true);
-        assert_eq!(segments.watch_pass("a", Due::ALL).await, 1);
+        assert_eq!(watch_pass(&segments, "a", Due::ALL, None).await, 1);
         store.set_down(false);
         // the loader's own retry reads the set: it is no longer failing
         assert_eq!(segments.refresh().await, 0);
@@ -372,7 +372,7 @@ fn a_sibling_flag_set_reads_in_full_while_the_connection_denies_the_metadata() {
             lru: None,
             max_id: 0,
         };
-        let doc = SegmentsDocument::from_yaml(ONE).unwrap();
+        let doc = SegmentsDocument::from_yaml(&segments_file(ONE)).unwrap();
         let (first, second) = (setup.build(&doc.segments), setup.build(&doc.segments));
         assert_eq!(pass(&first).await, 0);
         assert_eq!(pass(&second).await, 0);

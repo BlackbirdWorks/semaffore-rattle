@@ -8,12 +8,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use sr_config::SegmentsDocument;
 use sr_core::poll::TimerWaiter;
 use sr_core::segments::{
-    CallBound, Command, ConnStates, InitError, MetaRead, ProbePlan, Reply, SpanNames, Store,
-    StoreError, Ticker, WatchRead,
+    CallBound, Command, ConnStates, Due, FileId, InitError, MetaRead, PassLines, ProbePlan, Reply,
+    SegmentSetup, Segments, SpanNames, Store, StoreError, Ticker, WatchRead,
 };
 use sr_core::source::BoxFuture;
+use sr_core::trace::SharedTracer;
 use sr_json::Value;
 use sr_log::{Capture, Format, Level, Logger};
 use sr_rt::{Handle, ManualTimer, Runtime};
@@ -371,4 +373,64 @@ impl Passes {
             sr_rt::yield_now().await;
         }
     }
+}
+
+/// `body`, a `segments:` block, as a segments file the relay reads: with `apiVersion` and `kind`.
+pub fn segments_file(body: impl AsRef<str>) -> String {
+    format!(
+        "apiVersion: semaphore/v1\nkind: Segments\n{}",
+        body.as_ref()
+    )
+}
+
+/// A full tick of the watcher of `connection` for what is `due`, with its lines written at once, as for a connection
+/// that is up. Returns how many segments could not be read.
+pub async fn watch_pass(
+    segments: &Segments,
+    connection: &str,
+    due: Due,
+    tracer: Option<&SharedTracer>,
+) -> usize {
+    let mut lines = PassLines::default();
+    let unread = segments
+        .watch_pass_lines(connection, due, tracer, &mut lines)
+        .await;
+    lines.write(connection, false);
+    unread
+}
+
+/// One step of the holder of `segments`: how many segments failed, on every connection together.
+pub async fn refresh_held(segments: &Segments, tracer: Option<&SharedTracer>) -> usize {
+    segments
+        .refresh_held_by_connection(tracer)
+        .await
+        .into_iter()
+        .map(|(_, failed)| failed)
+        .sum()
+}
+
+/// Every check of the store of `connection`, due or not: the failures that were not returned last time.
+pub async fn probe_store(
+    segments: &Segments,
+    connection: &str,
+    tracer: Option<&SharedTracer>,
+) -> Vec<InitError> {
+    let checks = segments.checks_of(connection);
+    segments.ask_store(connection, checks, tracer).await
+}
+
+/// `checked_by_object` for documents that came with no object: each document is a file of its own.
+pub fn checked_by_file<'a>(
+    segments: Segments,
+    setup: &SegmentSetup,
+    files: impl IntoIterator<Item = &'a Arc<SegmentsDocument>>,
+) -> Segments {
+    let files: Vec<_> = files
+        .into_iter()
+        .map(|file| {
+            let address = Arc::as_ptr(file).addr().to_string();
+            (FileId::new(&address, "", &[]), Arc::clone(file))
+        })
+        .collect();
+    segments.checked_by_object(setup, &files)
 }

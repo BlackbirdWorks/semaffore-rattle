@@ -18,11 +18,13 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::Duration;
 
+use seg_support::{checked_by_file, probe_store, segments_file};
 use seg_support::{logger, run_single, ManualTicker, MemoryStore, Passes};
 use sr_config::SegmentsDocument;
-use sr_core::poll::{run_holder, run_meta_watch, MetaWatch};
+use sr_core::poll::{run_holder_traced, run_meta_watch, MetaWatch};
 use sr_core::segments::{ConnStates, InitError, SegmentSetup, Segments, Store};
 use sr_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
+use sr_core::trace::Trace;
 use sr_eval::Queries;
 use sr_log::Logger;
 use sr_rt::watch;
@@ -53,7 +55,7 @@ fn segments(states: &ConnStates, yaml: &str, store: &Arc<MemoryStore>) -> Segmen
 }
 
 fn file(yaml: &str) -> Arc<SegmentsDocument> {
-    Arc::new(SegmentsDocument::from_yaml(yaml).unwrap())
+    Arc::new(SegmentsDocument::from_yaml(&segments_file(yaml)).unwrap())
 }
 
 /// The segments of a flag set that reads `files`, as the loader makes them.
@@ -64,9 +66,7 @@ fn flag_set(
 ) -> Segments {
     let setup = setup(states, store);
     let definitions: Vec<_> = files.iter().flat_map(|f| f.segments.clone()).collect();
-    setup
-        .build(&definitions)
-        .checked_by_file(&setup, files.iter().copied())
+    checked_by_file(setup.build(&definitions), &setup, files.iter().copied())
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn a_failed_check_is_returned_once_until_it_changes_and_nothing_is_asked_after_a
         );
         for case in cases {
             assert_eq!(
-                segments.probe_store("a").await.first().copied(),
+                probe_store(&segments, "a", None).await.first().copied(),
                 case.want,
                 "{}",
                 case.name
@@ -292,7 +292,9 @@ fn the_line_of_held_sets_is_detail_while_the_connection_is_down() {
             store.set_down(true);
             let segments = Arc::new(segments(&states, LOOKUP, &store));
             if case.looked_up {
-                segments.prefetch(&[("beta", "u")]).await;
+                segments
+                    .prefetch_traced(&[("beta", "u")], &Trace::off())
+                    .await;
             }
             let registry = Arc::new(Registry::new().with_logger(told.clone()));
             registry.store(Snapshot::new(vec![FlagSetState::new(
@@ -307,7 +309,7 @@ fn the_line_of_held_sets_is_detail_while_the_connection_is_down() {
             let (stop, stopped) = watch::channel(false);
             let task = rt.spawn({
                 let waiter = Arc::clone(&waiter);
-                async move { run_holder(registry, waiter.as_ref(), stopped).await }
+                async move { run_holder_traced(registry, waiter.as_ref(), stopped, None).await }
             });
             while waiter.waits() < 1 {
                 sr_rt::yield_now().await;
@@ -610,7 +612,9 @@ fn a_store_that_fails_and_recovers_is_told_once_for_each_change() {
                 store.set_down(down);
                 for _ in 0..2 {
                     if case.lookups {
-                        segments.prefetch(&[("beta", "u")]).await;
+                        segments
+                            .prefetch_traced(&[("beta", "u")], &Trace::off())
+                            .await;
                     }
                     watched.ten_seconds().await;
                 }

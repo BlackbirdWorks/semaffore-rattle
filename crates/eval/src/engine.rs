@@ -1,0 +1,648 @@
+//! Evaluation of a flag (port of `InternalFlag.Value`, `selectVariation` and `Rule.evaluateWith`).
+
+use sr_config::{Flag, Rule};
+use sr_rules::{EvalContext, Query, SegmentAnswer, SegmentLookup, SegmentStatus};
+use sr_time::Timestamp;
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use sr_json::{Map, Value};
+
+use crate::bucket::{hash, percentage_variation, trunc_u32, MULTIPLIER};
+use crate::prepared::PreparedFlag;
+use crate::queries::Queries;
+use crate::value::to_json;
+
+/// The variation name of an answer that serves the default value of the caller.
+pub const SDK_DEFAULT: &str = "SdkDefault";
+
+/// The source of time: the engine never reads the wall clock.
+pub trait Clock {
+    /// The current instant, UTC.
+    fn now(&self) -> Timestamp;
+}
+
+/// The evaluation context.
+#[derive(Debug, Clone, Default)]
+pub struct Context {
+    /// Targeting key.
+    pub key: String,
+    /// Anonymous flag.
+    pub anonymous: bool,
+    /// Custom attributes; `semaphore.currentDateTime` (or the legacy `gofeatureflag`) sets the date of the evaluation.
+    pub attributes: Map,
+}
+
+/// Why the answer is what it is (OFREP vocabulary of semaphore's engine).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// A rule matched.
+    TargetingMatch,
+    /// A rule with a split matched.
+    TargetingMatchSplit,
+    /// The default rule split users.
+    Split,
+    /// The flag is disabled or outside its experimentation window.
+    Disabled,
+    /// The default rule of a flag that has rules.
+    Default,
+    /// No dynamic evaluation.
+    Static,
+    /// An error: see the code.
+    Error,
+}
+
+impl Reason {
+    /// The text semaphore's engine uses.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TargetingMatch => "TARGETING_MATCH",
+            Self::TargetingMatchSplit => "TARGETING_MATCH_SPLIT",
+            Self::Split => "SPLIT",
+            Self::Disabled => "DISABLED",
+            Self::Default => "DEFAULT",
+            Self::Static => "STATIC",
+            Self::Error => "ERROR",
+        }
+    }
+}
+
+/// The error codes of an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorCode {
+    /// `TARGETING_KEY_MISSING`
+    TargetingKeyMissing,
+    /// `FLAG_CONFIG`: the flag is misconfigured.
+    FlagConfig,
+    /// `GENERAL`
+    General,
+}
+
+impl ErrorCode {
+    /// The text semaphore uses.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TargetingKeyMissing => "TARGETING_KEY_MISSING",
+            Self::FlagConfig => "FLAG_CONFIG",
+            Self::General => "GENERAL",
+        }
+    }
+}
+
+/// A rule that could not be evaluated: it did not match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuleFailure {
+    /// Position of the rule in the targeting of the flag.
+    pub rule_index: usize,
+    /// The rule needed more work or memory than the limit allows (the relay's own limit), not a failure the Go library has.
+    pub limit: bool,
+}
+
+/// The answer. It borrows from the flag it was made from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome<'a> {
+    /// Health of the segment lookups.
+    pub segment_status: SegmentStatus,
+    /// The rules that could not be evaluated (a JSON Logic rule that fails or exceeds its budget): they did not match.
+    /// Only the place of the rule is named, never the context or the document, so a caller can count or log it.
+    pub rule_failures: Vec<RuleFailure>,
+    /// Variation name; [`SDK_DEFAULT`] when the flag serves no variation.
+    pub variation: Cow<'a, str>,
+    /// The value of the variation (`None` when no variation is served).
+    pub value: Option<Cow<'a, Value>>,
+    /// Reason.
+    pub reason: Reason,
+    /// Error code, with [`Reason::Error`].
+    pub error_code: Option<ErrorCode>,
+    /// A client may cache the answer.
+    pub cacheable: bool,
+    /// Name of the rule that gave the answer.
+    pub rule_name: Option<Cow<'a, str>>,
+    /// Whether events of the flag are exported.
+    pub track_events: bool,
+    /// Version of the flag after the scheduled steps that are due.
+    pub version: Option<Cow<'a, str>>,
+    /// Metadata of the flag. An answer of a named rule carries `evaluatedRuleName` too, which whoever writes the
+    /// answer adds from [`Outcome::evaluated_rule_name`]: a map of its own for each rule would grow as rules times
+    /// metadata.
+    pub metadata: &'a Map,
+}
+
+impl Outcome<'_> {
+    /// The `evaluatedRuleName` of the answer's metadata: the name of the rule that answered, when it has one.
+    #[must_use]
+    pub fn evaluated_rule_name(&self) -> Option<&str> {
+        self.rule_name.as_deref().filter(|name| !name.is_empty())
+    }
+
+    /// The same answer holding its own copy of what it borrowed from a stage built for it, with the metadata of the
+    /// flag that stays.
+    fn into_owned(self, metadata: &Map) -> Outcome<'_> {
+        let owned = |text: Cow<'_, str>| Cow::Owned(text.into_owned());
+        Outcome {
+            segment_status: self.segment_status,
+            rule_failures: self.rule_failures,
+            variation: owned(self.variation),
+            value: self.value.map(|value| Cow::Owned(value.into_owned())),
+            reason: self.reason,
+            error_code: self.error_code,
+            cacheable: self.cacheable,
+            rule_name: self.rule_name.map(owned),
+            track_events: self.track_events,
+            version: self.version.map(owned),
+            metadata,
+        }
+    }
+}
+
+/// The variation values of a stage in their JSON form.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Values {
+    Ready(BTreeMap<String, Value>),
+    /// A stage built for one request converts the one value it serves.
+    OnDemand,
+}
+
+/// The flag as it serves between two dates of its scheduled steps.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Stage {
+    pub(crate) flag: Arc<Flag>,
+    /// The parsed query of each targeting rule, by the place of the rule.
+    queries: Box<[Option<Arc<Query>>]>,
+    values: Values,
+    /// The one copy of the flag's metadata: steps do not change it.
+    pub(crate) metadata: Arc<Map>,
+}
+
+pub(crate) fn json_values(flag: &Flag) -> Values {
+    Values::Ready(
+        flag.variations()
+            .into_iter()
+            .flat_map(sr_config::Variations::iter)
+            .map(|(name, value)| (name.to_owned(), to_json(value)))
+            .collect(),
+    )
+}
+
+impl Stage {
+    pub(crate) fn new(
+        flag: Arc<Flag>,
+        queries: &Queries,
+        metadata: Arc<Map>,
+        values: Values,
+    ) -> Self {
+        let parsed = |rule: &Rule| rule.query.as_deref().and_then(|text| queries.shared(text));
+        Self {
+            queries: flag.targeting.iter().flatten().map(parsed).collect(),
+            values,
+            metadata,
+            flag,
+        }
+    }
+
+    /// The parsed query of the targeting rule at `rule_index`.
+    #[must_use]
+    pub(crate) fn query(&self, rule_index: usize) -> Option<&Query> {
+        self.queries.get(rule_index)?.as_deref()
+    }
+
+    /// The value of a variation.
+    #[must_use]
+    pub(crate) fn value(&self, variation: &str) -> Option<Cow<'_, Value>> {
+        match &self.values {
+            Values::Ready(values) => values.get(variation).map(Cow::Borrowed),
+            Values::OnDemand => self
+                .flag
+                .variations()?
+                .iter()
+                .find(|(name, _)| *name == variation)
+                .map(|(_, value)| Cow::Owned(to_json(value))),
+        }
+    }
+
+    /// The metadata of the flag.
+    pub(crate) fn metadata(&self) -> &Map {
+        &self.metadata
+    }
+}
+
+/// An answer that serves no variation.
+fn unserved(stage: &Stage, reason: Reason) -> Outcome<'_> {
+    Outcome {
+        rule_failures: Vec::new(),
+        segment_status: SegmentStatus::None,
+        variation: Cow::Borrowed(SDK_DEFAULT),
+        value: None,
+        reason,
+        error_code: None,
+        cacheable: false,
+        rule_name: None,
+        track_events: stage.flag.track_events.unwrap_or(true),
+        version: stage.flag.version.as_deref().map(Cow::Borrowed),
+        metadata: stage.metadata(),
+    }
+}
+
+/// An error answer; `rule_failures` are those told before the error (none for an exit before any rule ran).
+fn failed(stage: &Stage, code: ErrorCode, rule_failures: Vec<RuleFailure>) -> Outcome<'_> {
+    Outcome {
+        rule_failures,
+        error_code: Some(code),
+        ..unserved(stage, Reason::Error)
+    }
+}
+
+pub(crate) fn rule_requires_bucketing(rule: &Rule) -> bool {
+    rule.percentage.as_ref().is_some_and(|p| !p.is_empty()) || rule.progressive_rollout.is_some()
+}
+
+/// The evaluation date in nanoseconds since the epoch: the `currentDateTime` of the context (RFC 3339 only, as
+/// semaphore reads it) or the clock.
+fn current_date(ctx: &Context, clock: &dyn Clock) -> i128 {
+    let read = |name: &str| -> Option<i128> {
+        let text = string(member(ctx.attributes.get(name)?, "currentDateTime")?)?;
+        sr_config::parse_current_date_time(text)
+    };
+    read("semaphore")
+        .or_else(|| read("gofeatureflag"))
+        .unwrap_or_else(|| clock.now().unix_nanos())
+}
+
+fn member<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
+    match value {
+        Value::Object(members) => members.get(name),
+        _ => None,
+    }
+}
+
+fn string(value: &Value) -> Option<&str> {
+    match value {
+        Value::String(text) => Some(text),
+        _ => None,
+    }
+}
+
+fn bucketing_key<'a>(flag: &PreparedFlag, ctx: &'a Context) -> Option<&'a str> {
+    let value = match flag.bucketing_key.as_deref() {
+        // semaphore returns the targeting key for an explicit empty bucketing key, empty or not, unchecked
+        Some("") => return Some(ctx.key.as_str()),
+        Some(path) => {
+            let mut current: Option<&'a Value> = None;
+            for (i, part) in path.split('.').enumerate() {
+                current = if i == 0 {
+                    ctx.attributes.get(part)
+                } else {
+                    member(current?, part)
+                };
+                current?;
+            }
+            string(current?)?
+        }
+        None => ctx.key.as_str(),
+    };
+    if value.is_empty() && flag.requires_bucketing() {
+        return None;
+    }
+    Some(value)
+}
+
+fn is_dynamic(rule: &Rule) -> bool {
+    if rule.progressive_rollout.is_some() {
+        return true;
+    }
+    rule.percentage
+        .as_ref()
+        .is_some_and(|p| !p.is_empty() && !p.values().any(|v| v.to_bits() == 100.0_f64.to_bits()))
+}
+
+fn progressive<'a>(rule: &'a Rule, flag_key: &str, key: &str, now: i128) -> Option<&'a str> {
+    let rollout = rule.progressive_rollout.as_ref()?;
+    let (initial, end) = (rollout.initial.as_ref()?, rollout.end.as_ref()?);
+    let (initial_date, end_date) = (initial.date?.unix_nanos(), end.date?.unix_nanos());
+    let (initial_variation, end_variation) = (initial.variation.as_ref()?, end.variation.as_ref()?);
+    if end_date <= initial_date {
+        return None;
+    }
+    if now < initial_date {
+        return Some(initial_variation);
+    }
+    let initial_pct = initial.percentage.unwrap_or(0.0) * MULTIPLIER;
+    let mut end_pct = end.percentage.unwrap_or(0.0);
+    if end_pct == 0.0 || end_pct > 100.0 {
+        end_pct = 100.0;
+    }
+    end_pct *= MULTIPLIER;
+    // Go: `Time.Sub` saturates a `Duration` (int64 nanoseconds), then `Seconds()` adds the whole seconds and the rest
+    let seconds = |from: i128, to: i128| -> f64 {
+        let nanos = i64::try_from(to.saturating_sub(from)).unwrap_or(if to < from {
+            i64::MIN
+        } else {
+            i64::MAX
+        });
+        f64_of(nanos.saturating_div(1_000_000_000))
+            + f64_of(nanos.checked_rem(1_000_000_000).unwrap_or(0)) / 1e9
+    };
+    let current = if now >= end_date {
+        end_pct
+    } else {
+        let total = seconds(initial_date, end_date);
+        let ramp = seconds(initial_date, now) * ((end_pct - initial_pct) / total);
+        ramp + initial_pct
+    };
+    let current = current.clamp(0.0, 100.0 * MULTIPLIER);
+    let bucket = hash(flag_key, key, trunc_u32(100.0 * MULTIPLIER));
+    Some(if bucket < trunc_u32(current) {
+        end_variation
+    } else {
+        initial_variation
+    })
+}
+
+const fn f64_of(value: i64) -> f64 {
+    value as f64
+}
+
+/// Notes whether a rule reached a `segment()` term (the single pass of the rules engine stands for semaphore's first
+/// pass: a rule decided before its first segment term makes no lookup and reports no status).
+struct Reached<'a> {
+    inner: &'a dyn SegmentLookup,
+    reached: Cell<bool>,
+}
+
+impl SegmentLookup for Reached<'_> {
+    fn answer(&self, segment: &str, subject: Option<&Value>) -> SegmentAnswer {
+        self.reached.set(true);
+        self.inner.answer(segment, subject)
+    }
+}
+
+/// What the rules of a flag told while they were evaluated.
+#[derive(Default)]
+struct Tally {
+    status: SegmentStatus,
+    failures: Vec<RuleFailure>,
+}
+
+fn rule_matches(
+    stage: &Stage,
+    (rule_index, rule): (usize, &Rule),
+    ctx: &Context,
+    inputs: EvalInputs<'_>,
+    tally: &mut Tally,
+) -> bool {
+    let EvalInputs { segments, .. } = inputs;
+    if rule.query.as_deref().is_none_or(|q| q.trim().is_empty()) {
+        return true;
+    }
+    let Some(query) = stage.query(rule_index) else {
+        return false;
+    };
+    let eval_ctx = EvalContext::new(&ctx.attributes, &ctx.key, ctx.anonymous);
+    let recorder = Reached {
+        inner: segments,
+        reached: Cell::new(false),
+    };
+    let result = query.evaluate(&eval_ctx, &recorder);
+    if recorder.reached.get() {
+        // the subjects are read once, however many questions follow
+        let subjects = query.subjects(&eval_ctx);
+        // every term of a rule that reached one is looked up: one failure makes the status
+        let status = query
+            .terms
+            .iter()
+            .zip(&subjects)
+            .map(|(term, subject)| segments.answer(&term.name, subject.as_ref()).status)
+            .max()
+            .unwrap_or_default();
+        tally.status = tally.status.max(status);
+    }
+    match result {
+        Ok(sr_rules::Match::Yes) => true,
+        Ok(sr_rules::Match::Unknown) => rule.on_error == Some(sr_config::OnError::Match),
+        Ok(sr_rules::Match::No) => false,
+        Err(error) => {
+            tally.failures.push(RuleFailure {
+                rule_index,
+                limit: error == sr_rules::EvalError::JsonLogicLimit,
+            });
+            false
+        }
+    }
+}
+
+fn rule_variation<'a>(
+    rule: &'a Rule,
+    flag_key: &str,
+    key: &str,
+    now: Option<i128>,
+) -> Option<&'a str> {
+    if rule.progressive_rollout.is_some() {
+        return progressive(rule, flag_key, key, now?);
+    }
+    if let Some(percentages) = rule.percentage.as_ref().filter(|p| !p.is_empty()) {
+        return percentage_variation(percentages, flag_key, key);
+    }
+    rule.variation.as_deref()
+}
+
+/// What an evaluation reads besides the flag and the context: the time and the segments.
+#[derive(Clone, Copy)]
+pub struct EvalInputs<'a> {
+    clock: &'a dyn Clock,
+    segments: &'a dyn SegmentLookup,
+}
+
+impl<'a> EvalInputs<'a> {
+    /// The clock of the evaluation and the segment lookup.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sr_eval::{Clock, EvalInputs};
+    /// use sr_rules::NoSegments;
+    ///
+    /// struct Epoch;
+    ///
+    /// impl Clock for Epoch {
+    ///     fn now(&self) -> sr_time::Timestamp {
+    ///         sr_time::Timestamp::UNIX_EPOCH
+    ///     }
+    /// }
+    ///
+    /// let inputs = EvalInputs::new(&Epoch, &NoSegments);
+    /// # let _ = inputs;
+    /// ```
+    #[must_use]
+    pub fn new(clock: &'a dyn Clock, segments: &'a dyn SegmentLookup) -> Self {
+        Self { clock, segments }
+    }
+}
+
+impl std::fmt::Debug for EvalInputs<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EvalInputs").finish_non_exhaustive()
+    }
+}
+
+/// Evaluate `original` (the flag named `flag_key`) for `ctx`, after the scheduled steps that are due.
+///
+/// # Examples
+///
+/// ```
+/// use sr_config::Flags;
+/// use sr_eval::{Clock, Context, EvalInputs, PreparedFlag, Queries, Reason, evaluate};
+/// use sr_rules::NoSegments;
+///
+/// struct Epoch;
+///
+/// impl Clock for Epoch {
+///     fn now(&self) -> sr_time::Timestamp {
+///         sr_time::Timestamp::UNIX_EPOCH
+///     }
+/// }
+///
+/// let flags = Flags::from_yaml(
+///     r#"
+/// banner:
+///   variations: {old: "a", new: "b"}
+///   targeting:
+///     - {query: 'key eq "user-1"', variation: new}
+///   defaultRule: {variation: old}
+/// "#,
+/// )?;
+/// let queries = Queries::for_flags(flags.0.values());
+/// let context = Context {
+///     key: "user-1".to_owned(),
+///     ..Context::default()
+/// };
+/// let banner = PreparedFlag::new(flags.0["banner"].clone(), &queries);
+/// let inputs = EvalInputs::new(&Epoch, &NoSegments);
+/// let outcome = evaluate(&banner, "banner", &context, inputs);
+/// assert_eq!(outcome.variation, "new");
+/// assert_eq!(outcome.reason, Reason::TargetingMatch);
+/// # Ok::<(), sr_config::ConfigError>(())
+/// ```
+#[must_use]
+pub fn evaluate<'a>(
+    original: &'a PreparedFlag,
+    flag_key: &str,
+    ctx: &Context,
+    inputs: EvalInputs<'_>,
+) -> Outcome<'a> {
+    // semaphore reads the date for each flag that depends on it, so a flag that does not reads none
+    let Some(now) = original
+        .reads_date()
+        .then(|| current_date(ctx, inputs.clock))
+    else {
+        // no date of this flag is ever compared, so it has no scheduled step either
+        return on_stage(original, original.loaded(), flag_key, (ctx, None), inputs);
+    };
+    if let Some(stage) = original.at(now) {
+        return on_stage(original, stage, flag_key, (ctx, Some(now)), inputs);
+    }
+    let stepped = original.stepped(now);
+    on_stage(original, &stepped, flag_key, (ctx, Some(now)), inputs).into_owned(original.metadata())
+}
+
+/// The answer of the flag as `stage` has it, at the date `now`; no date for a flag that compares none.
+fn on_stage<'a>(
+    original: &PreparedFlag,
+    stage: &'a Stage,
+    flag_key: &str,
+    (ctx, now): (&Context, Option<i128>),
+    inputs: EvalInputs<'_>,
+) -> Outcome<'a> {
+    let flag = &stage.flag;
+    let Some(key) = bucketing_key(original, ctx) else {
+        return failed(stage, ErrorCode::TargetingKeyMissing, Vec::new());
+    };
+    let experiment_over = flag.experimentation.zip(now).is_some_and(|(e, now)| {
+        e.start.is_some_and(|s| now < s.unix_nanos())
+            || e.end.is_some_and(|end| now > end.unix_nanos())
+    });
+    let static_flag = original.experimentation.is_none()
+        && original
+            .scheduled_rollout
+            .as_ref()
+            .is_none_or(Vec::is_empty);
+    if flag.disable.unwrap_or(false) || experiment_over {
+        return Outcome {
+            cacheable: static_flag,
+            ..unserved(stage, Reason::Disabled)
+        };
+    }
+    let rules = flag.targeting.as_deref().unwrap_or(&[]);
+    let mut tally = Tally::default();
+    let mut chosen = None;
+    for (rule_index, rule) in rules.iter().enumerate() {
+        if key.is_empty() && rule_requires_bucketing(rule) {
+            return failed(stage, ErrorCode::FlagConfig, tally.failures);
+        }
+        if rule.disable.unwrap_or(false)
+            || !rule_matches(stage, (rule_index, rule), ctx, inputs, &mut tally)
+        {
+            continue;
+        }
+        let Some(variation) = rule_variation(rule, flag_key, key, now) else {
+            return failed(stage, ErrorCode::FlagConfig, tally.failures);
+        };
+        let reason = if is_dynamic(rule) {
+            Reason::TargetingMatchSplit
+        } else {
+            Reason::TargetingMatch
+        };
+        chosen = Some((
+            variation,
+            reason,
+            Some(rule_index),
+            rule.progressive_rollout.is_none() && static_flag,
+        ));
+        break;
+    }
+    let (variation, reason, rule_index, cacheable) = if let Some(found) = chosen {
+        found
+    } else {
+        let Some(default) = flag.default_rule.as_ref() else {
+            return failed(stage, ErrorCode::FlagConfig, tally.failures);
+        };
+        if key.is_empty() && rule_requires_bucketing(default) {
+            return failed(stage, ErrorCode::FlagConfig, tally.failures);
+        }
+        let Some(variation) = rule_variation(default, flag_key, key, now) else {
+            return failed(stage, ErrorCode::FlagConfig, tally.failures);
+        };
+        let reason = if is_dynamic(default) {
+            Reason::Split
+        } else if rules.is_empty() {
+            Reason::Static
+        } else {
+            Reason::Default
+        };
+        (
+            variation,
+            reason,
+            None,
+            default.progressive_rollout.is_none() && static_flag,
+        )
+    };
+    Outcome {
+        rule_failures: tally.failures,
+        segment_status: tally.status,
+        value: stage.value(variation),
+        variation: Cow::Borrowed(variation),
+        reason,
+        error_code: None,
+        cacheable: cacheable && tally.status == SegmentStatus::None,
+        metadata: stage.metadata(),
+        rule_name: rule_index
+            .and_then(|at| rules.get(at))
+            .and_then(|rule| rule.name.as_deref())
+            .map(Cow::Borrowed),
+        track_events: flag.track_events.unwrap_or(true),
+        version: flag.version.as_deref().map(Cow::Borrowed),
+    }
+}

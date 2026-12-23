@@ -1,0 +1,99 @@
+//! Parity of flag validation: semaphore's `flagcheck` (`tools/golden/validate`) judged each document of
+//! `golden/validation_rows.json`; semaffore must refuse the same flag for the same reason.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
+mod support;
+
+use sr_config::Flags;
+use sr_eval::{validate_flags, FindingKind};
+use support::Json;
+
+/// The text of semaphore's reason that the kind corresponds to.
+const fn go_fragment(kind: &FindingKind) -> &'static str {
+    match kind {
+        FindingKind::NoVariations => "no variation available",
+        FindingKind::NilVariationValue(_) => "nil value for variation",
+        FindingKind::VariationTypeMismatch => "all variations should have the same type",
+        FindingKind::NonFiniteNumber => "a number that JSON cannot carry",
+        FindingKind::NonStringKey => "a map key that JSON cannot carry",
+        FindingKind::MissingDefaultRule => "missing default rule",
+        FindingKind::ImpossibleToReturnValue => "impossible to return value",
+        FindingKind::SegmentInDefaultRule => "segment terms are not allowed in the defaultRule",
+        FindingKind::MissingQuery => "each targeting should have a query",
+        FindingKind::InvalidQuery(_) => "invalid query",
+        FindingKind::InvalidJsonLogic => "invalid jsonlogic query",
+        FindingKind::PercentagesEmpty => "invalid percentages: should not be empty",
+        FindingKind::InvalidPercentage(_) => "invalid percentage:",
+        FindingKind::PercentageVariationUnknown(_) => "invalid percentage: variation",
+        FindingKind::PercentageSumZero => "should not be equal to 0",
+        FindingKind::PercentageSumTooLarge(_) => "invalid percentages: the sum",
+        FindingKind::ProgressiveStepsRequired => "initial and end steps are required",
+        FindingKind::ProgressiveDateRequired => "a step needs a date",
+        FindingKind::ProgressiveVariationRequired => "a step needs a variation",
+        FindingKind::RolloutInitialNotLowerThanEnd => {
+            "initial percentage should be lower than end percentage"
+        }
+        FindingKind::ProgressiveEndVariationUnknown(_) => {
+            "invalid progressive rollout, end variation"
+        }
+        FindingKind::ProgressiveInitialVariationUnknown(_) => {
+            "invalid progressive rollout, initial variation"
+        }
+        FindingKind::InvalidVariation(_) => "invalid variation:",
+        FindingKind::SpanHeader(_) | FindingKind::SpanMetadataKey => "spanAttributes:",
+        FindingKind::StepSpanAttributes => "a scheduled step cannot set spanAttributes",
+        FindingKind::DuplicatedRuleName(_) => "duplicated rule name",
+        FindingKind::IncompleteMergedRollout => "incomplete once the steps are applied",
+    }
+}
+
+#[test]
+fn validation_agrees_with_flagcheck() {
+    let parsed = support::parse(include_str!("golden/validation_rows.json")).unwrap();
+    let rows = parsed.array().unwrap();
+    let mut failures = Vec::new();
+    let mut refused = 0_usize;
+    for row in rows {
+        let name = row.at("name").text().unwrap();
+        let want = row.at("want").text().unwrap();
+        let loaded = Flags::from_yaml(row.at("body").text().unwrap());
+        let got = loaded.map_or_else(
+            // the relay refuses NaN and infinity while reading the file (a decode error with its line, run on the Go
+            // relay in `flag_file_faults`); the check of the flag model that these rows come from sees them later
+            |_| {
+                if want.contains("a number that JSON cannot carry") {
+                    want.to_owned()
+                } else {
+                    "decode".to_owned()
+                }
+            },
+            |flags| {
+                let findings = validate_flags(&flags);
+                findings.first().map_or_else(
+                    || "valid".to_owned(),
+                    |first| {
+                        let flag = row.at("flag").text().unwrap_or_default();
+                        if first.flag == flag && want.contains(go_fragment(&first.kind)) {
+                            refused += 1;
+                            want.to_owned()
+                        } else {
+                            format!("{first}")
+                        }
+                    },
+                )
+            },
+        );
+        if got != want {
+            failures.push(format!("{name}: want {want:?}, got {got:?}"));
+        }
+    }
+    assert!(refused > 25, "too few refusals compared: {refused}");
+    assert!(
+        failures.is_empty(),
+        "{} of {} rows differ:\n{}",
+        failures.len(),
+        rows.len(),
+        failures.join("\n")
+    );
+}

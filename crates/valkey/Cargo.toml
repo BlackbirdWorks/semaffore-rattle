@@ -6,7 +6,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+sr-config = { path = "../config" }
 sr-core = { path = "../core" }
+sr-log = { path = "../../lib/log" }
 sr-resp = { path = "../../lib/resp" }
 sr-rt = { path = "../../lib/rt" }
 sr-tls = { path = "../../lib/tls" }

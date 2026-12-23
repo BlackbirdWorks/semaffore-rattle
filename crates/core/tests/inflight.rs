@@ -13,6 +13,7 @@ mod seg_support;
 mod support;
 
 use seg_support::run_single;
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -67,7 +68,7 @@ impl Store for Gated {
     fn members<'a>(
         &'a self,
         key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    ) -> BoxFuture<'a, Result<Option<HashSet<String, RandomState>>, StoreError>> {
         Box::pin(async move {
             let answer = self.inner.members(key).await;
             self.hold().await;

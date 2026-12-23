@@ -82,7 +82,9 @@ const CLEAN: &str = "clean-flag:\n  variations: {on: true}\n  defaultRule: {vari
 
 /// A flag set over `yaml`; with segments, `beta` is static and `audience` is not.
 fn set(yaml: &str, with_segments: bool) -> FlagSetState {
-    let flags = Flags::from_yaml(yaml).map_or_default(|flags| flags.0);
+    let flags = Flags::from_yaml(yaml)
+        .map(|flags| flags.0)
+        .unwrap_or_default();
     assert!(!flags.is_empty(), "the flag file of the test is read");
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
@@ -190,7 +192,7 @@ fn each_generation_of_a_flag_set_has_its_own_tag_inputs() {
     assert_eq!(first.pre_tag(&none), first.pre_tag(&none), "one generation");
     assert_ne!(first.pre_tag(&none), again.pre_tag(&none), "a rebuild");
     let mut changed = first.clone();
-    changed.flags = set(FLAGS, false).flags;
+    changed.flags = set(FLAGS, false).flags.clone();
     assert_eq!(changed.pre_tag(&none), None, "a clone computes anew");
     assert!(first.pre_tag(&none).is_some(), "the original keeps its own");
 }

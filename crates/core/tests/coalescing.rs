@@ -11,6 +11,7 @@
 mod seg_support;
 mod support;
 
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::pin::pin;
@@ -67,7 +68,7 @@ impl Store for Gated {
     fn members<'a>(
         &'a self,
         _key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    ) -> BoxFuture<'a, Result<Option<HashSet<String, RandomState>>, StoreError>> {
         Box::pin(async { Ok(None) })
     }
 
@@ -228,7 +229,7 @@ impl Store for HalfAnswering {
     fn members<'a>(
         &'a self,
         _key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    ) -> BoxFuture<'a, Result<Option<HashSet<String, RandomState>>, StoreError>> {
         Box::pin(async { Ok(None) })
     }
 

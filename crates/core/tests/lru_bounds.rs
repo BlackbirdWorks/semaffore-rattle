@@ -11,6 +11,7 @@
 mod seg_support;
 mod support;
 
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use support::run;
@@ -47,7 +48,7 @@ impl Store for All {
     fn members<'a>(
         &'a self,
         _key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    ) -> BoxFuture<'a, Result<Option<HashSet<String, RandomState>>, StoreError>> {
         Box::pin(async { Ok(None) })
     }
 

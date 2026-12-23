@@ -1,0 +1,1124 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sr_core",
+    const_eval = True,
+    crate_edition = "2021",
+    visibility = [
+        "//crates/file:__pkg__",
+        "//crates/http:__pkg__",
+        "//crates/otel:__pkg__",
+        "//crates/s3:__pkg__",
+        "//crates/semaffore:__pkg__",
+        "//crates/valkey:__pkg__",
+    ],
+    deps = [
+        "//crates/config:sr_config",
+        "//lib/crypto:sr_crypto",
+        "//crates/eval:sr_eval",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//crates/rules:sr_rules",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "unit_test",
+    crate = ":sr_core",
+)
+
+rattle_library(
+    name = "core_breaker_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/breaker.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/breaker.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "breaker_test",
+    crate = ":core_breaker_it",
+)
+
+rattle_library(
+    name = "core_bulk_terms_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/bulk_terms.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/bulk_terms.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "bulk_terms_test",
+    crate = ":core_bulk_terms_it",
+)
+
+rattle_library(
+    name = "core_call_timeout_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/call_timeout.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/call_timeout.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "call_timeout_test",
+    crate = ":core_call_timeout_it",
+)
+
+rattle_library(
+    name = "core_coalescing_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/coalescing.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/coalescing.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "coalescing_test",
+    crate = ":core_coalescing_it",
+)
+
+rattle_library(
+    name = "core_flush_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/flush.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/flush.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "flush_test",
+    crate = ":core_flush_it",
+)
+
+rattle_library(
+    name = "core_folder_scan_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/folder_scan.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/folder_scan.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "folder_scan_test",
+    crate = ":core_folder_scan_it",
+)
+
+rattle_library(
+    name = "core_golden_segments_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/golden_segments.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/golden_segments.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "golden_segments_test",
+    crate = ":core_golden_segments_it",
+)
+
+rattle_library(
+    name = "core_hold_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/hold.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/hold.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "hold_test",
+    crate = ":core_hold_it",
+)
+
+rattle_library(
+    name = "core_inflight_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/inflight.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/inflight.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "inflight_test",
+    crate = ":core_inflight_it",
+)
+
+rattle_library(
+    name = "core_lanes_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/lanes.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/lanes.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "lanes_test",
+    crate = ":core_lanes_it",
+)
+
+rattle_library(
+    name = "core_limit_round_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/limit_round.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/limit_round.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "limit_round_test",
+    crate = ":core_limit_round_it",
+)
+
+rattle_library(
+    name = "core_lru_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/lru.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/lru.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "lru_test",
+    crate = ":core_lru_it",
+)
+
+rattle_library(
+    name = "core_lru_bounds_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/lru_bounds.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/lru_bounds.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "lru_bounds_test",
+    crate = ":core_lru_bounds_it",
+)
+
+rattle_library(
+    name = "core_meta_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/meta.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/meta.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "meta_test",
+    crate = ":core_meta_it",
+)
+
+rattle_library(
+    name = "core_meta_state_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/meta_state.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/meta_state.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "meta_state_test",
+    crate = ":core_meta_state_it",
+)
+
+rattle_library(
+    name = "core_meta_watch_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/meta_watch.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/meta_watch.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "meta_watch_test",
+    crate = ":core_meta_watch_it",
+)
+
+rattle_library(
+    name = "core_new_adapter_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/new_adapter.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/new_adapter.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "new_adapter_test",
+    crate = ":core_new_adapter_it",
+)
+
+rattle_library(
+    name = "core_pretag_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/pretag.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/pretag.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "pretag_test",
+    crate = ":core_pretag_it",
+)
+
+rattle_library(
+    name = "core_publish_order_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/publish_order.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/publish_order.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "publish_order_test",
+    crate = ":core_publish_order_it",
+)
+
+rattle_library(
+    name = "core_ratelimit_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/ratelimit.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/ratelimit.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "ratelimit_test",
+    crate = ":core_ratelimit_it",
+)
+
+rattle_library(
+    name = "core_refresh_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/refresh.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/refresh.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "refresh_test",
+    crate = ":core_refresh_it",
+)
+
+rattle_library(
+    name = "core_round_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/round.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/round.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "round_test",
+    crate = ":core_round_it",
+)
+
+rattle_library(
+    name = "core_rulefail_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/rulefail.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/rulefail.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "rulefail_test",
+    crate = ":core_rulefail_it",
+)
+
+rattle_library(
+    name = "core_schedule_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/schedule.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/schedule.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "schedule_test",
+    crate = ":core_schedule_it",
+)
+
+rattle_library(
+    name = "core_secret_text_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/secret_text.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/secret_text.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "secret_text_test",
+    crate = ":core_secret_text_it",
+)
+
+rattle_library(
+    name = "core_segment_views_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/segment_views.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/segment_views.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "segment_views_test",
+    crate = ":core_segment_views_it",
+)
+
+rattle_library(
+    name = "core_segments_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/segments.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/segments.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "segments_test",
+    crate = ":core_segments_it",
+)
+
+rattle_library(
+    name = "core_snapshot_status_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/snapshot_status.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/snapshot_status.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "snapshot_status_test",
+    crate = ":core_snapshot_status_it",
+)
+
+rattle_library(
+    name = "core_source_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/source.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/source.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "source_test",
+    crate = ":core_source_it",
+)
+
+rattle_library(
+    name = "core_start_check_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/start_check.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/start_check.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "start_check_test",
+    crate = ":core_start_check_it",
+)
+
+# Cargo only: tests/store_probe.rs and tests/version_watch.rs. Rattle has no proof yet for sending the future that
+# each of their test bodies makes (`run_single` spawns it).
+
+rattle_library(
+    name = "core_swap_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/swap.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/swap.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "swap_test",
+    crate = ":core_swap_it",
+)
+
+rattle_library(
+    name = "core_text_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/text.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/text.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "text_test",
+    crate = ":core_text_it",
+)
+
+rattle_library(
+    name = "core_trace_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/trace.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/trace.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "trace_test",
+    crate = ":core_trace_it",
+)
+
+rattle_library(
+    name = "core_usage_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/usage.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/usage.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "usage_test",
+    crate = ":core_usage_it",
+)

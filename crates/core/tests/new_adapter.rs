@@ -5,6 +5,7 @@
 
 mod support;
 
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
@@ -70,7 +71,7 @@ impl Source for MapSource {
 
 #[derive(Default)]
 struct MapStore {
-    sets: BTreeMap<String, HashSet<String>>,
+    sets: BTreeMap<String, HashSet<String, RandomState>>,
     values: BTreeMap<String, String>,
 }
 
@@ -104,7 +105,7 @@ impl Store for MapStore {
     fn members<'a>(
         &'a self,
         key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    ) -> BoxFuture<'a, Result<Option<HashSet<String, RandomState>>, StoreError>> {
         Box::pin(async move { Ok(self.sets.get(key).cloned()) })
     }
 
@@ -113,7 +114,7 @@ impl Store for MapStore {
     }
 }
 
-fn set_of(members: &[&str]) -> HashSet<String> {
+fn set_of(members: &[&str]) -> HashSet<String, RandomState> {
     members.iter().map(|id| (*id).to_owned()).collect()
 }
 

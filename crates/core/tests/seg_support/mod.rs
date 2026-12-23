@@ -1,6 +1,7 @@
 //! The doubles of the segment tests (the port of semaffore's testhelpers).
 #![allow(dead_code, clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
+use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -79,15 +80,15 @@ impl Ticker for ManualTicker {
 
 #[derive(Default)]
 pub struct MemoryStore {
-    sets: Mutex<HashMap<String, HashSet<String>>>,
-    keys: Mutex<HashSet<String>>,
+    sets: Mutex<HashMap<String, HashSet<String, RandomState>>>,
+    keys: Mutex<HashSet<String, RandomState>>,
     versions: Mutex<HashMap<String, String>>,
     metas: Mutex<HashMap<String, MetaRead>>,
     meta_calls: AtomicU64,
     watched: Mutex<Vec<(Vec<String>, Vec<String>)>>,
     down: AtomicBool,
     wrong_type: AtomicBool,
-    refused: Mutex<HashSet<String>>,
+    refused: Mutex<HashSet<String, RandomState>>,
     calls: AtomicU64,
     set_reads: AtomicU64,
     commands: Mutex<Vec<Command>>,
@@ -262,7 +263,7 @@ impl Store for MemoryStore {
     fn members<'a>(
         &'a self,
         key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    ) -> BoxFuture<'a, Result<Option<HashSet<String, RandomState>>, StoreError>> {
         Box::pin(async move {
             self.set_reads.fetch_add(1, Ordering::SeqCst);
             if self.hangs.load(Ordering::SeqCst) {

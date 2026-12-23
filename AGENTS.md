@@ -88,6 +88,9 @@ Dialect, do and don't:
 | `#[derive(Debug)]` over a std type that may lack it | write the `impl` |
 | computed flags, families or lengths given to `std::os::linux` | branch and pass literals; paths end in NUL |
 | rely on `HashMap` order or on `HashMap::new()` for outside keys | `lib/hashseed` or `BTreeMap` |
+| a `pub async fn` whose future holds a closure while another crate awaits it (compiler bug: the MIR "fails its type check") | start the work before the first await and hold only its handle |
+| `HashSet<String>` where another crate's port says `HashSet<String, RandomState>` | name the hasher: the default is another type |
+| an array of long `include_str!`s, or `map_or_default` | `push_str` each part; `map(..).unwrap_or_default()` |
 
 Every rule sets `crate_edition = "2021"` and `const_eval = True`, and lists std in `deps`. A crate that calls the system
 needs `proofs/Lib.antt` naming the default tactic.

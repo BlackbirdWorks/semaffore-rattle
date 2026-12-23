@@ -1,4 +1,4 @@
-//! Golden parity for segment rules: every line of `golden_segments/eval.jsonl` was produced by semaphore's engine with
+//! Golden parity for segment rules: every line of `golden_segments/eval/` was produced by semaphore's engine with
 //! an in-memory segment provider (`tools/golden/segments`); the Rust engine, fed from the same members through the
 //! segment core and a store double, must give the same answer in every field.
 
@@ -27,7 +27,20 @@ use support::run;
 const FLAGS: &str = include_str!("golden_segments/flags.yaml");
 const MEMBERS: &str = include_str!("golden_segments/members.json");
 const CONTEXTS: &str = include_str!("golden_segments/contexts.jsonl");
-const EVALS: &str = include_str!("golden_segments/eval.jsonl");
+
+/// The expected evaluations, one file in parts: Rattle takes no string of 64 KiB or more.
+fn evals() -> String {
+    let mut all = String::new();
+    all.push_str(include_str!("golden_segments/eval/part-0.jsonl"));
+    all.push_str(include_str!("golden_segments/eval/part-1.jsonl"));
+    all.push_str(include_str!("golden_segments/eval/part-2.jsonl"));
+    all.push_str(include_str!("golden_segments/eval/part-3.jsonl"));
+    all.push_str(include_str!("golden_segments/eval/part-4.jsonl"));
+    all.push_str(include_str!("golden_segments/eval/part-5.jsonl"));
+    all.push_str(include_str!("golden_segments/eval/part-6.jsonl"));
+    all.push_str(include_str!("golden_segments/eval/part-7.jsonl"));
+    all
+}
 
 /// A clock that always answers the Unix epoch.
 struct Epoch;
@@ -150,7 +163,7 @@ fn segment_rules_agree_with_semaphore() {
         let mut samples: Vec<String> = Vec::new();
         let mut total = 0_usize;
         let mut reached = 0_usize;
-        for line in EVALS.lines() {
+        for line in evals().lines() {
             total += 1;
             let want = json(line);
             let name = text(&want, "flag");
@@ -221,4 +234,16 @@ fn segment_rules_agree_with_semaphore() {
             samples.join("\n")
         );
     });
+}
+
+#[test]
+fn the_parts_are_the_golden_file_byte_for_byte() {
+    assert_eq!(
+        sr_crypto::sha256::sha256(evals().as_bytes()),
+        [
+            0xa1, 0xb8, 0x22, 0xb5, 0x40, 0x3b, 0x5c, 0x31, 0x26, 0x2e, 0x2a, 0x24, 0xb4, 0xa7,
+            0x5c, 0xd5, 0x35, 0x5b, 0x10, 0x26, 0x31, 0x1b, 0x69, 0x36, 0x64, 0x26, 0x46, 0x19,
+            0x00, 0xc4, 0x87, 0x74
+        ]
+    );
 }

@@ -15,6 +15,7 @@ mod support;
 use seg_support::{run_single, Passes};
 use support::ManualWaiter;
 
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
@@ -61,7 +62,7 @@ impl Store for Hangs {
     fn members<'a>(
         &'a self,
         _: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    ) -> BoxFuture<'a, Result<Option<HashSet<String, RandomState>>, StoreError>> {
         Box::pin(async { Ok(None) })
     }
 
@@ -445,7 +446,7 @@ impl Store for Gated {
     fn members<'a>(
         &'a self,
         _: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    ) -> BoxFuture<'a, Result<Option<HashSet<String, RandomState>>, StoreError>> {
         Box::pin(async { Ok(None) })
     }
 

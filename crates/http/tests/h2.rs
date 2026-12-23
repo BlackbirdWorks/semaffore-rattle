@@ -626,8 +626,15 @@ fn the_window_of_an_unread_body_comes_back_to_the_connection() {
         for _ in 0..32 {
             client.data(stream, &part, false);
         }
-        assert_eq!(client.word().unwrap(), format!("HEADERS({stream},end)"));
-        assert_eq!(client.word().unwrap(), format!("RST({stream},0)"));
+        // data that arrives after the reset is written is answered `STREAM_CLOSED`, by timing
+        let mut word = || loop {
+            let word = client.word().unwrap();
+            if !word.ends_with(",5)") {
+                return word;
+            }
+        };
+        assert_eq!(word(), format!("HEADERS({stream},end)"));
+        assert_eq!(word(), format!("RST({stream},0)"));
     }
     drop(client);
     server.joined();

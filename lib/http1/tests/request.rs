@@ -86,6 +86,7 @@ fn bodies() {
         // RFC 9112 7.1
         Case { name: "rfc chunked", input: b"POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n", head: "POST /a Http11 [-] ka=true expect=false Chunked {Transfer-Encoding=chunked}", body: b"Wikipedia", trailers: "", rest: 0 },
         Case { name: "expect", input: b"POST /a HTTP/1.1\r\nExpect: 100-Continue\r\nContent-Length: 3\r\n\r\nabc", head: "POST /a Http11 [-] ka=true expect=true Length(3) {Expect=100-Continue;Content-Length=3}", body: b"abc", trailers: "", rest: 0 },
+        Case { name: "expect in a list", input: b"POST /a HTTP/1.1\r\nExpect: foo, 100-Continue\r\nContent-Length: 1\r\n\r\nx", head: "POST /a Http11 [-] ka=true expect=true Length(1) {Expect=foo, 100-Continue;Content-Length=1}", body: b"x", trailers: "", rest: 0 },
         Case { name: "expect on 1.0", input: b"POST /a HTTP/1.0\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\na", head: "POST /a Http10 [-] ka=false expect=false Length(1) {Expect=100-continue;Content-Length=1}", body: b"a", trailers: "", rest: 0 },
         Case { name: "expect without body", input: b"POST /a HTTP/1.1\r\nExpect: 100-continue\r\n\r\n", head: "POST /a Http11 [-] ka=true expect=false Empty {Expect=100-continue}", body: b"", trailers: "", rest: 0 },
     ]);

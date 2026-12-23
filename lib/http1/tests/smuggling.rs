@@ -13,8 +13,8 @@ use common::{all_splits, server};
 use sr_http1::ParseError;
 use sr_http1::ParseError::{
     AmbiguousFraming, ChunkFraming, ChunkSize, ContentLength, ContentLengthTooLarge, DuplicateHost,
-    H2Preface, HeaderName, HeaderValue, LineEnding, Method, Target, Trailer, TransferEncoding,
-    Version,
+    Expectation, H2Preface, HeaderName, HeaderValue, LineEnding, Method, Target, Trailer,
+    TransferEncoding, TransferEncodingOnHttp10, Version,
 };
 
 struct Case {
@@ -42,11 +42,16 @@ fn run(cases: &[Case]) {
 }
 
 const fn bad(name: &'static str, input: &'static [u8], want: ParseError) -> Case {
+    let status = match want {
+        TransferEncoding => 501,
+        Expectation => 417,
+        _ => 400,
+    };
     Case {
         name,
         input,
         want,
-        status: Some(400),
+        status: Some(status),
     }
 }
 
@@ -163,7 +168,7 @@ fn framing() {
         bad("chunked twice", b"POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n", TransferEncoding),
         bad("chunked then identity", b"POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: identity\r\n\r\n", TransferEncoding),
         bad("empty encoding", b"POST /a HTTP/1.1\r\nTransfer-Encoding:\r\n\r\n", TransferEncoding),
-        bad("encoding on 1.0", b"POST /a HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n", TransferEncoding),
+        bad("encoding on 1.0", b"POST /a HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n", TransferEncodingOnHttp10),
         bad("two lengths", b"POST /a HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd", ContentLength),
         bad("length list", b"POST /a HTTP/1.1\r\nContent-Length: 3, 3\r\n\r\nabc", ContentLength),
         bad("plus sign", b"POST /a HTTP/1.1\r\nContent-Length: +5\r\n\r\n", ContentLength),
@@ -206,5 +211,32 @@ fn chunks() {
         chunked!("folded trailer", b"0\r\nA: b\r\n c\r\n\r\n", Trailer),
         chunked!("trailer without colon", b"0\r\nabc\r\n\r\n", Trailer),
         chunked!("cr without lf at the end", b"0\r\n\rX", ChunkFraming),
+    ]);
+}
+
+/// As `net/http`: any other first expectation is refused, on HTTP/1.0 too.
+#[test]
+fn expectations() {
+    run(&[
+        bad(
+            "another",
+            b"GET /a HTTP/1.1\r\nExpect: foo\r\n\r\n",
+            Expectation,
+        ),
+        bad(
+            "another on 1.0",
+            b"GET /a HTTP/1.0\r\nExpect: foo\r\n\r\n",
+            Expectation,
+        ),
+        bad(
+            "the first field counts",
+            b"GET /a HTTP/1.1\r\nExpect: foo\r\nExpect: 100-continue\r\n\r\n",
+            Expectation,
+        ),
+        bad(
+            "a longer word",
+            b"GET /a HTTP/1.1\r\nExpect: 100-continued\r\n\r\n",
+            Expectation,
+        ),
     ]);
 }

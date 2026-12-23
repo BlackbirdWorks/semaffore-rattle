@@ -29,8 +29,12 @@ pub enum ParseError {
     ContentLength,
     /// A `Content-Length` within two of the largest 64-bit number, which hyper reserves.
     ContentLengthTooLarge,
-    /// A `Transfer-Encoding` other than one `chunked`, or one on HTTP/1.0.
+    /// A `Transfer-Encoding` other than one `chunked`.
     TransferEncoding,
+    /// A `Transfer-Encoding` on HTTP/1.0.
+    TransferEncodingOnHttp10,
+    /// An expectation other than `100-continue`.
+    Expectation,
     /// Both `Content-Length` and `Transfer-Encoding`.
     AmbiguousFraming,
     /// More than one `Host`.
@@ -65,7 +69,6 @@ impl ParseError {
             | Self::HeaderName
             | Self::HeaderValue
             | Self::ContentLength
-            | Self::TransferEncoding
             | Self::AmbiguousFraming
             | Self::DuplicateHost
             | Self::ChunkSize
@@ -74,8 +77,11 @@ impl ParseError {
             | Self::TrailersTooLarge
             | Self::Trailer
             | Self::BodyTooLarge
+            | Self::TransferEncodingOnHttp10
             | Self::H2Preface => Some(400),
             Self::UriTooLong => Some(414),
+            Self::Expectation => Some(417),
+            Self::TransferEncoding => Some(501),
             Self::TooManyHeaders | Self::HeadTooLarge | Self::ContentLengthTooLarge => Some(431),
             Self::Status | Self::TooManyInterim | Self::Incomplete => None,
         }
@@ -99,6 +105,8 @@ impl fmt::Display for ParseError {
             Self::ContentLength => "invalid content-length",
             Self::ContentLengthTooLarge => "content-length is too large",
             Self::TransferEncoding => "unsupported transfer-encoding",
+            Self::TransferEncodingOnHttp10 => "transfer-encoding on http/1.0",
+            Self::Expectation => "unsupported expectation",
             Self::AmbiguousFraming => "both content-length and transfer-encoding",
             Self::DuplicateHost => "more than one host header",
             Self::ChunkSize => "invalid chunk size",

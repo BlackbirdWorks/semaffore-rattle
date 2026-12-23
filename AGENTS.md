@@ -107,8 +107,9 @@ These cannot be closed in Rattle today.
 3. TLS is rustls through FFI: its contract is an axiom, outside the proof.
 4. AWS SDK and GLIDE behaviours are re-implemented from their documented defaults; tests prove them only against
    gopherstack and Valkey 9.1.
-5. HTTP/1.1 refuses shapes that hyper tolerates, so that no request can be smuggled: `Content-Length` with
-   `Transfer-Encoding`, `gzip, chunked`, a repeated `chunked`, two `Host` headers, a chunk size over 16 hex digits.
+5. HTTP/1.1 refuses `Content-Length` with `Transfer-Encoding`, which hyper and Go take (kept stricter than Go, so that
+   no request can be smuggled), and `Transfer-Encoding` on HTTP/1.0, which Go ignores. It refuses two `Host` headers and
+   a chunk size over 16 hex digits, as Go does and hyper does not.
 6. HTTP/1.1 caps what hyper leaves open: padding after a chunk size counts against the extension cap; the client
    refuses `Content-Length` with `Transfer-Encoding` and a transfer coding other than `chunked`, takes at most 16
    interim answers and counts them against the head cap.
@@ -131,6 +132,8 @@ These cannot be closed in Rattle today.
     `content-length`.
 21. Follows Go, differs from semaffore: HTTP/2 sends no keepalive ping (semaffore: after 60 s of silence, 20 s to answer).
 22. Follows Go, differs from semaffore: HTTP/2 answers `100 Continue` when an expected body is first read.
+23. Follows Go, differs from semaffore: HTTP/1.1 answers a `Transfer-Encoding` other than one `chunked` with `501`, and an
+    `Expect` without `100-continue` with `417`; `100-continue` may stand in a list.
 
 Anything else found during the port is stopped and reported, not added here silently.
 

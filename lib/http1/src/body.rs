@@ -301,13 +301,14 @@ pub(crate) fn announced(
     let mut encodings = headers.get_all("transfer-encoding");
     if let Some(encoding) = encodings.next() {
         if http10 {
+            return Err(ParseError::TransferEncodingOnHttp10);
+        }
+        // `net/http` judges the coding first
+        if encodings.next().is_some() || !encoding.eq_ignore_ascii_case(b"chunked") {
             return Err(ParseError::TransferEncoding);
         }
         if headers.contains("content-length") {
             return Err(ParseError::AmbiguousFraming);
-        }
-        if encodings.next().is_some() || !encoding.eq_ignore_ascii_case(b"chunked") {
-            return Err(ParseError::TransferEncoding);
         }
         return Ok(Some(Framing::Chunked));
     }

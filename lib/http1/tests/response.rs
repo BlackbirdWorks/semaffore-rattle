@@ -122,7 +122,7 @@ fn refused_answers() {
         row(
             "encoding on 1.0",
             b"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
-            ParseError::TransferEncoding,
+            ParseError::TransferEncodingOnHttp10,
         ),
     ];
     for (name, input, want) in cases {

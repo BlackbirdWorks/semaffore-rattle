@@ -70,10 +70,9 @@ impl RequestHead {
     /// Whether the client waits for `100 Continue` before it sends the body.
     #[must_use]
     pub fn expect_continue(&self) -> bool {
-        let last = self.headers.get_all("expect").last();
         self.version == Version::Http11
             && self.framing != Framing::Empty
-            && last.is_some_and(|value| value.eq_ignore_ascii_case(b"100-continue"))
+            && self.headers.get("expect").is_some_and(lists_continue)
     }
 }
 
@@ -119,6 +118,11 @@ fn finish_head(start: Start, headers: HeaderMap) -> Result<RequestHead, ParseErr
     if headers.get_all("host").nth(1).is_some() {
         return Err(ParseError::DuplicateHost);
     }
+    // as `net/http`: the first field is judged, on HTTP/1.0 too
+    let expect = headers.get("expect").unwrap_or_default();
+    if !expect.is_empty() && !lists_continue(expect) {
+        return Err(ParseError::Expectation);
+    }
     let Start {
         method,
         target,
@@ -132,6 +136,13 @@ fn finish_head(start: Start, headers: HeaderMap) -> Result<RequestHead, ParseErr
         headers,
         framing,
     })
+}
+
+/// Whether an `Expect` value holds the token `100-continue`.
+fn lists_continue(value: &[u8]) -> bool {
+    value
+        .split(|&byte| matches!(byte, b' ' | b',' | b'\t'))
+        .any(|token| token.eq_ignore_ascii_case(b"100-continue"))
 }
 
 /// Whether what has come of the request line can still start a method, so that bytes of another protocol are refused

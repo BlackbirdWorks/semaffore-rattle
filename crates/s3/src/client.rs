@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use sr_awscreds::{Context, Credentials, Provide, RetryQuota};
+use sr_awscreds::{dns_suffix, Context, Credentials, Provide, RetryQuota};
 use sr_config::S3Connection;
 use sr_httpclient::{Cause, Config, HttpError, HttpRequest, HttpResponse, Method, Url};
 use sr_rt::sleep;
@@ -84,14 +84,7 @@ impl Address {
     ) -> Option<Self> {
         let custom = endpoint.filter(|endpoint| !endpoint.is_empty());
         let text = custom.map_or_else(
-            || {
-                let suffix = if region.starts_with("cn-") {
-                    "amazonaws.com.cn"
-                } else {
-                    "amazonaws.com"
-                };
-                format!("https://s3.{region}.{suffix}")
-            },
+            || format!("https://s3.{region}.{}", dns_suffix(region)),
             str::to_owned,
         );
         let url = Url::parse(&text).ok()?;
@@ -110,6 +103,19 @@ impl Address {
                 prefix: format!("{path}/{bucket}"),
             }
         })
+    }
+}
+
+/// The form of bucket or region whose endpoint rules of the SDK are not followed, if it is one.
+pub(crate) fn unsupported(region: &str, bucket: &str) -> Option<&'static str> {
+    if bucket.starts_with("arn:") {
+        Some("a bucket named by ARN")
+    } else if bucket.ends_with("--x-s3") {
+        Some("an S3 Express directory bucket (`--x-s3`)")
+    } else if region == "aws-global" {
+        Some("the region `aws-global`")
+    } else {
+        None
     }
 }
 

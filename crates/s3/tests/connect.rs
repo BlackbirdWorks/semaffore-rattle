@@ -375,3 +375,86 @@ fn a_success_gives_back_only_what_the_last_retry_took() {
         assert_eq!(store.stats().requests() - before, 30 + retries, "{name}");
     }
 }
+
+fn in_region(region: &str, bucket: &str) -> S3Connection {
+    let mut made = connection("http://h", STATIC);
+    made.endpoint = None;
+    made.path_style = false;
+    made.region = region.to_owned();
+    made.bucket = Some(bucket.to_owned());
+    made
+}
+
+#[test]
+fn a_region_is_asked_at_the_host_of_its_partition() {
+    for (region, suffix) in [
+        ("us-gov-west-1", "amazonaws.com"),
+        ("cn-northwest-1", "amazonaws.com.cn"),
+        ("us-iso-east-1", "c2s.ic.gov"),
+        ("us-isob-east-1", "sc2s.sgov.gov"),
+        ("us-isof-south-1", "csp.hci.ic.gov"),
+        ("eu-isoe-west-1", "cloud.adc-e.uk"),
+        ("eusc-de-east-1", "amazonaws.eu"),
+    ] {
+        let world = World::new();
+        let http = refuses(403, None);
+        let store = over(&world, &in_region(region, "abc"), http.clone());
+        assert!(world.rt.block_on(store.read("k")).is_err(), "{region}");
+        let asked = http.asked.lock().expect("asked").clone();
+        assert_eq!(
+            asked[0].0,
+            format!("Url(https://abc.s3.{region}.{suffix})"),
+            "{region}"
+        );
+        // the request is signed for the region itself
+        let authorization = asked[0].1.as_deref().expect(region);
+        assert!(
+            authorization.contains(&format!("/{region}/s3/")),
+            "{region}: {authorization}"
+        );
+    }
+}
+
+#[test]
+fn a_form_whose_address_would_be_wrong_is_refused_at_start() {
+    for (name, region, bucket, form) in [
+        (
+            "an access point ARN",
+            "us-east-1",
+            "arn:aws:s3:us-east-1:1:accesspoint/a",
+            "a bucket named by ARN",
+        ),
+        (
+            "a directory bucket",
+            "us-east-1",
+            "abc--use1-az4--x-s3",
+            "an S3 Express directory bucket (`--x-s3`)",
+        ),
+        (
+            "the global pseudo region",
+            "aws-global",
+            "abc",
+            "the region `aws-global`",
+        ),
+    ] {
+        for endpoint in [None, Some("http://store:9000")] {
+            let world = World::new();
+            let mut made = in_region(region, bucket);
+            made.endpoint = endpoint.map(str::to_owned);
+            let error = world.connect(&made).expect_err(name);
+            assert_eq!(
+                error,
+                S3BuildError::Unsupported {
+                    connection: "store".to_owned(),
+                    form,
+                },
+                "{name}"
+            );
+            assert_eq!(
+                error.to_string(),
+                format!("S3 connection `store`: {form} is not supported"),
+                "{name}"
+            );
+        }
+    }
+}

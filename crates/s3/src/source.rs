@@ -22,7 +22,9 @@ use sr_time::Timestamp;
 use sr_xml::Element;
 
 use crate::checksum;
-use crate::client::{client_config, Address, Client, Failure, MAX_BACKOFF, REQUEST_TIMEOUT};
+use crate::client::{
+    client_config, unsupported, Address, Client, Failure, MAX_BACKOFF, REQUEST_TIMEOUT,
+};
 use crate::error::S3BuildError;
 
 /// The largest page of a listing (semaphore: `MaxPage`).
@@ -260,6 +262,12 @@ impl S3Source {
             .map_or(Ok(MAX_ATTEMPTS), |attempts| {
                 u32::try_from(attempts).map_err(|_| S3BuildError::Attempts(name.to_owned()))
             })?;
+        if let Some(form) = unsupported(&connection.region, &bucket) {
+            return Err(S3BuildError::Unsupported {
+                connection: name.to_owned(),
+                form,
+            });
+        }
         context.region.clone_from(&connection.region);
         let address = Address::new(
             connection.endpoint.as_deref(),

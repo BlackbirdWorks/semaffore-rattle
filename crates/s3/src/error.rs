@@ -31,6 +31,13 @@ pub enum S3BuildError {
     },
     /// `retry.maxAttempts` is outside what the client takes.
     Attempts(String),
+    /// A form of bucket or region whose endpoint rules of the SDK are not followed.
+    Unsupported {
+        /// Connection name.
+        connection: String,
+        /// The form.
+        form: &'static str,
+    },
     /// The endpoint, or the address made from the region and the bucket, is no URL.
     Endpoint(String),
 }
@@ -54,6 +61,9 @@ impl fmt::Display for S3BuildError {
                     "S3 connection `{connection}`: the shared profile gives credentials by `{setting}`, which is not \
                      supported"
                 )
+            }
+            Self::Unsupported { connection, form } => {
+                return write!(f, "S3 connection `{connection}`: {form} is not supported")
             }
             Self::Secret(name) => (name, "a secret cannot be read"),
             Self::RetryMode(name) => (name, "client.retryMode: expected standard or adaptive"),

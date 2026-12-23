@@ -84,6 +84,49 @@ impl HeaderMap {
         Ok(())
     }
 
+    /// Adds one header ahead of the line at `place`, after the others when there are fewer.
+    ///
+    /// # Errors
+    /// [`HeaderError`] as [`HeaderMap::append`]; the map is unchanged.
+    pub fn insert(
+        &mut self,
+        place: usize,
+        name: impl AsRef<[u8]>,
+        value: impl AsRef<[u8]>,
+    ) -> Result<(), HeaderError> {
+        let mut map = Self::new();
+        map.append(name, value)?;
+        let at = place.min(self.len());
+        let mut whole = Self::new();
+        for (name, value) in self.iter().take(at) {
+            whole.append(name, value)?;
+        }
+        for (name, value) in map.iter() {
+            whole.append(name, value)?;
+        }
+        for (name, value) in self.iter().skip(at) {
+            whole.append(name, value)?;
+        }
+        *self = whole;
+        Ok(())
+    }
+
+    /// Takes out every line of `name`; true when there was one.
+    pub fn remove(&mut self, name: &str) -> bool {
+        if !self.contains(name) {
+            return false;
+        }
+        let mut kept = Self::new();
+        for (known, value) in self.iter() {
+            if !known.eq_ignore_ascii_case(name) {
+                // taken once already
+                let _ = kept.append(known, value);
+            }
+        }
+        *self = kept;
+        true
+    }
+
     /// The headers as name and value, the name as it was given.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &[u8])> {
         self.entries.iter().map(|entry| {

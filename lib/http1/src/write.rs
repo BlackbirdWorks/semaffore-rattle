@@ -152,6 +152,7 @@ pub struct Response<'a> {
     head_request: bool,
     keep_alive: bool,
     date: Option<&'a str>,
+    length_at: Option<usize>,
 }
 
 impl<'a> Response<'a> {
@@ -166,6 +167,7 @@ impl<'a> Response<'a> {
             head_request: false,
             keep_alive: true,
             date: None,
+            length_at: None,
         }
     }
 
@@ -188,6 +190,14 @@ impl<'a> Response<'a> {
     #[must_use]
     pub const fn date(mut self, date: &'a str) -> Self {
         self.date = Some(date);
+        self
+    }
+
+    /// Puts the framing line after the first `place` header lines instead of after them all, and names a length of 0 to
+    /// `HEAD` too, as a route that sets `content-length` itself does. A caller's own framing header is still refused.
+    #[must_use]
+    pub const fn length_at(mut self, place: usize) -> Self {
+        self.length_at = Some(place);
         self
     }
 
@@ -221,8 +231,16 @@ impl<'a> Response<'a> {
         out.extend_from_slice(
             format!("{version} {} {}\r\n", self.status, reason(self.status)).as_bytes(),
         );
-        for (name, value) in self.headers.iter() {
+        let mut framed = None;
+        for (at, (name, value)) in self.headers.iter().enumerate() {
+            if self.length_at == Some(at) {
+                framed = Some(self.framing(out, bodiless));
+            }
             line(out, name, value);
+        }
+        // a place past the lines is behind the last of them, ahead of `connection`
+        if self.length_at.is_some() && framed.is_none() {
+            framed = Some(self.framing(out, bodiless));
         }
         match self.version {
             Version::Http11 if !persists && !self.headers.has_token("connection", "close") => {
@@ -233,7 +251,10 @@ impl<'a> Response<'a> {
             }
             Version::Http10 | Version::Http11 => {}
         }
-        let coding = self.framing(out, bodiless);
+        let coding = match framed {
+            Some(coding) => coding,
+            None => self.framing(out, bodiless),
+        };
         if let Some(date) = self.date.filter(|_| !self.headers.contains("date")) {
             line(out, "date", date.as_bytes());
         }
@@ -252,7 +273,7 @@ impl<'a> Response<'a> {
         match self.body {
             BodyLength::Known(length) => {
                 // a `HEAD` answer of nothing says nothing of the length
-                if length > 0 || !self.head_request {
+                if length > 0 || !self.head_request || self.length_at.is_some() {
                     line(out, "content-length", length.to_string().as_bytes());
                 }
                 if self.head_request {

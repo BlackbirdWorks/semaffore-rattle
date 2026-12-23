@@ -163,17 +163,8 @@ fn sized(mut headers: HeaderMap, status: u16, head_only: bool, body: &[u8]) -> H
         }
         return headers;
     }
-    if !headers.contains("content-length") {
-        return headers;
-    }
-    let mut bare = HeaderMap::new();
-    for (name, value) in headers.iter() {
-        if !name.eq_ignore_ascii_case("content-length") {
-            // taken once already
-            let _ = bare.append(name, value);
-        }
-    }
-    bare
+    headers.remove("content-length");
+    headers
 }
 
 fn headers_refused() -> Response {

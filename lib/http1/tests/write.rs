@@ -216,3 +216,113 @@ fn keep_alive_and_continue() {
     write_continue(&mut out);
     assert_eq!(out, b"HTTP/1.1 100 Continue\r\n\r\n");
 }
+
+#[test]
+fn a_length_is_written_where_it_is_placed() {
+    let fields = &[("content-type", "a"), ("x-after", "b")];
+    let cases = [
+        (
+            "first",
+            0,
+            200,
+            false,
+            2,
+            "content-length: 2\r\ncontent-type: a\r\nx-after: b\r\n",
+        ),
+        (
+            "between",
+            1,
+            200,
+            false,
+            2,
+            "content-type: a\r\ncontent-length: 2\r\nx-after: b\r\n",
+        ),
+        (
+            "past the end",
+            9,
+            200,
+            false,
+            2,
+            "content-type: a\r\nx-after: b\r\ncontent-length: 2\r\n",
+        ),
+        (
+            "head",
+            1,
+            200,
+            true,
+            2,
+            "content-type: a\r\ncontent-length: 2\r\nx-after: b\r\n",
+        ),
+        (
+            "empty head is named",
+            1,
+            200,
+            true,
+            0,
+            "content-type: a\r\ncontent-length: 0\r\nx-after: b\r\n",
+        ),
+        ("204", 1, 204, false, 0, "content-type: a\r\nx-after: b\r\n"),
+        ("304", 1, 304, true, 0, "content-type: a\r\nx-after: b\r\n"),
+    ];
+    for (name, place, status, head, length, lines) in cases {
+        let map = headers(fields);
+        let mut out = Vec::new();
+        Response::new(status, &map, BodyLength::Known(length))
+            .to_request(Version::Http11, head)
+            .length_at(place)
+            .write(&mut out)
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let got = text.split_once("\r\n").unwrap().1;
+        assert_eq!(got, format!("{lines}\r\n"), "{name}");
+    }
+    let given = headers(&[("content-length", "7")]);
+    let refused = Response::new(200, &given, BodyLength::Known(2))
+        .length_at(0)
+        .write(&mut Vec::new());
+    assert!(matches!(refused, Err(WriteError::FramingHeader)));
+}
+
+#[test]
+fn headers_are_inserted_and_removed() {
+    let start = [("a", "1"), ("b", "2"), ("A", "3")];
+    let inserted: [(&str, usize, &[(&str, &str)]); 3] = [
+        (
+            "first",
+            0,
+            &[("n", "v"), ("a", "1"), ("b", "2"), ("A", "3")],
+        ),
+        (
+            "middle",
+            2,
+            &[("a", "1"), ("b", "2"), ("n", "v"), ("A", "3")],
+        ),
+        (
+            "past the end",
+            9,
+            &[("a", "1"), ("b", "2"), ("A", "3"), ("n", "v")],
+        ),
+    ];
+    for (name, place, want) in inserted {
+        let mut map = headers(&start);
+        map.insert(place, "n", "v").unwrap();
+        assert_eq!(map, headers(want), "{name}");
+    }
+    for (name, field, value, want) in [
+        ("name", "a b", "v", HeaderError::Name),
+        ("no name", "", "v", HeaderError::Name),
+        ("value", "a", "v\r\nx: y", HeaderError::Value),
+    ] {
+        let mut map = headers(&start);
+        assert_eq!(map.insert(0, field, value), Err(want), "{name}");
+        assert_eq!(map, headers(&start), "{name}");
+    }
+    for (name, removed, was, want) in [
+        ("every line of a name", "a", true, headers(&[("b", "2")])),
+        ("absent", "c", false, headers(&start)),
+    ] {
+        let mut map = headers(&start);
+        assert_eq!(map.remove(removed), was, "{name}");
+        assert_eq!(map, want, "{name}");
+    }
+}

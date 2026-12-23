@@ -360,31 +360,21 @@ impl Conn {
             .headers
             .iter()
             .position(|(name, _)| name.eq_ignore_ascii_case("content-length"));
-        let mut rest = HeaderMap::new();
+        let mut bare = None;
         if place.is_some() {
-            for (name, value) in response.headers.iter() {
-                if !name.eq_ignore_ascii_case("content-length") {
-                    let _ = rest.append(name, value);
-                }
-            }
+            let mut headers = response.headers.clone();
+            headers.remove("content-length");
+            bare = Some(headers);
         }
-        let headers = if place.is_some() {
-            &rest
-        } else {
-            &response.headers
-        };
-        let written = Writer::new(response.status, headers, length)
+        let headers = bare.as_ref().unwrap_or(&response.headers);
+        let mut writer = Writer::new(response.status, headers, length)
             .to_request(head.version(), is_head)
             .keep_alive(keep)
-            .date(&date)
-            .write(&mut out);
-        let ended = written.and_then(|mut body| {
-            if let Some(place) = place {
-                move_length(&mut out, place);
-                if is_head && response.body.is_empty() {
-                    name_empty_length(&mut out, response.status, place);
-                }
-            }
+            .date(&date);
+        if let Some(place) = place {
+            writer = writer.length_at(place);
+        }
+        let ended = writer.write(&mut out).and_then(|mut body| {
             if !is_head {
                 body.data(&mut out, &response.body)?;
                 body.finish(&mut out)?;
@@ -451,54 +441,4 @@ pub(crate) fn http_date() -> String {
     Timestamp::from_system_time(SystemTime::now())
         .map(Timestamp::http_date)
         .unwrap_or_default()
-}
-
-/// Move the `content-length` line of a written head behind the first `place` header lines.
-fn move_length(head: &mut [u8], place: usize) {
-    // the offsets of the lines: the status line first, then one a header, then the empty line
-    let starts: Vec<usize> = std::iter::once(0)
-        .chain(
-            head.windows(2)
-                .enumerate()
-                .filter(|(_, pair)| *pair == b"\r\n")
-                .map(|(at, _)| at.saturating_add(2)),
-        )
-        .collect();
-    let found = starts.iter().enumerate().skip(1).find(|(_, &at)| {
-        head.get(at..)
-            .is_some_and(|line| line.starts_with(b"content-length:"))
-    });
-    let Some((index, &from)) = found else {
-        return;
-    };
-    let Some(&end) = starts.get(index.saturating_add(1)) else {
-        return;
-    };
-    let Some(&to) = starts.get(place.saturating_add(1)) else {
-        return;
-    };
-    if let Some(span) = head.get_mut(to.min(from)..end) {
-        if to < from {
-            span.rotate_right(end.saturating_sub(from));
-        }
-    }
-}
-
-/// The writer names no length of 0 for a `HEAD` request, where a route that names its place has it.
-fn name_empty_length(head: &mut Vec<u8>, status: u16, place: usize) {
-    const LINE: &[u8] = b"content-length: 0\r\n";
-    let has = head.windows(LINE.len()).any(|part| part == LINE);
-    if has || status == 204 || status == 304 {
-        return;
-    }
-    // behind the status line and the headers ahead of the length
-    let at = head
-        .windows(2)
-        .enumerate()
-        .filter(|(_, pair)| *pair == b"\r\n")
-        .nth(place)
-        .map(|(at, _)| at.saturating_add(2));
-    if let Some(at) = at {
-        head.splice(at..at, LINE.iter().copied());
-    }
 }

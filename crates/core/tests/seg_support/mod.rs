@@ -36,9 +36,15 @@ pub fn bound() -> CallBound {
 
 /// The states of the connections, telling to a capture.
 pub fn logged_states() -> (ConnStates, Capture) {
+    let (log, capture) = logger();
+    (ConnStates::logged(log), capture)
+}
+
+/// A logger and what it writes, for a test whose registry tells lines too.
+pub fn logger() -> (Logger, Capture) {
     let capture = Capture::default();
     let log = Logger::new(Format::Text, Level::Debug, Arc::new(capture.clone()));
-    (ConnStates::logged(log), capture)
+    (log, capture)
 }
 
 /// Run the body as a task of a runtime with one worker, so that a yield lets every woken task run first.
@@ -328,5 +334,40 @@ impl Store for MemoryStore {
 
     fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
         Box::pin(async move { Ok(lock(&self.versions).get(key).cloned()) })
+    }
+}
+
+/// Counts the passes of the watcher (`run_meta_watch`): the loop never waits for a pass, so a test that drives the ticks
+/// waits for the pass it caused.
+#[derive(Debug, Default)]
+pub struct Passes {
+    started: AtomicU64,
+    ended: AtomicU64,
+}
+
+impl Passes {
+    /// The call for `run_meta_watch`: `true` when a pass starts, `false` when it ends.
+    pub fn hook(self: &Arc<Self>) -> Arc<dyn Fn(bool) + Send + Sync> {
+        let passes = Arc::clone(self);
+        Arc::new(move |running| {
+            let counter = if running {
+                &passes.started
+            } else {
+                &passes.ended
+            };
+            counter.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+
+    /// How many passes started.
+    pub fn started(&self) -> u64 {
+        self.started.load(Ordering::SeqCst)
+    }
+
+    /// Let the loop run until every pass that started has ended.
+    pub async fn idle(&self) {
+        while self.ended.load(Ordering::SeqCst) < self.started.load(Ordering::SeqCst) {
+            sr_rt::yield_now().await;
+        }
     }
 }

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::de::{content, variant_of, Content, De, ReadError, Shape, Values};
+use crate::de::{content, variant_of, Any, Content, De, ReadError, Values};
 use crate::error::ConfigError;
 use crate::rules::SourceEntry;
 use crate::value::Value;
@@ -159,30 +159,27 @@ enum Kind {
 pub(crate) fn connection<D: De>(node: D) -> Result<Connection, ReadError> {
     let mut kind = None;
     let mut rest = Vec::new();
-    let shape = node
-        .fields("Connection")
-        .map_err(|_| ReadError::expected("internally tagged enum Connection"))?;
-    match shape {
-        Shape::Map(map) => node.each(
+    match node.any()? {
+        Any::Map(map) => node.each(
             map,
             Values::Plain,
             |key| Ok(key == "type"),
             |is_tag, key, value| {
                 if is_tag {
-                    kind = Some(variant_of(&value.string()?, &KINDS)?);
+                    kind = Some(tag(value)?);
                 } else {
                     rest.push((key.to_owned(), content(value)?));
                 }
                 Ok(())
             },
         )?,
-        Shape::Seq => {
+        Any::Seq => {
             let mut items = Vec::new();
             let mut first = true;
             node.items(&mut |item| {
                 if first {
                     first = false;
-                    kind = Some(variant_of(&item.string()?, &KINDS)?);
+                    kind = Some(tag(item)?);
                 } else {
                     items.push(content(item)?);
                 }
@@ -190,8 +187,16 @@ pub(crate) fn connection<D: De>(node: D) -> Result<Connection, ReadError> {
             })?;
             return read_kind(kind, &Content::Seq(items));
         }
+        _ => return Err(ReadError::expected("internally tagged enum Connection")),
     }
     read_kind(kind, &Content::Map(rest))
+}
+
+fn tag<D: De>(node: D) -> Result<Kind, ReadError> {
+    if node.collection() {
+        return Err(ReadError::expected("variant identifier"));
+    }
+    variant_of(&node.member()?, &KINDS)
 }
 
 fn read_kind(kind: Option<Kind>, rest: &Content) -> Result<Connection, ReadError> {

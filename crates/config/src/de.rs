@@ -159,6 +159,10 @@ pub(crate) trait De: Copy {
     fn any_keyed<T>(self, read: impl FnOnce(Self) -> Result<T, ReadError>) -> Result<T, ReadError> {
         read(self)
     }
+    /// Whether this is a list or a map, told without reading what is in it.
+    fn collection(self) -> bool {
+        matches!(self.any(), Ok(Any::Seq | Any::Map(_)))
+    }
     /// Refuse a block that `yaml.v3` does not decode.
     fn block(self) -> Result<(), ReadError> {
         Ok(())

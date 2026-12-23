@@ -972,6 +972,10 @@ impl<'a> De for Reader<'a> {
         out
     }
 
+    fn collection(self) -> bool {
+        matches!(self.node(), Ok((_, Node::Seq(..) | Node::Map(..))))
+    }
+
     fn ignored(self) {
         self.tree.note_unknown();
     }

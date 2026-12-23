@@ -176,3 +176,37 @@ fn members_of_more_than_four_mebibytes_are_refused() {
         }
     }
 }
+
+#[test]
+fn a_document_without_its_header_is_refused() {
+    struct Case {
+        name: &'static str,
+        text: &'static str,
+        path: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "no header",
+            text: "segments: []\n",
+            path: "kind",
+        },
+        Case {
+            name: "no kind",
+            text: "apiVersion: semaphore/v1\nsegments: []\n",
+            path: "kind",
+        },
+        Case {
+            name: "no apiVersion",
+            text: "kind: Segments\nsegments: []\n",
+            path: "apiVersion",
+        },
+    ];
+    for case in cases {
+        let got = SegmentsDocument::from_yaml(case.text);
+        assert!(
+            matches!(&got, Err(sr_config::ConfigError::Invalid { path, .. }) if path == case.path),
+            "{}: {got:?}",
+            case.name
+        );
+    }
+}

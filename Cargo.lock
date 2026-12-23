@@ -568,11 +568,15 @@ version = "0.1.0"
 name = "sr-http"
 version = "0.0.0"
 dependencies = [
+ "sr-config",
  "sr-core",
+ "sr-crypto",
  "sr-eval",
  "sr-h2",
  "sr-http1",
+ "sr-json",
  "sr-log",
+ "sr-lru",
  "sr-rt",
  "sr-time",
  "sr-tls",

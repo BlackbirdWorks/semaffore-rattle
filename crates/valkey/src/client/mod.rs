@@ -3,8 +3,12 @@
 mod connection;
 mod error;
 mod pipeline;
+mod redial;
+mod tls;
 mod transport;
 
 pub use connection::{Connection, Credentials, Settings};
 pub use error::ClientError;
 pub use pipeline::Pipeline;
+pub use redial::Redial;
+pub use tls::trust;

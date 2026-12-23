@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use sr_resp::{Decoder, Limits, Value};
 use sr_rt::net::{TcpListener, TcpStream};
 use sr_rt::{Handle, JoinHandle, JoinSet, Runtime, Semaphore};
+use sr_tls::{PlainRead, RustlsServer, ServerTls, TlsSession};
 
 /// Runs one test body on a runtime of its own; no task and no descriptor may be left.
 pub fn run<F: Future<Output = ()>>(body: impl FnOnce(Handle) -> F) {
@@ -96,11 +97,26 @@ impl Fake {
         handle: &Handle,
         script: impl Fn(usize, &[String]) -> Act + Send + Sync + 'static,
     ) -> Self {
+        Self::start_tls(handle, None, script)
+    }
+
+    /// The same behind TLS when `tls` is given.
+    pub fn start_tls(
+        handle: &Handle,
+        tls: Option<Arc<RustlsServer>>,
+        script: impl Fn(usize, &[String]) -> Act + Send + Sync + 'static,
+    ) -> Self {
         let listener = TcpListener::bind(handle, "127.0.0.1:0".parse().unwrap(), 1024).unwrap();
         let address = listener.local_addr().unwrap();
         let log = Arc::new(Log::default());
         let script: Arc<Script> = Arc::new(script);
-        let task = handle.spawn(accept(handle.clone(), listener, Arc::clone(&log), script));
+        let task = handle.spawn(accept(
+            handle.clone(),
+            listener,
+            Arc::clone(&log),
+            tls,
+            script,
+        ));
         Self { address, log, task }
     }
 
@@ -111,7 +127,87 @@ impl Fake {
     }
 }
 
-async fn accept(handle: Handle, listener: TcpListener, log: Arc<Log>, script: Arc<Script>) {
+/// A connection of the server, plain or behind TLS.
+struct Wire {
+    stream: TcpStream,
+    session: Option<std::sync::Mutex<sr_tls::RustlsSession>>,
+}
+
+impl Wire {
+    fn session(&self) -> Option<std::sync::MutexGuard<'_, sr_tls::RustlsSession>> {
+        self.session
+            .as_ref()
+            .map(|s| s.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// What the session owes to the peer.
+    fn owed(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut chunk = vec![0_u8; 16 * 1024];
+        if let Some(mut session) = self.session() {
+            while session.wants_write() {
+                let length = session.write_tls(&mut chunk);
+                out.extend_from_slice(&chunk[..length]);
+            }
+        }
+        out
+    }
+
+    fn decrypt(&self, mut rest: &[u8]) -> Option<Vec<u8>> {
+        let mut session = self.session()?;
+        let mut plain = Vec::new();
+        let mut chunk = vec![0_u8; 4096];
+        while !rest.is_empty() {
+            let taken = session.read_tls(rest);
+            rest = &rest[taken..];
+            session.process().ok()?;
+            while let Ok(PlainRead::Data(n)) = session.read_plain(&mut chunk) {
+                plain.extend_from_slice(&chunk[..n]);
+            }
+        }
+        Some(plain)
+    }
+
+    async fn write_all(&self, bytes: &[u8]) -> std::io::Result<()> {
+        if self.session.is_none() {
+            return self.stream.write_all(bytes).await;
+        }
+        if let Some(mut session) = self.session() {
+            assert_eq!(session.write_plain(bytes), bytes.len());
+        }
+        let owed = self.owed();
+        self.stream.write_all(&owed).await
+    }
+
+    /// The next plaintext; `None` at the end.
+    async fn read(&self) -> Option<Vec<u8>> {
+        let mut buffer = vec![0_u8; 4096];
+        loop {
+            let length = match self.stream.read(&mut buffer).await {
+                Ok(0) | Err(_) => return None,
+                Ok(length) => length,
+            };
+            if self.session.is_none() {
+                buffer.truncate(length);
+                return Some(buffer);
+            }
+            let plain = self.decrypt(&buffer[..length])?;
+            let owed = self.owed();
+            self.stream.write_all(&owed).await.ok()?;
+            if !plain.is_empty() {
+                return Some(plain);
+            }
+        }
+    }
+}
+
+async fn accept(
+    handle: Handle,
+    listener: TcpListener,
+    log: Arc<Log>,
+    tls: Option<Arc<RustlsServer>>,
+    script: Arc<Script>,
+) {
     let mut connections = JoinSet::new(&handle);
     while let Ok((stream, _)) = listener.accept().await {
         let number = {
@@ -119,19 +215,18 @@ async fn accept(handle: Handle, listener: TcpListener, log: Arc<Log>, script: Ar
             *accepted += 1;
             *accepted - 1
         };
-        connections.spawn(serve(stream, number, Arc::clone(&log), Arc::clone(&script)));
+        let session = tls
+            .as_ref()
+            .map(|tls| std::sync::Mutex::new(tls.session().unwrap()));
+        let wire = Wire { stream, session };
+        connections.spawn(serve(wire, number, Arc::clone(&log), Arc::clone(&script)));
     }
 }
 
-async fn serve(stream: TcpStream, number: usize, log: Arc<Log>, script: Arc<Script>) {
+async fn serve(stream: Wire, number: usize, log: Arc<Log>, script: Arc<Script>) {
     let mut decoder = Decoder::new(Limits::default());
-    let mut buffer = vec![0_u8; 4096];
-    'read: loop {
-        let length = match stream.read(&mut buffer).await {
-            Ok(0) | Err(_) => break,
-            Ok(length) => length,
-        };
-        decoder.feed(&buffer[..length]);
+    'read: while let Some(bytes) = stream.read().await {
+        decoder.feed(&bytes);
         while let Ok(Some(Value::Array(parts))) = decoder.next_value() {
             let words: Vec<String> = parts
                 .iter()
@@ -151,7 +246,7 @@ async fn serve(stream: TcpStream, number: usize, log: Arc<Log>, script: Arc<Scri
                     }
                 }
                 Act::Split(bytes) => {
-                    let _ = stream.set_nodelay(true);
+                    let _ = stream.stream.set_nodelay(true);
                     for byte in bytes {
                         if stream.write_all(&[byte]).await.is_err() {
                             break 'read;

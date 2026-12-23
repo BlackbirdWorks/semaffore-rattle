@@ -318,9 +318,11 @@ fn refusals_write_no_log_line() {
                 assert!(seen.starts_with(b"HTTP/1.1 401 "), "{round} {path}");
             }
         }
+        // read before the stop: the listener tells how it closed, which is no line about a refusal
+        let written = capture.text();
         let _ = stop.send(());
         served.await.unwrap();
-        assert_eq!(capture.text(), "");
+        assert_eq!(written, "");
     });
 }
 

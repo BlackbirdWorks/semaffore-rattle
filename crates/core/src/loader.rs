@@ -785,7 +785,6 @@ async fn fetch(source: &dyn Source, info: &ObjectInfo, limit: u64) -> Result<Obj
 }
 
 /// The saved segments files of a flag set, each with its identity.
-#[allow(dead_code)] // until the supervisor lands
 fn identified(
     files: &[(ObjectId, DatedBody, Arc<SegmentsDocument>)],
 ) -> Vec<(FileId, Arc<SegmentsDocument>)> {
@@ -868,7 +867,6 @@ struct Rebuilt {
 type Unlisted = HashMap<String, (Arc<SetRecord>, Rebuilt)>;
 
 /// The saved flag sets built so far, by record id; none for one that does not load.
-#[allow(dead_code)] // until the supervisor lands
 pub(crate) struct RebuiltSets {
     built: HashMap<String, Option<Rebuilt>>,
     /// The restored segments documents: flag sets that saved the same file share one, and so one check of its store.
@@ -877,7 +875,6 @@ pub(crate) struct RebuiltSets {
     give_up: watch::Receiver<bool>,
 }
 
-#[allow(dead_code)] // until the supervisor lands
 impl RebuiltSets {
     pub(crate) fn until(give_up: watch::Receiver<bool>) -> Self {
         Self {
@@ -1476,6 +1473,10 @@ impl Loader {
         lane
     }
 
+    pub(crate) const fn handle(&self) -> &Handle {
+        &self.handle
+    }
+
     /// The clock that dates what `/info` reports about the passes; without one no time is reported.
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn Clock + Send + Sync>) -> Self {
@@ -1491,12 +1492,10 @@ impl Loader {
         self
     }
 
-    #[allow(dead_code)] // until the supervisor lands
     pub(crate) fn take_cache(&mut self) -> Option<Box<dyn SnapshotCache>> {
         self.cache.take()
     }
 
-    #[allow(dead_code)] // until the supervisor lands
     pub(crate) fn state_parts(&self) -> (Arc<Registry>, Arc<Status>) {
         (Arc::clone(&self.registry), Arc::clone(&self.status))
     }
@@ -1505,7 +1504,6 @@ impl Loader {
     /// answer until the first pass; a flag set of a flag set file is unconfirmed, and known to every source of its
     /// connection. The restored files are the last good content of their objects. A set with a file that does not load
     /// is left out.
-    #[allow(dead_code)] // until the supervisor lands
     pub(crate) async fn restore(
         &mut self,
         records: &[Arc<SetRecord>],
@@ -1616,7 +1614,6 @@ impl Loader {
 
     /// Make what a removed place served what this lane served last: a file that cannot be read yet, or that the
     /// request limit left out, keeps the flag set as it keeps one of this lane.
-    #[allow(dead_code)] // until the supervisor lands
     pub(crate) fn take_held(&mut self, held: Vec<(LaneEntry, Option<Timestamp>)>) {
         for (entry, date) in held {
             let Some(state) = entry.state else {
@@ -1644,7 +1641,6 @@ impl Loader {
     }
 
     /// Make a saved flag set what this lane served last: it stands in while its files cannot be given.
-    #[allow(dead_code)] // until the supervisor lands
     fn take_over(&mut self, record: &Arc<SetRecord>, rebuilt: &Rebuilt) {
         let state = self.adopt(&record.name, rebuilt);
         let date = record
@@ -4048,7 +4044,6 @@ impl Loader {
     }
 
     /// The checks that asked for the pass that runs next; its span links to them.
-    #[allow(dead_code)] // until the refresh gates land
     pub(crate) fn link_next_pass(&mut self, causes: Vec<SpanLink>) {
         self.causes = causes;
     }
@@ -4068,7 +4063,6 @@ impl Loader {
 
     /// The next pass asks for the missing files again, whatever their wait says: a caller asked for it (semaphore
     /// `clearMisses` of a nudge).
-    #[allow(dead_code)] // until the refresh gates land
     pub(crate) fn forget_missing(&mut self) {
         self.folders.forget_missing();
     }

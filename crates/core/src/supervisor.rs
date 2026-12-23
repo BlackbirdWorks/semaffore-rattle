@@ -1,0 +1,635 @@
+//! The lanes of the poll loop as tasks (semaphore `polling.laneSet`, `Source.Run`).
+//!
+//! Every place is looked at by a lane of its own, and a lane is its own spawned task: its pass, its wait with its own
+//! jitter and backoff, its own failures. A lane that does CPU work (decoding a large flag file) or blocks its thread
+//! holds no other lane, and the lanes run on all the worker threads of the runtime.
+//!
+//! The supervisor owns the [`JoinSet`] of the lanes. A lane delivers what its pass read over a bounded channel, the
+//! supervisor merges the answers in the order of the configuration ([`Gather`]), and then lets the lane go on. A lane
+//! that panics aborts the process here, so only a pass that runs past its bound is a failed pass of its place (Go
+//! `lane.guardedPass`): the lane goes on with the state it holds, so what it served stays served and its backoff grows.
+//! The stop reaches every lane; they are joined within [`JOIN_BOUND`], what is left is aborted and given one more [`JOIN_BOUND`], and a
+//! lane that still does not end (a blocked thread cannot be aborted) is left behind and counted: the stop is bounded.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use sr_log::Logger;
+use sr_rt::{
+    join2, mpsc, oneshot, race2, race3, watch, AbortHandle, JoinError, JoinSet, Notify, Race2,
+    Race3, TaskId, Timer,
+};
+
+use crate::cache::{run_writer, SetRecord, SnapshotCache};
+use crate::lanes::{Gather, LaneKey, LaneOut, Listing};
+use crate::loader::{Loader, PassReport, RebuiltSets, SetSource};
+use crate::poll::{PollSettings, Spread, Waiter};
+use crate::ratelimit::{Elapsed, Monotonic};
+use crate::refresh::{Places, Refresher};
+use crate::report::PlaceReport;
+
+const TARGET: &str = "semaffore_core::supervisor";
+
+/// The longest the stop waits for the lanes to end before it aborts what is left.
+pub const JOIN_BOUND: Duration = Duration::from_secs(5);
+
+/// What every lane shares.
+struct Env {
+    settings: PollSettings,
+    waiter: Arc<dyn Waiter>,
+    bound: Arc<dyn Waiter>,
+    places: Option<Arc<Places>>,
+    /// Times the wait that is left of an interval.
+    clock: Arc<dyn Elapsed>,
+    log: Logger,
+}
+
+/// What a lane delivers at the end of a pass, with the way back to tell the lane it was merged.
+struct Sent {
+    key: LaneKey,
+    out: LaneOut,
+    merged: oneshot::Sender<()>,
+}
+
+/// What one lane task owns.
+struct Tools {
+    env: Arc<Env>,
+    out: mpsc::Sender<Sent>,
+    stop: watch::Receiver<bool>,
+    /// A change of the source list asks every place that stays for a pass.
+    wake: Arc<Notify>,
+    /// What the lane delivered last, so a failed pass can say the place is incomplete without losing what it serves.
+    last: Option<LaneOut>,
+    /// The failure of the place was delivered and no pass ended well since (Go `laneView.failed`): said once.
+    failed_sent: bool,
+}
+
+/// How the pass of a lane ended.
+enum Ended {
+    Done(PassReport),
+    /// The pass ran past its bound: a failed pass, the lane goes on at its next tick.
+    Failed,
+    /// The lane stops.
+    Stopped,
+}
+
+/// Resolves when the stop is told (also when its sender is gone).
+async fn halted(stop: &mut watch::Receiver<bool>) {
+    let _ = stop.wait_for(|stopped| *stopped).await;
+}
+
+fn gate_of(lane: &Loader, env: &Env) -> Option<Refresher> {
+    lane.lane_place()
+        .and_then(|place| env.places.as_ref().and_then(|places| places.get(place)))
+}
+
+/// One pass of a lane, bounded. A pass that is abandoned is a failed pass: the loader stays with the lane, so the flag
+/// sets it served stay served.
+async fn bounded_pass(lane: &mut Loader, tools: &mut Tools) -> Ended {
+    let limit = tools.env.settings.pass_timeout();
+    let abandoned = AtomicBool::new(false);
+    let bound = tools.env.bound.wait(limit);
+    let pass = Box::pin(lane.marked_pass(None, &abandoned));
+    // the mark is set before the pass is dropped
+    let overrun = async {
+        bound.await;
+        abandoned.store(true, Ordering::SeqCst);
+    };
+    match race3(halted(&mut tools.stop), pass, overrun).await {
+        Race3::First(()) => Ended::Stopped,
+        Race3::Second(report) => Ended::Done(report),
+        Race3::Third(()) => {
+            tools.env.log.at(TARGET).warn(
+                "a flag source pass was abandoned at its bound; the previous state stays",
+                &[],
+            );
+            Ended::Failed
+        }
+    }
+}
+
+/// Hand the answer of the pass to the supervisor and wait until it is merged. False when the lane stops meanwhile.
+async fn deliver(lane: &mut Loader, tools: &mut Tools) -> bool {
+    let (Some(key), Some(out)) = (lane.lane_key().cloned(), lane.take_out()) else {
+        return true;
+    };
+    tools.last = Some(out.clone());
+    tools.failed_sent = false;
+    send_out(key, out, tools).await
+}
+
+/// A pass that panicked or ran past its bound is a failed pass of its place (Go `merged.failed`): the flag sets the
+/// lane served stay served and the place shows as degraded; a lane that never answered reports its first look as ended
+/// with a failure, so the start does not wait on it and the readiness says the place is unread.
+async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
+    let Some(key) = lane.lane_key().cloned() else {
+        return true;
+    };
+    if tools.failed_sent {
+        return true;
+    }
+    tools.failed_sent = true;
+    let out = tools.last.clone().map_or_else(
+        || LaneOut {
+            entries: Vec::new(),
+            modified: BTreeMap::new(),
+            unread: true,
+            degraded: true,
+            incomplete: true,
+            listing: Listing::Failed,
+            set_files: None,
+            skipped: BTreeSet::new(),
+            report: PlaceReport::default(),
+        },
+        |last| LaneOut {
+            degraded: true,
+            incomplete: true,
+            ..last
+        },
+    );
+    send_out(key, out, tools).await
+}
+
+async fn send_out(key: LaneKey, out: LaneOut, tools: &mut Tools) -> bool {
+    let (merged, wait) = oneshot::channel();
+    let sent = Sent { key, out, merged };
+    let delivered = race2(halted(&mut tools.stop), tools.out.send(sent)).await;
+    if !matches!(delivered, Race2::Second(Ok(()))) {
+        return false;
+    }
+    matches!(race2(halted(&mut tools.stop), wait).await, Race2::Second(_))
+}
+
+/// A pass of the lane told to its place. `None` when the lane stopped, else whether the pass had failures.
+async fn gated_pass(
+    lane: &mut Loader,
+    tools: &mut Tools,
+    gate: Option<&Refresher>,
+) -> Option<bool> {
+    if let Some(gate) = gate {
+        let (asked, causes) = gate.begin_linked();
+        if asked {
+            lane.forget_missing();
+        }
+        lane.link_next_pass(causes);
+    }
+    let failed = match bounded_pass(lane, tools).await {
+        Ended::Done(report) => {
+            if !deliver(lane, tools).await {
+                if let Some(gate) = gate {
+                    gate.stop();
+                }
+                return None;
+            }
+            report.failures > 0
+        }
+        Ended::Failed => {
+            if !deliver_failure(lane, tools).await {
+                if let Some(gate) = gate {
+                    gate.stop();
+                }
+                return None;
+            }
+            true
+        }
+        Ended::Stopped => {
+            if let Some(gate) = gate {
+                gate.stop();
+            }
+            return None;
+        }
+    };
+    if let Some(gate) = gate {
+        gate.end(!failed);
+    }
+    Some(failed)
+}
+
+/// The task of one lane: a pass, then a wait, until it is told to stop.
+async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
+    let gate = gate_of(&lane, &tools.env);
+    let mut failures: u32 = 0;
+    loop {
+        let Some(failed) = gated_pass(&mut lane, &mut tools, gate.as_ref()).await else {
+            return;
+        };
+        failures = if failed {
+            failures.saturating_add(1)
+        } else {
+            0
+        };
+        let delay = tools.env.settings.delay(failures, spread.next_unit());
+        // The interval is counted from the end of the scheduled pass: an asked pass never pushes the deadline later, so
+        // steady asks for this place cannot starve its own scheduled reads.
+        let due = tools.env.clock.elapsed().saturating_add(delay);
+        let mut wait = delay;
+        loop {
+            let asked = async {
+                match &gate {
+                    Some(gate) => gate.asked().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let woke = race3(tools.wake.notified(), asked, tools.env.waiter.wait(wait));
+            match race2(halted(&mut tools.stop), woke).await {
+                Race2::First(()) => return,
+                Race2::Second(Race3::First(()) | Race3::Third(())) => break,
+                Race2::Second(Race3::Second(())) => {
+                    if gate.as_ref().is_some_and(Refresher::is_asked)
+                        && gated_pass(&mut lane, &mut tools, gate.as_ref())
+                            .await
+                            .is_none()
+                    {
+                        return;
+                    }
+                    wait = due.saturating_sub(tools.env.clock.elapsed());
+                }
+            }
+        }
+    }
+}
+
+/// A lane that runs, as the supervisor knows it.
+struct Entry {
+    stop: watch::Sender<bool>,
+    id: TaskId,
+    abort: AbortHandle,
+    key: Option<LaneKey>,
+    place: Option<usize>,
+    wake: Arc<Notify>,
+}
+
+/// The count of the lanes, for a test or a metric.
+#[derive(Debug, Clone, Default)]
+pub struct LaneCount {
+    live: Arc<AtomicUsize>,
+    started: Arc<AtomicU64>,
+}
+
+impl LaneCount {
+    /// The lanes that run now.
+    #[must_use]
+    pub fn live(&self) -> usize {
+        self.live.load(Ordering::SeqCst)
+    }
+
+    /// The lane tasks that were spawned so far (a lane started again after a panic counts again).
+    #[must_use]
+    pub fn started(&self) -> u64 {
+        self.started.load(Ordering::SeqCst)
+    }
+}
+
+struct Supervisor {
+    env: Arc<Env>,
+    spread: Spread,
+    gather: Arc<Gather>,
+    out: mpsc::Sender<Sent>,
+    set: JoinSet<()>,
+    running: Vec<Entry>,
+    count: LaneCount,
+}
+
+impl Supervisor {
+    fn spawn_lane(&mut self, lane: Loader) {
+        let (stop, stopped) = watch::channel(false);
+        let (key, place) = (lane.lane_key().cloned(), lane.lane_place());
+        let wake = Arc::new(Notify::new());
+        let tools = Tools {
+            env: Arc::clone(&self.env),
+            out: self.out.clone(),
+            stop: stopped,
+            wake: Arc::clone(&wake),
+            last: None,
+            failed_sent: false,
+        };
+        let spread = self.spread.fork();
+        let abort = self.set.spawn(run_lane(lane, tools, spread));
+        self.count.started.fetch_add(1, Ordering::SeqCst);
+        self.running.push(Entry {
+            stop,
+            id: abort.id(),
+            abort,
+            key,
+            place,
+            wake,
+        });
+        self.count.live.store(self.running.len(), Ordering::SeqCst);
+    }
+
+    /// A lane task ended: it is forgotten. A panic aborts the process, so an end here is a return or an abort.
+    fn joined(&mut self, ended: &Result<(TaskId, ()), JoinError>) {
+        let id = match ended {
+            Ok((id, ())) => *id,
+            Err(error) => error.id(),
+        };
+        let Some(position) = self.running.iter().position(|entry| entry.id == id) else {
+            return;
+        };
+        self.running.remove(position);
+        self.count.live.store(self.running.len(), Ordering::SeqCst);
+    }
+
+    /// Wait for the lanes with these ids to end, at most [`JOIN_BOUND`]; what is left is aborted and waited for one more
+    /// [`JOIN_BOUND`]. A lane that is stuck on a blocked thread never reaches an await and is left behind: the number of
+    /// lanes that did not stop is returned.
+    async fn join(&mut self, mut pending: Vec<(TaskId, AbortHandle)>) -> usize {
+        let bound = Arc::clone(&self.env.bound);
+        let mut limit = bound.wait(JOIN_BOUND);
+        let mut aborted = false;
+        while !pending.is_empty() {
+            match race2(self.set.join_next_with_id(), limit.as_mut()).await {
+                Race2::First(ended) => {
+                    let Some(ended) = ended else { break };
+                    let id = ended.as_ref().map_or_else(JoinError::id, |(id, ())| *id);
+                    pending.retain(|(waited, _)| *waited != id);
+                    self.joined(&ended);
+                }
+                Race2::Second(()) => {
+                    let left = [("left", sr_log::Value::from(pending.len()))];
+                    if aborted {
+                        self.env.log.at(TARGET).error(
+                            "lanes did not stop after they were aborted; they are left behind",
+                            &left,
+                        );
+                        return pending.len();
+                    }
+                    aborted = true;
+                    self.env.log.at(TARGET).warn(
+                        "lanes did not end within the bound; they are aborted",
+                        &left,
+                    );
+                    for (_, handle) in &pending {
+                        handle.abort();
+                    }
+                    limit = bound.wait(JOIN_BOUND);
+                }
+            }
+        }
+        0
+    }
+
+    /// Follow a changed source list, as semaphore `laneSet.follow`: the lanes of the places that are gone are stopped
+    /// and joined, what they served is taken out of the snapshot, the lanes that stay keep their state and look again,
+    /// and the new places get a lane of their own.
+    async fn follow(&mut self, template: &Loader, sources: Vec<SetSource>, next: &mut usize) {
+        let mut wanted: Vec<LaneKey> = Vec::new();
+        for spec in sources {
+            let key = LaneKey::Source(spec);
+            if !wanted.contains(&key) {
+                wanted.push(key);
+            }
+        }
+        let (kept, gone): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.running)
+            .into_iter()
+            .partition(|entry| {
+                matches!(entry.key, Some(LaneKey::Default(_)))
+                    || entry.key.as_ref().is_some_and(|key| wanted.contains(key))
+            });
+        self.running = kept;
+        // retired first: a check that waits for a removed place is done, not stopped with its lane
+        if let Some(places) = &self.env.places {
+            for place in gone.iter().filter_map(|entry| entry.place) {
+                places.remove(place);
+            }
+        }
+        let mut pending = Vec::new();
+        for entry in &gone {
+            entry.stop.send_replace(true);
+            pending.push((entry.id, entry.abort.clone()));
+        }
+        self.join(pending).await;
+        self.count.live.store(self.running.len(), Ordering::SeqCst);
+        let mut order: Vec<(LaneKey, usize)> = self
+            .running
+            .iter()
+            .filter(|entry| matches!(entry.key, Some(LaneKey::Default(_))))
+            .filter_map(|entry| entry.key.clone().zip(entry.place))
+            .collect();
+        let mut added = Vec::new();
+        for key in wanted {
+            let known = self
+                .running
+                .iter()
+                .find(|entry| entry.key.as_ref() == Some(&key));
+            let place = if let Some(entry) = known {
+                entry.wake.notify_one();
+                entry.place
+            } else {
+                *next = next.saturating_add(1);
+                added.push((key.clone(), *next));
+                if let Some(places) = &self.env.places {
+                    places.add(*next);
+                }
+                Some(*next)
+            };
+            if let Some(place) = place {
+                order.push((key, place));
+            }
+        }
+        self.gather.reshape(order);
+        for (key, place) in added {
+            let held = self.gather.held_for(&key);
+            let mut lane = template.lane_of(key, place);
+            lane.take_held(held);
+            self.spawn_lane(lane);
+        }
+    }
+
+    /// The stop: tell every lane, join them within the bound.
+    async fn finish(&mut self) {
+        let mut pending = Vec::new();
+        for entry in std::mem::take(&mut self.running) {
+            entry.stop.send_replace(true);
+            pending.push((entry.id, entry.abort));
+        }
+        let left = self.join(pending).await;
+        self.count.live.store(left, Ordering::SeqCst);
+    }
+}
+
+fn retire_idle(loader: &Loader, env: &Env) {
+    if let Some(gate) = loader
+        .idle_place()
+        .and_then(|place| env.places.as_ref().and_then(|places| places.get(place)))
+    {
+        gate.retire();
+    }
+}
+
+/// The next changed source list; `None` when nothing will change it again. Never resolves without a sender.
+async fn changed_sources(
+    reload: Option<&mut watch::Receiver<Vec<SetSource>>>,
+) -> Option<Vec<SetSource>> {
+    let Some(sources) = reload else {
+        return std::future::pending().await;
+    };
+    sources.changed().await.ok()?;
+    Some(Vec::clone(&sources.borrow_and_update()))
+}
+
+/// When the lanes of [`run_lanes`] run.
+pub struct Schedule {
+    /// The interval and the bounds of a pass.
+    pub settings: PollSettings,
+    /// The waiter of the schedule and the waiter of the bound ([`PollSettings::pass_timeout`] and [`JOIN_BOUND`]), so
+    /// a test ends a hung pass without moving the schedule.
+    pub waits: (Arc<dyn Waiter>, Arc<dyn Waiter>),
+    /// The jitter of the intervals.
+    pub spread: Spread,
+    /// The clock of the waiters: after an asked pass the lane waits for what is left of its interval.
+    pub timer: Arc<dyn Timer>,
+}
+
+/// Run a lane for each place of `loader` until `stop` turns true; returns when every lane is gone.
+///
+/// `count` is told how many lanes run.
+///
+/// A pass of a place runs at once when a call of `places` asks for one: it wakes the lane of that place and no other.
+/// The first pass and the passes of the schedule never wait for the interval of a place; an asked pass does not move
+/// the next scheduled pass of its lane, which stays counted from the end of the last scheduled pass. What each lane
+/// serves is merged in the order of the configuration, never in the order the lanes end.
+pub async fn run_lanes(
+    mut loader: Loader,
+    schedule: Schedule,
+    mut stop: watch::Receiver<bool>,
+    places: Option<Arc<Places>>,
+    count: Option<LaneCount>,
+) {
+    let Schedule {
+        settings,
+        waits,
+        spread,
+        timer,
+    } = schedule;
+    let mut cache = loader.take_cache();
+    let (registry, status) = loader.state_parts();
+    let (waiter, bound) = waits;
+    let reload = loader.take_reload();
+    // place numbers are never used twice: a lane that stays keeps the number its checks are asked under
+    let next = loader.places();
+    let env = Arc::new(Env {
+        settings,
+        waiter,
+        bound,
+        places,
+        clock: Arc::new(Monotonic::on(timer)),
+        log: registry.logger().clone(),
+    });
+    let handle = loader.handle().clone();
+    retire_idle(&loader, &env);
+    let (gather, mut lanes) = loader.into_lanes();
+    let restored = match cache.as_mut() {
+        Some(cache) => {
+            let (give_up, waiting) = watch::channel(false);
+            let mut restore =
+                Box::pin(restore_places(cache.as_mut(), &gather, &mut lanes, waiting));
+            let late = async {
+                race2(halted(&mut stop), env.bound.wait(settings.pass_timeout())).await;
+            };
+            Some(match race2(restore.as_mut(), late).await {
+                Race2::First(restored) => restored,
+                // nothing restored is dropped: what is left is built without waiting for its segment store
+                Race2::Second(()) => {
+                    give_up.send_replace(true);
+                    restore.await
+                }
+            })
+        }
+        None => Some(Vec::new()),
+    };
+    // a refused directory is not in use: there is nothing to write and `/info` does not say there is
+    let cache = cache.filter(|cache| !cache.refused());
+    let restored = restored.unwrap_or_default();
+    let (out, mut merged) = mpsc::channel(loader.places().max(1));
+    let count = count.unwrap_or_default();
+    let mut supervisor = Supervisor {
+        env,
+        spread,
+        gather,
+        out,
+        set: JoinSet::new(&handle),
+        running: Vec::new(),
+        count,
+    };
+    for lane in lanes {
+        supervisor.spawn_lane(lane);
+    }
+    if supervisor.running.is_empty() {
+        // no place at all: nothing is waited for, so the relay is ready with nothing to serve (semaphore
+        // `flagdata.Consumer`: the first pull is complete when no expected place is left unread)
+        supervisor.gather.settle_empty();
+    }
+    // the writer of the cache directory runs beside the lanes in this task, so the one who joins the lanes joins it
+    let (ended, writer_stop) = watch::channel(false);
+    let writer = async {
+        if let Some(cache) = cache {
+            run_writer(cache, registry, status, restored, writer_stop).await;
+        }
+    };
+    let lanes = async {
+        supervise(supervisor, &loader, reload, (next, &mut stop), &mut merged).await;
+        // the last save comes after the last change of the lanes: a source list followed at the stop is saved too
+        ended.send_replace(true);
+    };
+    join2(lanes, writer).await;
+}
+
+/// Hand the restored flag sets to the lanes and serve them at once.
+async fn restore_places(
+    cache: &mut dyn SnapshotCache,
+    gather: &Gather,
+    lanes: &mut [Loader],
+    give_up: watch::Receiver<bool>,
+) -> Vec<Arc<SetRecord>> {
+    let records = cache.restore().await;
+    let mut built = RebuiltSets::until(give_up);
+    for lane in lanes {
+        let restored = Box::pin(lane.restore(&records, &mut built)).await;
+        if let Some(key) = lane.lane_key() {
+            gather.seed(key, restored);
+        }
+    }
+    records
+}
+
+/// Merge what the lanes deliver and follow the source list until the stop.
+async fn supervise(
+    mut supervisor: Supervisor,
+    loader: &Loader,
+    mut reload: Option<watch::Receiver<Vec<SetSource>>>,
+    (mut next, stop): (usize, &mut watch::Receiver<bool>),
+    merged: &mut mpsc::Receiver<Sent>,
+) {
+    loop {
+        let set = &mut supervisor.set;
+        // with no lane there is no end to wait for
+        let ended = async {
+            if set.is_empty() {
+                std::future::pending().await
+            } else {
+                set.join_next_with_id().await
+            }
+        };
+        let turn = race3(changed_sources(reload.as_mut()), merged.recv(), ended);
+        match race2(halted(stop), turn).await {
+            Race2::First(()) => break,
+            Race2::Second(Race3::First(Some(sources))) => {
+                supervisor.follow(loader, sources, &mut next).await;
+            }
+            Race2::Second(Race3::First(None)) => reload = None,
+            Race2::Second(Race3::Second(Some(Sent { key, out, merged }))) => {
+                supervisor.gather.publish(&key, out);
+                let _ = merged.send(());
+            }
+            Race2::Second(Race3::Third(Some(ended))) => supervisor.joined(&ended),
+            Race2::Second(Race3::Second(None) | Race3::Third(None)) => {}
+        }
+    }
+    supervisor.finish().await;
+    if let Some(places) = &supervisor.env.places {
+        places.stop();
+    }
+}

@@ -1,16 +1,21 @@
 //! The waiting of the background loops, the start check of a connection, and the loops that follow the segments of the
 //! published state. The poll loop of the loader is not ported yet.
 
+use std::future::{poll_fn, Future};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use sr_config::FlagSets;
 use sr_log::{Logger, Value};
 use sr_rt::{race2, race3, watch, Race2, Race3, Timer};
 
+use crate::loader::Loader;
 use crate::ratelimit::{Elapsed, Monotonic};
+use crate::refresh::Places;
 use crate::source::BoxFuture;
-use crate::state::{Registry, Snapshot};
+use crate::state::{Registry, Snapshot, Status};
 
 const TARGET: &str = "sr_core::poll";
 
@@ -401,6 +406,207 @@ impl PollSettings {
     }
 }
 
+/// What the start waits for: the connections, how long for each, and the status whose probes say so meanwhile.
+pub struct StartGate {
+    /// The connections that say `startup: wait`, by name.
+    pub waits: Vec<(String, Arc<dyn Awaited>)>,
+    /// The longest wait for one connection (`startTimeout`).
+    pub limit: Duration,
+    /// The status that tells `waiting-for-connections`.
+    pub status: Arc<Status>,
+    /// The count of every checked connection (the ones that wait and the ones that do not).
+    pub tally: Arc<Tally>,
+}
+
+/// What the passes of the flag sources run with.
+pub struct Polling {
+    /// The loader whose passes run.
+    pub loader: Loader,
+    /// The interval and the backoff.
+    pub settings: PollSettings,
+    /// The wait between passes.
+    pub waiter: Arc<dyn Waiter>,
+    /// The jitter of the waits.
+    pub spread: Spread,
+    /// Ends the passes when it turns true.
+    pub stop: watch::Receiver<bool>,
+    /// The clock of the relay: it bounds each pass and the join of the lanes.
+    pub timer: Arc<dyn Timer>,
+}
+
+/// Run the passes while the start waits for the connections of `startup: wait`.
+///
+/// As semaphore does, the passes and the wait run together: the first pass reads the flag sources while a connection
+/// is down, and `/readyz` needs both (`Readiness.Ready`: the reason of the flag sources until the first pull is
+/// complete, `waiting-for-connections` from then on, `firstPullWait`). A first pass that failed is not final: the poll
+/// loop goes on and the next pass reads again. Each connection is waited for at most `limit` (`startTimeout`); the
+/// wait of the probes is cleared when every one answered (`connectcheck.Gate.Waiting`). A connection that does not
+/// answer fails the start (`connectcheck.Gate.Record`). Returns when `stop` turns true.
+///
+/// # Errors
+/// [`StartFailed`]: the first connection that did not pass within `limit`, or that refused.
+pub async fn run_after_connections(gate: StartGate, polling: Polling) -> Result<(), StartFailed> {
+    run_after_connections_refreshable(gate, polling, None).await
+}
+
+/// [`run_after_connections`] with the checks that clients ask for ([`run_refreshable`]).
+///
+/// # Errors
+/// [`StartFailed`]: the first connection that did not pass within `limit`, or that refused.
+pub async fn run_after_connections_refreshable(
+    gate: StartGate,
+    polling: Polling,
+    places: Option<Arc<Places>>,
+) -> Result<(), StartFailed> {
+    let StartGate {
+        waits,
+        limit,
+        status,
+        tally,
+    } = gate;
+    let waiter = Arc::clone(&polling.waiter);
+    let stop = polling.stop.clone();
+    let mut passes = Box::pin(run_refreshable(polling, places.clone()));
+    let connections = wait_for_connections(&waits, limit, waiter.as_ref(), stop, &tally);
+    let failed = match race2(connections, passes.as_mut()).await {
+        Race2::First(failed) => failed,
+        Race2::Second(()) => return Ok(()),
+    };
+    if let Err(name) = failed {
+        if let Some(places) = &places {
+            places.stop();
+        }
+        return Err(name);
+    }
+    status.waiting_for_connections(false);
+    passes.await;
+    Ok(())
+}
+
+fn target_of(waits: &[(String, Arc<dyn Awaited>)], name: &str) -> Target {
+    waits.iter().find(|(waited, _)| waited == name).map_or_else(
+        || Target {
+            kind: "",
+            endpoint: String::new(),
+            dial_bound: Duration::ZERO,
+        },
+        |(_, store)| store.target(),
+    )
+}
+
+/// Wait for every connection at the same time, each at most `limit` (`connectcheck.Run`); the first one that fails ends
+/// the start at once (`Gate.Record`), the ones still waiting are dropped. A stop ends the wait at once.
+async fn wait_for_connections(
+    waits: &[(String, Arc<dyn Awaited>)],
+    limit: Duration,
+    waiter: &dyn Waiter,
+    mut stop: watch::Receiver<bool>,
+    tally: &Tally,
+) -> Result<(), StartFailed> {
+    let clock = tally.clock();
+    let mut running: Vec<_> = waits
+        .iter()
+        .map(|(name, store)| {
+            let clock = Arc::clone(&clock);
+            Some(Box::pin(async move {
+                let began = clock.elapsed();
+                let verdict = run_bounded(store.as_ref(), limit, true, waiter).await;
+                (name, verdict, clock.elapsed().saturating_sub(began))
+            }))
+        })
+        .collect();
+    while running.iter().any(Option::is_some) {
+        if *stop.borrow() {
+            return Ok(());
+        }
+        match race2(next_of(&mut running), stop.changed()).await {
+            Race2::First((name, verdict, elapsed)) => {
+                let target = target_of(waits, name);
+                tally.record(log_verdict(
+                    tally.logger(),
+                    name,
+                    &target,
+                    &verdict,
+                    elapsed,
+                ));
+                if let Check::Failed(class, _) = verdict.check {
+                    return Err(StartFailed {
+                        name: name.clone(),
+                        target,
+                        class,
+                    });
+                }
+            }
+            Race2::Second(_) => return Ok(()),
+        }
+    }
+    Ok(())
+}
+
+/// The output of the first future of `running` that ends; its slot is emptied. Never resolves when all are empty.
+async fn next_of<F: Future>(running: &mut [Option<Pin<Box<F>>>]) -> F::Output {
+    poll_fn(|cx| {
+        for slot in running.iter_mut() {
+            let Some(future) = slot else { continue };
+            if let Poll::Ready(output) = future.as_mut().poll(cx) {
+                *slot = None;
+                return Poll::Ready(output);
+            }
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+/// Run passes until `stop` turns true: a pass, then a wait. Returns when stopped.
+pub async fn run(
+    loader: Loader,
+    settings: PollSettings,
+    waiter: Arc<dyn Waiter>,
+    spread: Spread,
+    stop: watch::Receiver<bool>,
+    timer: Arc<dyn Timer>,
+) {
+    let polling = Polling {
+        loader,
+        settings,
+        waiter,
+        spread,
+        stop,
+        timer,
+    };
+    run_refreshable(polling, None).await;
+}
+
+/// [`run`] with the checks that clients ask for (`server.configSync`).
+///
+/// Every place is looked at by a lane of its own, a task of its own ([`run_lanes`]).
+pub async fn run_refreshable(polling: Polling, places: Option<Arc<Places>>) {
+    let Polling {
+        loader,
+        settings,
+        waiter,
+        spread,
+        stop,
+        timer,
+    } = polling;
+    run_lanes(
+        loader,
+        Schedule {
+            settings,
+            waits: (waiter, Arc::new(TimerWaiter::new(Arc::clone(&timer)))),
+            spread,
+            timer,
+        },
+        stop,
+        places,
+        None,
+    )
+    .await;
+}
+
+pub use crate::supervisor::{run_lanes, Schedule};
+
 /// How often the holder looks for a held set that is due (semaphore wakes its poll loop every 100 ms).
 pub const HOLD_STEP: Duration = Duration::from_millis(100);
 
@@ -718,6 +924,10 @@ impl Tally {
     pub fn with_clock(mut self, clock: Arc<dyn Elapsed>) -> Self {
         self.clock = Some(clock);
         self
+    }
+
+    const fn logger(&self) -> &Logger {
+        &self.log
     }
 
     fn clock(&self) -> Arc<dyn Elapsed> {

@@ -46,7 +46,6 @@ type Namers = Option<BTreeSet<Version>>;
 
 impl Folders {
     /// Ask for the missing files again at the next pass, whatever their wait says.
-    #[allow(dead_code)] // until the refresh gates land
     pub(super) fn forget_missing(&mut self) {
         self.misses.clear();
     }

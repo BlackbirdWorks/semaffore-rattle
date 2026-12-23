@@ -482,7 +482,6 @@ impl Gather {
     }
 
     /// What a removed place served that the place `key` is to cover.
-    #[allow(dead_code)] // until the supervisor lands
     pub(crate) fn held_for(&self, key: &LaneKey) -> Vec<(LaneEntry, Option<Timestamp>)> {
         let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let index = slots.order.iter().position(|(known, _)| known == key);

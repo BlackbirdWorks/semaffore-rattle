@@ -113,26 +113,25 @@ These cannot be closed in Rattle today.
 6. HTTP/1.1 caps what hyper leaves open: padding after a chunk size counts against the extension cap; the client
    refuses `Content-Length` with `Transfer-Encoding` and a transfer coding other than `chunked`, takes at most 16
    interim answers and counts them against the head cap.
-7. HTTP/2: reset streams are remembered without the 5 s expiry (the codec has no clock).
-8. HTTP/2: trailers over the header list limit reset the stream (h2 hands over a cut list).
-9. HTTP/2: queued `RST_STREAM` frames are sent ahead of `GOAWAY` (h2 drops unsent ones), so that no reset is lost.
-10. HTTP/2: window updates are emitted at write time, as the codec has no task of its own.
-11. HTTP/2: a stream error in `HEADERS` decodes the block first (h2 skips it for a self-dependency), which keeps the
-    header compression state right.
-12. No panic branch in background spans: a panic aborts, so there is nothing to record.
-13. S3 listing requests `encoding-type=url` (the XML reader needs it) and decodes only an answer that says so.
-14. `race2`/`race3` are priority-ordered where `tokio::select!` is unbiased, so the stop branch is first.
-15. The listener picks the certificate when the session is made, not at `ClientHello` (a property of the FFI facade).
-16. The `date` header is formatted per response (hyper caches it per second).
-17. While a request is answered at most 64 KiB of pipelined bytes are read ahead (hyper reads up to its head cap).
-18. Log targets of the segment lines are `semaffore_core::segments`, not the submodule that wrote them.
-19. Follows Go, differs from semaffore: a cleartext connection is HTTP/2 only with the whole preface (else HTTP/1.1), and
+7. Follows Go, differs from semaffore: HTTP/2 forgets a stream it reset once the `RST_STREAM` is written (later data is
+    `STREAM_CLOSED`, not counted as a local reset; a later header block is a connection error).
+8. HTTP/2: queued `RST_STREAM` frames are sent ahead of `GOAWAY`, so that no reset is lost (h2 drops unsent ones; Go
+    writes the `GOAWAY` first and, on an error, drops the rest).
+9. Follows Go, differs from semaffore: an HTTP/2 window update is due from 4096 released octets (h2: half the window);
+    it is queued at write time.
+10. No panic branch in background spans: a panic aborts, so there is nothing to record.
+11. S3 listing requests `encoding-type=url` (the XML reader needs it) and decodes only an answer that says so.
+12. `race2`/`race3` are priority-ordered where `tokio::select!` is unbiased, so the stop branch is first.
+13. The listener picks the certificate when the session is made, not at `ClientHello` (a property of the FFI facade).
+14. While a request is answered at most 64 KiB of pipelined bytes are read ahead (hyper reads up to its head cap).
+15. Log targets of the segment lines are `semaffore_core::segments`, not the submodule that wrote them.
+16. Follows Go, differs from semaffore: a cleartext connection is HTTP/2 only with the whole preface (else HTTP/1.1), and
     the preface on an HTTP/1.1 connection is answered `400`.
-20. Follows Go, differs from semaffore: HTTP/2 answers `204`, `304` and an empty answer to `HEAD` carry no
+17. Follows Go, differs from semaffore: HTTP/2 answers `204`, `304` and an empty answer to `HEAD` carry no
     `content-length`.
-21. Follows Go, differs from semaffore: HTTP/2 sends no keepalive ping (semaffore: after 60 s of silence, 20 s to answer).
-22. Follows Go, differs from semaffore: HTTP/2 answers `100 Continue` when an expected body is first read.
-23. Follows Go, differs from semaffore: HTTP/1.1 answers a `Transfer-Encoding` other than one `chunked` with `501`, and an
+18. Follows Go, differs from semaffore: HTTP/2 sends no keepalive ping (semaffore: after 60 s of silence, 20 s to answer).
+19. Follows Go, differs from semaffore: HTTP/2 answers `100 Continue` when an expected body is first read.
+20. Follows Go, differs from semaffore: HTTP/1.1 answers a `Transfer-Encoding` other than one `chunked` with `501`, and an
     `Expect` without `100-continue` with `417`; `100-continue` may stand in a list.
 
 Anything else found during the port is stopped and reported, not added here silently.

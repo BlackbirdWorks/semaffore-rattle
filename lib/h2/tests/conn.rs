@@ -594,3 +594,36 @@ fn debug_output_holds_no_request_bytes() {
         "{all}"
     );
 }
+
+/// As the `http2` server of Go: frames of a reset stream are ignored only until the reset is written.
+#[test]
+fn a_reset_stream_is_forgotten_once_the_reset_is_written() {
+    let mut connection = connected();
+    connection.feed(&open(1)).unwrap();
+    events(&mut connection);
+    connection.reset(1, Reason::CANCEL);
+    connection.feed(&data(1, 0, b"ab")).unwrap();
+    assert_eq!(render(&written(&mut connection)), "RST(1,8)", "unwritten");
+    for _ in 0..2 {
+        connection.feed(&data(1, 0, b"ab")).unwrap();
+        assert_eq!(render(&written(&mut connection)), "RST(1,5)", "written");
+    }
+    assert!(connection.feed(&headers(1, 5, GET)).is_err());
+    assert_eq!(render(&written(&mut connection)), "GOAWAY(1,1)");
+}
+
+/// As `net/http`: a window is announced once 4096 octets of it are released.
+#[test]
+fn a_window_is_announced_from_4096_released_octets() {
+    let mut connection = connected();
+    connection.feed(&open(1)).unwrap();
+    connection.feed(&data(1, 0, &[0; 8192])).unwrap();
+    events(&mut connection);
+    connection.release_capacity(1, 4095);
+    assert_eq!(render(&written(&mut connection)), "");
+    connection.release_capacity(1, 1);
+    assert_eq!(
+        render(&written(&mut connection)),
+        "WINUP(0,4096) WINUP(1,4096)"
+    );
+}

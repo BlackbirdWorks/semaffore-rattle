@@ -21,7 +21,10 @@ type Outcome = Result<(), ConnectionError>;
 /// What a stream id that has no stream stands for.
 enum Gone {
     Idle,
+    /// Reset by this side, the reset not yet written.
     ResetByUs,
+    /// Reset by this side and told: as closed as a finished one, save that its data is not counted.
+    ResetSent,
     Finished,
 }
 
@@ -186,8 +189,10 @@ impl Connection {
     fn gone(&self, stream: u32) -> Gone {
         if stream.is_multiple_of(2) || stream >= self.next_stream {
             Gone::Idle
-        } else if self.reset_memory.contains(&stream) {
+        } else if self.unwritten_resets.contains(&stream) {
             Gone::ResetByUs
+        } else if self.reset_memory.contains(&stream) {
+            Gone::ResetSent
         } else {
             Gone::Finished
         }
@@ -239,7 +244,7 @@ impl Connection {
         match self.gone(stream) {
             Gone::Idle if stream % 2 == 1 => {}
             Gone::ResetByUs => return Ok(()),
-            Gone::Idle | Gone::Finished => return Err(ConnectionError::Protocol),
+            Gone::Idle | Gone::ResetSent | Gone::Finished => return Err(ConnectionError::Protocol),
         }
         if message.malformed || partial.self_dependency {
             return self.fault(stream, Reason::PROTOCOL_ERROR);
@@ -382,6 +387,11 @@ impl Connection {
         }
         match kind {
             Gone::Finished => self.fault(stream, Reason::STREAM_CLOSED),
+            // not a fault of ours to count: an upload answered early goes on until the peer reads the reset
+            Gone::ResetSent => {
+                self.write_reset(stream, Reason::STREAM_CLOSED);
+                Ok(())
+            }
             Gone::Idle | Gone::ResetByUs => Ok(()),
         }
     }
@@ -410,7 +420,7 @@ impl Connection {
         if !self.streams.contains_key(&stream) {
             return match self.gone(stream) {
                 Gone::Idle if !self.turned_away(stream) => Err(ConnectionError::Protocol),
-                Gone::Idle | Gone::ResetByUs | Gone::Finished => Ok(()),
+                Gone::Idle | Gone::ResetByUs | Gone::ResetSent | Gone::Finished => Ok(()),
             };
         }
         if self.untaken.contains(&stream) {
@@ -472,7 +482,7 @@ impl Connection {
         let Some(known) = self.streams.get_mut(&stream) else {
             return match self.gone(stream) {
                 Gone::Idle if !self.turned_away(stream) => Err(ConnectionError::Protocol),
-                Gone::Idle | Gone::ResetByUs | Gone::Finished => Ok(()),
+                Gone::Idle | Gone::ResetByUs | Gone::ResetSent | Gone::Finished => Ok(()),
             };
         };
         known.send_window = known.send_window.saturating_add(increment);

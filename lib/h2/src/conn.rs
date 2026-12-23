@@ -112,6 +112,9 @@ struct Stream {
     abandoned: bool,
 }
 
+/// `inflowMinRefresh` of `net/http`.
+const MIN_ANNOUNCE: u32 = 4096;
+
 /// A receive window: what the peer may still send, what the caller holds and what is not yet announced again.
 #[derive(Debug, Clone, Copy)]
 struct Window {
@@ -146,9 +149,10 @@ impl Window {
         self.released = self.released.saturating_add(octets);
     }
 
-    /// What to announce now: everything released, once that is half of what the peer may still send.
+    /// What to announce now: everything released, once that is 4096 octets or as much as the peer may still send, as
+    /// `net/http`.
     fn announce(&mut self) -> Option<u32> {
-        if self.released == 0 || self.released < self.open / 2 {
+        if self.released == 0 || (self.released < MIN_ANNOUNCE && self.released < self.open) {
             return None;
         }
         let increment = self.released;
@@ -209,6 +213,8 @@ pub struct Connection {
     /// Those of them the peer has reset.
     untaken_reset: BTreeSet<u32>,
     reset_memory: VecDeque<u32>,
+    /// Streams whose reset is still in `control`.
+    unwritten_resets: BTreeSet<u32>,
     local_resets: usize,
     empty_data: usize,
     small_data: usize,
@@ -273,6 +279,7 @@ impl Connection {
             untaken: BTreeSet::new(),
             untaken_reset: BTreeSet::new(),
             reset_memory: VecDeque::new(),
+            unwritten_resets: BTreeSet::new(),
             local_resets: 0,
             empty_data: 0,
             small_data: 0,
@@ -357,12 +364,13 @@ impl Connection {
         Some(gone)
     }
 
-    /// Remembers a stream this side reset, so what the peer sent meanwhile is ignored.
+    /// Remembers a stream this side reset. Until the reset is written, what the peer sends on it is ignored.
     fn remember_reset(&mut self, stream: u32) {
         if self.reset_memory.len() >= REMEMBERED_RESETS {
             self.reset_memory.pop_front();
         }
         self.reset_memory.push_back(stream);
+        self.unwritten_resets.insert(stream);
     }
 
     fn fail(&mut self, error: ConnectionError) {

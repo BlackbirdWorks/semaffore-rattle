@@ -206,6 +206,7 @@ impl Connection {
         out.append(&mut self.control);
         self.close_if_done();
         out.append(&mut self.control);
+        self.unwritten_resets.clear();
         out.len() > before
     }
 

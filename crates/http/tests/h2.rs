@@ -109,6 +109,24 @@ fn an_expected_body_is_asked_for_when_it_is_read() {
     server.joined();
 }
 
+/// As the `http2` server of Go after an early answer: more data is `STREAM_CLOSED`, a late header block ends the
+/// connection.
+#[test]
+fn frames_after_an_early_answer_are_judged_as_on_a_closed_stream() {
+    let server = Running::start(api());
+    let mut client = server.h2();
+    client.request(1, "POST", "/", false);
+    assert_eq!(client.word().unwrap(), "HEADERS(1)");
+    assert_eq!(client.word().unwrap(), "DATA(1,2,end)");
+    assert_eq!(client.word().unwrap(), "RST(1,0)");
+    client.data(1, b"ab", false);
+    assert_eq!(client.word().unwrap(), "RST(1,5)");
+    client.request(1, "POST", "/", true);
+    assert_eq!(client.word().unwrap(), "GOAWAY(1,1)");
+    drop(client);
+    server.joined();
+}
+
 #[test]
 fn a_body_larger_than_the_window_goes_both_ways() {
     let server = Running::start(api());

@@ -1,0 +1,23 @@
+[package]
+name = "sr-tls-ffi"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Flat, callback-free facade over rustls: the one foreign-function boundary of semaffore-rattle."
+
+[features]
+# certificates generated at test time; never part of a release build
+test-support = []
+
+# The versions are those of semaffore's lock file.
+[dependencies]
+aws-lc-rs = "=1.20.0"
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "=0.8.5"
+time = { version = "0.3", default-features = false, features = ["std"] }
+x509-parser = { version = "=0.18.1", default-features = false }
+
+[lints]
+workspace = true

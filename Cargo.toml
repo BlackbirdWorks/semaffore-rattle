@@ -2,7 +2,7 @@
 # coverage can run under cargo. The Rattle build is driven by Bazel.
 [workspace]
 resolver = "2"
-members = ["lib/*", "crates/*"]
+members = ["lib/*", "crates/*", "ffi/*"]
 
 [workspace.package]
 edition = "2021"

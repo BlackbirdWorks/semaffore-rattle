@@ -495,8 +495,6 @@ impl Class {
     }
 }
 
-// TODO: the allow goes when the loader and the watcher of `poll` are ported
-#[allow(dead_code)]
 /// One failure a pass has to tell, written when the whole pass is over (semaphore `reportErrors`): its level follows
 /// the state of the whole connection then.
 #[derive(Debug)]
@@ -856,8 +854,6 @@ impl Segments {
         }
     }
 
-    // TODO: the allow goes when the loader and the watcher of `poll` are ported
-    #[allow(dead_code)]
     /// Is `name` a static segment, one whose members are written in a segments file?
     #[must_use]
     pub(crate) fn is_static(&self, name: &str) -> bool {
@@ -1024,8 +1020,6 @@ impl Segments {
         (lookups, failing, total)
     }
 
-    // TODO: the allow goes when the loader and the watcher of `poll` are ported
-    #[allow(dead_code)]
     /// [`Segments::ask_store`] as the lines the watcher writes.
     pub(crate) async fn check_lines(
         &self,

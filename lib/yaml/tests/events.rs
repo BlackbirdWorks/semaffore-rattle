@@ -229,3 +229,26 @@ fn tokens() {
         assert!(matches!(tokens.next_token(), Ok(None)), "{name}");
     }
 }
+
+#[test]
+fn each_error_has_its_text() {
+    let cases = [
+        (
+            Error::Syntax {
+                problem: "did not find expected key",
+                mark: None,
+            },
+            "did not find expected key",
+        ),
+        (Error::Memory, "out of memory"),
+        (
+            Error::NotUtf8 {
+                mark: Mark::default(),
+            },
+            "invalid UTF-8 in a YAML event",
+        ),
+    ];
+    for (error, want) in cases {
+        assert_eq!(error.to_string(), want, "{error:?}");
+    }
+}

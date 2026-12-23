@@ -1,7 +1,30 @@
 version: "3"
 
-# Build, test, lint and ci tasks arrive with the toolchain.
+# The cargo side of the dual build. The Bazel tasks arrive with the toolchain.
 tasks:
+  fmt-check:
+    desc: rustfmt, without writing
+    cmds:
+      - cargo fmt --all --check
+  lint:
+    desc: clippy over every target, warnings are errors
+    cmds:
+      - cargo clippy --workspace --all-targets {{.CLI_ARGS}} -- -D warnings
+  test:
+    desc: every test of the workspace
+    cmds:
+      - cargo test --workspace {{.CLI_ARGS}}
+  coverage:
+    desc: line coverage of the workspace, at least 90% (needs cargo-llvm-cov)
+    cmds:
+      - cargo llvm-cov --workspace --summary-only --fail-under-lines 90 {{.CLI_ARGS}}
+  ci:
+    desc: the gate of a commit
+    cmds:
+      - task: fmt-check
+      - task: lint
+      - task: test
+      - task: secrets-check
   secrets-check:
     desc: gitleaks over the tree and over every commit (needs gitleaks on PATH)
     cmds:

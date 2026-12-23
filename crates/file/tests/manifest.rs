@@ -152,3 +152,102 @@ fn a_manifest_is_taken_or_refused_as_semaffore_does() {
         }
     });
 }
+
+/// The envelope around the manifest, as `serde_json` reads semaffore's `Envelope`.
+#[test]
+fn an_envelope_is_taken_or_refused_by_the_shape_of_its_fields() {
+    let manifest = format!("{HEAD}generation: 1\n");
+    let sum = "a".repeat(64);
+    let digest = |objects: &[String], stale: &[&str]| {
+        let mut parts = vec!["e", manifest.as_str()];
+        parts.extend(objects.iter().map(String::as_str));
+        parts.push("stale");
+        parts.extend_from_slice(stale);
+        let mut hashed = Vec::new();
+        for part in parts {
+            hashed.extend_from_slice(format!("{}:{part}", part.len()).as_bytes());
+        }
+        sr_core::text::hex(&sha256(&hashed))
+    };
+    let snapshot = Encoding::Standard.encode(manifest.as_bytes());
+    let whole = |digest: &str, objects: &str| {
+        format!(
+            r#"{{"etag":"e","digest":"{digest}",{objects},"snapshot":"{snapshot}","version":1}}"#
+        )
+    };
+    let empty = whole(&digest(&[], &[]), r#""objects":[]"#);
+    let stale =
+        |entry: &str, digest: &str| whole(digest, &format!(r#""objects":[],"stale":[{entry}]"#));
+    let entry = r#""name":"n","kind":"k","format":"f","algorithm":"a","sum":"s""#;
+    let held = digest(&[], &["n\0k\0f\0a\0s"]);
+    let object = format!(r#""objects":[{{"sum":"{sum}","size":1,"more":[{{}}]}}]"#);
+    let cases: [(&str, String, bool); 13] = [
+        ("as saved", empty.clone(), true),
+        (
+            "an object with a member that is not read",
+            whole(&digest(&[format!("{sum}:1")], &[]), &object),
+            true,
+        ),
+        (
+            "a stale entry with a member that is not read",
+            stale(&format!(r#"{{{entry},"more":{{"a":[]}}}}"#), &held),
+            true,
+        ),
+        (
+            "a stale entry that lacks a member",
+            stale(r#"{"name":"n"}"#, &held),
+            false,
+        ),
+        (
+            "a stale member twice",
+            stale(&format!(r#"{{{entry},"sum":"s"}}"#), &held),
+            false,
+        ),
+        (
+            "an object member twice",
+            whole("", r#""objects":[{"sum":"a","sum":"a","size":1}]"#),
+            false,
+        ),
+        (
+            "a size that is text",
+            whole("", r#""objects":[{"sum":"a","size":"1"}]"#),
+            false,
+        ),
+        (
+            "objects that are no list",
+            whole("", r#""objects":{}"#),
+            false,
+        ),
+        (
+            "an object that is no object",
+            whole("", r#""objects":[1]"#),
+            false,
+        ),
+        (
+            "an etag that is a number",
+            empty.replace(r#""e""#, "1"),
+            false,
+        ),
+        ("no object at the top", "1".to_owned(), false),
+        ("something after it", format!("{empty}{{}}"), false),
+        (
+            "a version over 32 bits",
+            empty.replace(r#""version":1"#, r#""version":4294967296"#),
+            false,
+        ),
+    ];
+    run(|handle| async move {
+        for (name, envelope, taken) in cases {
+            let base = TempDir::new();
+            let cache = base.path().join("cache");
+            assert!(state_dir(&handle, &cache).save(&[]).await, "{name}");
+            std::fs::write(cache.join("snapshot.json"), envelope).unwrap();
+            let capture = Capture::default();
+            let log = Logger::new(Format::Text, Level::Debug, Arc::new(capture.clone()));
+            let mut state = state_dir(&handle, &cache).with_logger(log);
+            assert!(state.restore().await.is_empty(), "{name}");
+            let refused = capture.lines_with(CORRUPT) == 1;
+            assert_eq!(refused, !taken, "{name}: {}", capture.text());
+        }
+    });
+}

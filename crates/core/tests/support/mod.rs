@@ -22,6 +22,19 @@ pub fn run<F: Future<Output = ()>>(body: impl FnOnce(Handle) -> F) {
     runtime.shutdown(Duration::from_secs(30));
 }
 
+/// Run one test body as a task of a runtime with one worker, so that a yield lets every woken task run first.
+pub fn run_single<F>(body: impl FnOnce(Handle) -> F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let mut runtime = Runtime::new(1).unwrap();
+    let handle = runtime.handle();
+    let done = runtime.block_on(handle.spawn(body(handle.clone())));
+    assert!(done.is_ok(), "the body of the test failed");
+    assert_eq!(runtime.alive_tasks(), 0, "a task of the test is left");
+    runtime.shutdown(Duration::from_secs(30));
+}
+
 /// A folder of the system's temporary folder, removed on drop.
 pub struct TempDir(PathBuf);
 

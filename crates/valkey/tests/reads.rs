@@ -381,7 +381,6 @@ fn an_eager_connection_is_checked_by_its_dial() {
         assert_eq!(store.target().endpoint, fake.address.to_string());
         assert_eq!(store.reconnects(), 0);
         assert!(!store.read_only());
-        assert_eq!(store.span_names().unwrap().system, "valkey");
         assert_eq!(format!("{store:?}"), "ValkeyStore { name: \"v\", .. }");
         shut(fake, store).await;
     });

@@ -6,14 +6,12 @@ use std::sync::Arc;
 
 use sr_core::poll::{Awaited, Check, Target};
 use sr_core::segments::{
-    Command, DialState, InitError, MetaRead, ProbePlan, Reply, SpanNames, Store, StoreError,
-    WatchRead,
+    Command, DialState, InitError, MetaRead, ProbePlan, Reply, Store, StoreError, WatchRead,
 };
 use sr_core::source::BoxFuture;
 use sr_core::trace::Trace;
 use sr_resp::Value;
 
-use super::lookup::span_names;
 use super::replies::{decode_meta, decode_version, token, META_FIELDS};
 use super::send::{Batch, Mode, READ, READ_EACH};
 use super::ValkeyStore;
@@ -130,10 +128,6 @@ impl Store for ValkeyStore {
 
     fn read_only(&self) -> bool {
         self.read_only_endpoint()
-    }
-
-    fn span_names(&self) -> Option<SpanNames> {
-        Some(span_names(self.tx.enabled()))
     }
 
     fn reconnects(&self) -> u64 {

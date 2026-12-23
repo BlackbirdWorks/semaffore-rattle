@@ -1,5 +1,5 @@
 //! A cache directory written by semaffore is restored here, and what is saved here is the same bytes, so semaffore
-//! restores it too. `data/semaffore.json` holds (path to base64) what what semaffore's `StateDir` saved for one flag set per text of
+//! restores it too. `data/semaffore.*.part` joined holds (path to base64) what what semaffore's `StateDir` saved for one flag set per text of
 //! `data/texts.json`, the text being an object key, a connection and an API key.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -7,7 +7,7 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use sr_config::ApiKey;
@@ -18,14 +18,18 @@ use sr_json::Value;
 use sr_time::Timestamp;
 use support::{run, state_dir, At, TempDir};
 
-fn data() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data")
+const TEXTS: &str = include_str!("data/texts.json");
+
+/// `data/semaffore.json`, in parts: one string of 64 KiB or more is refused by the Rattle compiler.
+fn saved() -> String {
+    let mut text = include_str!("data/semaffore.0.part").to_owned();
+    text.push_str(include_str!("data/semaffore.1.part"));
+    text.push_str(include_str!("data/semaffore.2.part"));
+    text
 }
 
 fn texts() -> Vec<String> {
-    let Value::Array(texts) =
-        sr_json::parse(&std::fs::read(data().join("texts.json")).unwrap()).unwrap()
-    else {
+    let Value::Array(texts) = sr_json::parse(TEXTS.as_bytes()).unwrap() else {
         panic!("not a list");
     };
     texts
@@ -91,9 +95,7 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 
 /// The directory that semaffore wrote, as [`files`] gives one.
 fn written() -> BTreeMap<String, Vec<u8>> {
-    let Value::Object(files) =
-        sr_json::parse(&std::fs::read(data().join("semaffore.json")).unwrap()).unwrap()
-    else {
+    let Value::Object(files) = sr_json::parse(saved().as_bytes()).unwrap() else {
         panic!("not an object");
     };
     files

@@ -1,0 +1,329 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sr_file",
+    const_eval = True,
+    crate_edition = "2021",
+    visibility = [
+        "//crates/semaffore:__pkg__",
+    ],
+    deps = [
+        "//crates/config:sr_config",
+        "//crates/core:sr_core",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/rt:sr_rt",
+        "//lib/sys:sr_sys",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "unit_test",
+    crate = ":sr_file",
+)
+
+rattle_library(
+    name = "file_cancel_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/cancel.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/cancel.rs",
+    deps = [
+        "//crates/config:sr_config",
+        "//crates/core:sr_core",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/rt:sr_rt",
+        "//lib/sys:sr_sys",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        ":sr_file",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "cancel_test",
+    crate = ":file_cancel_it",
+)
+
+rattle_library(
+    name = "file_conformance_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/conformance.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/conformance.rs",
+    deps = [
+        "//crates/config:sr_config",
+        "//crates/core:sr_core",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/rt:sr_rt",
+        "//lib/sys:sr_sys",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        ":sr_file",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "conformance_test",
+    crate = ":file_conformance_it",
+)
+
+rattle_library(
+    name = "file_cross_read_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/cross_read.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/cross_read.rs",
+    deps = [
+        "//crates/config:sr_config",
+        "//crates/core:sr_core",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/rt:sr_rt",
+        "//lib/sys:sr_sys",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        ":sr_file",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "cross_read_test",
+    crate = ":file_cross_read_it",
+)
+
+rattle_library(
+    name = "file_head_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/head.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/head.rs",
+    deps = [
+        "//crates/config:sr_config",
+        "//crates/core:sr_core",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/rt:sr_rt",
+        "//lib/sys:sr_sys",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        ":sr_file",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "head_test",
+    crate = ":file_head_it",
+)
+
+rattle_library(
+    name = "file_manifest_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/manifest.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/manifest.rs",
+    deps = [
+        "//crates/config:sr_config",
+        "//crates/core:sr_core",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/rt:sr_rt",
+        "//lib/sys:sr_sys",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        ":sr_file",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "manifest_test",
+    crate = ":file_manifest_it",
+)
+
+rattle_library(
+    name = "file_refusals_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/refusals.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/refusals.rs",
+    deps = [
+        "//crates/config:sr_config",
+        "//crates/core:sr_core",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/rt:sr_rt",
+        "//lib/sys:sr_sys",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        ":sr_file",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "refusals_test",
+    crate = ":file_refusals_it",
+)
+
+rattle_library(
+    name = "file_refused_folder_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/refused_folder.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/refused_folder.rs",
+    deps = [
+        "//crates/config:sr_config",
+        "//crates/core:sr_core",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/rt:sr_rt",
+        "//lib/sys:sr_sys",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        ":sr_file",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "refused_folder_test",
+    crate = ":file_refused_folder_it",
+)
+
+rattle_library(
+    name = "file_repeated_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/repeated.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/repeated.rs",
+    deps = [
+        "//crates/config:sr_config",
+        "//crates/core:sr_core",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/rt:sr_rt",
+        "//lib/sys:sr_sys",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        ":sr_file",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "repeated_test",
+    crate = ":file_repeated_it",
+)
+
+rattle_library(
+    name = "file_roots_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/roots.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/roots.rs",
+    deps = [
+        "//crates/config:sr_config",
+        "//crates/core:sr_core",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/rt:sr_rt",
+        "//lib/sys:sr_sys",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        ":sr_file",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "roots_test",
+    crate = ":file_roots_it",
+)
+
+rattle_library(
+    name = "file_saved_state_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/saved_state.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/saved_state.rs",
+    deps = [
+        "//crates/config:sr_config",
+        "//crates/core:sr_core",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/rt:sr_rt",
+        "//lib/sys:sr_sys",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        ":sr_file",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "saved_state_test",
+    crate = ":file_saved_state_it",
+)
+
+# Cargo only: tests/special.rs makes a FIFO with `std::process::Command`, which Rattle's std lacks.

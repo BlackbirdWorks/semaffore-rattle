@@ -3,6 +3,8 @@ build --incompatible_strict_action_env
 build --sandbox_default_allow_network=false
 build --keep_going
 test --test_output=errors
+# Each test gets its own /tmp: in the sandbox process ids repeat, and tests name their folders after them.
+test --sandbox_tmpfs_path=/tmp
 
 # Local settings: resource limits, or another place for the Rattle checkout.
 try-import %workspace%/user.bazelrc

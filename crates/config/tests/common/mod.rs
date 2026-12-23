@@ -3,6 +3,8 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+pub mod fuzz;
+
 pub use sr_json::{Map, Value};
 
 const NULL: Value = Value::Null;

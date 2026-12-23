@@ -7,9 +7,5 @@ name = "sr-crypto"
 version = "0.1.0"
 
 [[package]]
-name = "sr-json"
+name = "sr-lru"
 version = "0.1.0"
-
-[[package]]
-name = "sr-time"
-version = "0.0.0"

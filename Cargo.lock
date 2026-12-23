@@ -547,6 +547,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sr-http"
+version = "0.0.0"
+dependencies = [
+ "sr-core",
+ "sr-eval",
+ "sr-log",
+ "sr-rt",
+ "sr-time",
+ "sr-tls",
+ "sr-tls-ffi",
+]
+
+[[package]]
 name = "sr-http1"
 version = "0.1.0"
 

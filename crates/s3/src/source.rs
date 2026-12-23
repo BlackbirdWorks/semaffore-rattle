@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use sr_awscreds::{
-    default_chain, unsupported_profile, AssumeRole, Cached, Context, Credentials, Provide, Static,
-    WebIdentity,
+    default_chain, load_timeout, unsupported_profile, AssumeRole, Cached, Context, Credentials,
+    Provide, Static, WebIdentity,
 };
 use sr_config::{ChecksumMode, CredentialsKind, S3Connection, Secret};
 use sr_core::ratelimit::Limit;
@@ -22,7 +22,7 @@ use sr_time::Timestamp;
 use sr_xml::Element;
 
 use crate::checksum;
-use crate::client::{Address, Client, Failure, MAX_BACKOFF, REQUEST_TIMEOUT};
+use crate::client::{client_config, Address, Client, Failure, MAX_BACKOFF, REQUEST_TIMEOUT};
 use crate::error::S3BuildError;
 
 /// The largest page of a listing (semaphore: `MaxPage`).
@@ -140,12 +140,13 @@ async fn provider(
     secrets: &Secrets<'_>,
     connection: &S3Connection,
     context: &Context,
+    load_limit: Duration,
 ) -> Result<Arc<dyn Provide>, S3BuildError> {
     let chain = || {
-        Arc::new(Cached::new(
-            Arc::new(default_chain(context)),
-            context.clone(),
-        ))
+        Arc::new(
+            Cached::new(Arc::new(default_chain(context)), context.clone())
+                .with_load_timeout(load_limit),
+        )
     };
     // said at start: the chain would fail every request at a profile it cannot use
     let kind = connection.credentials.as_ref().and_then(|block| block.kind);
@@ -203,7 +204,9 @@ async fn provider(
             ))
         }
     };
-    Ok(Arc::new(Cached::new(source, context.clone())))
+    Ok(Arc::new(
+        Cached::new(source, context.clone()).with_load_timeout(load_limit),
+    ))
 }
 
 impl S3Source {
@@ -251,19 +254,23 @@ impl S3Source {
         )
         .ok_or_else(|| S3BuildError::Endpoint(name.to_owned()))?;
         let secrets = Secrets { name, handle, var };
-        let credentials = provider(&secrets, connection, &context).await?;
+        let max_backoff = retry
+            .and_then(|retry| retry.max_backoff)
+            .map_or(MAX_BACKOFF, sr_config::Duration::get);
+        let request_timeout = connection
+            .timeouts
+            .and_then(|timeouts| timeouts.request)
+            .map_or(REQUEST_TIMEOUT, sr_config::Duration::get);
+        let connect_timeout = client_config(connection).connect_timeout;
+        let load_limit = load_timeout(attempts, max_backoff, connect_timeout, request_timeout);
+        let credentials = provider(&secrets, connection, &context, load_limit).await?;
         let client = Arc::new(Client {
             context,
             credentials,
             address,
             attempts,
-            max_backoff: retry
-                .and_then(|retry| retry.max_backoff)
-                .map_or(MAX_BACKOFF, sr_config::Duration::get),
-            request_timeout: connection
-                .timeouts
-                .and_then(|timeouts| timeouts.request)
-                .map_or(REQUEST_TIMEOUT, sr_config::Duration::get),
+            max_backoff,
+            request_timeout,
             quota: Client::full_quota(),
             skew: AtomicI64::new(0),
             requests: AtomicU64::new(0),

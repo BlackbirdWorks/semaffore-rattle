@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use sr_http1::HeaderMap;
 use sr_httpclient::{HttpRequest, HttpResponse, Method, Url};
 use sr_json::Value;
+use sr_log::Logger;
 use sr_rt::sleep;
 use sr_sigv4::{canonical_query, sign, Payload, Request, Scope};
 use sr_time::Timestamp;
@@ -108,6 +109,19 @@ fn error_code(body: &[u8]) -> Option<String> {
     plain.then(|| code.to_owned())
 }
 
+fn stable(mut credentials: Credentials) -> Credentials {
+    credentials.stable = true;
+    credentials
+}
+
+/// Only a refusal of STS can be final: an error code of a metadata service says nothing.
+fn uncoded(error: CredsError) -> CredsError {
+    match error {
+        CredsError::Refused(status, _) => CredsError::Refused(status, None),
+        other => other,
+    }
+}
+
 fn url(text: &str) -> Result<Url, CredsError> {
     Url::parse(text).map_err(|_| CredsError::Endpoint)
 }
@@ -160,6 +174,7 @@ fn sts_credentials(body: &[u8], action: &str) -> Result<Credentials, CredsError>
         Some(field("SessionToken")?),
         Some(expiry(field("Expiration")?)?),
     )
+    .map(stable)
 }
 
 enum Identity {
@@ -347,6 +362,10 @@ impl AssumeRole {
 }
 
 impl Provide for AssumeRole {
+    fn log_to(&self, log: &Logger) {
+        self.base.log_to(log);
+    }
+
     fn load(&self) -> ProvideFuture<'_> {
         Box::pin(self.assume())
     }
@@ -392,6 +411,7 @@ fn json_credentials(body: &[u8]) -> Result<Credentials, CredsError> {
                 .ok_or(CredsError::Answer)?,
         )?),
     )
+    .map(stable)
 }
 
 /// The container credentials of ECS and of EKS Pod Identity.
@@ -433,7 +453,9 @@ impl Container {
         if let Some(token) = token {
             header(&mut request.headers, "authorization", &token)?;
         }
-        let answer = fetch(context, &request, ATTEMPTS, CONTAINER_TIMEOUT).await?;
+        let answer = fetch(context, &request, ATTEMPTS, CONTAINER_TIMEOUT)
+            .await
+            .map_err(uncoded)?;
         json_credentials(&answer.body)
     }
 }
@@ -490,7 +512,9 @@ impl Imds {
             "x-aws-ec2-metadata-token-ttl-seconds",
             &TOKEN_TTL.to_string(),
         )?;
-        let answer = fetch(context, &put, IMDS_ATTEMPTS, IMDS_TIMEOUT).await?;
+        let answer = fetch(context, &put, IMDS_ATTEMPTS, IMDS_TIMEOUT)
+            .await
+            .map_err(uncoded)?;
         let ttl = answer
             .headers
             .get("x-aws-ec2-metadata-token-ttl-seconds")
@@ -548,24 +572,20 @@ impl Imds {
             Ok(request)
         };
         let list = "/latest/meta-data/iam/security-credentials/";
-        let roles = fetch(context, &get(list)?, IMDS_ATTEMPTS, IMDS_TIMEOUT).await?;
+        let roles = fetch(context, &get(list)?, IMDS_ATTEMPTS, IMDS_TIMEOUT)
+            .await
+            .map_err(uncoded)?;
         let role = std::str::from_utf8(&roles.body)
             .ok()
             .and_then(|text| text.lines().next())
             .filter(|role| !role.is_empty())
             .ok_or(CredsError::Answer)?;
         let request = get(&format!("{list}{role}"))?;
-        let answer = fetch(context, &request, IMDS_ATTEMPTS, IMDS_TIMEOUT).await?;
-        let mut credentials = json_credentials(&answer.body)?;
-        // an instance that cannot renew its keys hands out expired ones, which AWS still accepts for a while
-        let now = context.clock.now();
-        if credentials.expires.is_some_and(|expires| expires <= now) {
-            let share = (context.jitter)().clamp(0.0, 1.0);
-            let longer =
-                Duration::from_secs(600).saturating_add(Duration::from_secs(300).mul_f64(share));
-            credentials.expires = now.checked_add(longer);
-        }
-        Ok(credentials)
+        let answer = fetch(context, &request, IMDS_ATTEMPTS, IMDS_TIMEOUT)
+            .await
+            .map_err(uncoded)?;
+        // expired keys are told as they are: the cache decides
+        json_credentials(&answer.body)
     }
 }
 

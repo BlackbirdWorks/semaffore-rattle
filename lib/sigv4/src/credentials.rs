@@ -26,7 +26,9 @@ impl Credentials {
         })
     }
 
-    pub(crate) fn access_key_id(&self) -> &str {
+    /// The id, which is no secret: it is sent with every request.
+    #[must_use]
+    pub fn access_key_id(&self) -> &str {
         &self.access_key_id
     }
 

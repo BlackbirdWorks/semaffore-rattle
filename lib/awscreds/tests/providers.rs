@@ -324,10 +324,10 @@ fn each_source_of_the_default_chain_asks_as_the_sdk_does() {
             asked: metadata.to_vec(),
         },
         Case {
-            name: "instance keys that are past their time are used a while longer",
+            name: "instance keys that are past their time are told as they are",
             vars: vec![],
             answers: vec![ok("t"), ok("node"), json("node-id", "2025-01-01T00:00:00Z")],
-            want: got("node-id", true, Some(1_767_225_600 + 600)),
+            want: got("node-id", true, Some(1_735_689_600)),
             asked: metadata.to_vec(),
         },
     ];
@@ -481,15 +481,9 @@ impl Provide for Counting {
 }
 
 #[test]
-fn a_cache_loads_again_shortly_before_the_expiry() {
-    // the SDK's buffer is 10 s, of which the random part takes off up to half
-    for (name, expires, jitter, fresh_for) in [
-        ("an hour", Some(EXPIRES), 0.0, 3590),
-        ("an hour, most spread", Some(EXPIRES), 1.0, 3595),
-        ("no expiry", None, 0.0, 890),
-    ] {
-        let mut world = world(&[], vec![]);
-        world.context.jitter = Arc::new(move || jitter);
+fn keys_no_service_gave_are_loaded_again_just_before_the_expiry() {
+    for (name, expires, fresh_for) in [("an hour", Some(EXPIRES), 3590), ("no expiry", None, 900)] {
+        let world = world(&[], vec![]);
         let source = Arc::new(Counting(AtomicUsize::new(0), Ok(expires)));
         let cache = Cached::new(source.clone(), world.context.clone());
         let loads = || {
@@ -543,7 +537,8 @@ fn a_load_that_does_not_end_is_cut_off() {
     let timer = world.timer.clone();
     let mover = std::thread::spawn(move || {
         timer.wait_for_sleepers(1);
-        timer.advance(Duration::from_secs(5));
+        // 3 attempts of 30 s and waits of 1 s and 2 s
+        timer.advance(Duration::from_secs(93));
     });
     assert_eq!(load(&cache), Err(CredsError::Timeout));
     mover.join().expect("mover");

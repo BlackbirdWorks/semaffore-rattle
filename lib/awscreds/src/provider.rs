@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use sr_httpclient::HttpSend;
+use sr_log::Logger;
 use sr_rt::{Handle, Timer};
 use sr_time::Timestamp;
 
@@ -23,6 +24,8 @@ pub struct Credentials {
     pub keys: sr_sigv4::Credentials,
     /// When they stop being accepted; `None` for keys that do not expire.
     pub expires: Option<Timestamp>,
+    /// Whether a service gave them, so that they stay in use when it cannot be asked again.
+    pub stable: bool,
 }
 
 impl Credentials {
@@ -36,7 +39,11 @@ impl Credentials {
     ) -> Result<Self, CredsError> {
         let keys = sr_sigv4::Credentials::new(access_key_id, secret, token)
             .map_err(|_| CredsError::Answer)?;
-        Ok(Self { keys, expires })
+        Ok(Self {
+            keys,
+            expires,
+            stable: false,
+        })
     }
 }
 
@@ -55,6 +62,11 @@ pub trait Provide: Send + Sync {
     /// The service called `rejected` expired: what is kept of them is not given again.
     fn invalidate(&self, rejected: &Credentials) {
         let _ = rejected;
+    }
+
+    /// Where the lines of a failed refresh go from now on.
+    fn log_to(&self, log: &Logger) {
+        let _ = log;
     }
 }
 

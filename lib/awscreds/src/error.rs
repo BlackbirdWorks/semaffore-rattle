@@ -22,6 +22,8 @@ pub enum CredsError {
     Refused(u16, Option<String>),
     /// The answer holds no usable credentials.
     Answer,
+    /// The source gave keys that cannot be used any more.
+    Expired,
     /// Loading took too long.
     Timeout,
 }
@@ -48,6 +50,7 @@ impl fmt::Display for CredsError {
                 )
             }
             Self::Answer => f.write_str("the answer holds no credentials"),
+            Self::Expired => f.write_str("the credentials have expired"),
             Self::Timeout => f.write_str("loading the credentials timed out"),
         }
     }

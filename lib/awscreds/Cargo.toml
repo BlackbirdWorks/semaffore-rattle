@@ -9,6 +9,7 @@ publish.workspace = true
 sr-http1 = { path = "../http1" }
 sr-httpclient = { path = "../httpclient" }
 sr-json = { path = "../json" }
+sr-log = { path = "../log" }
 sr-rt = { path = "../rt" }
 sr-sigv4 = { path = "../sigv4" }
 sr-time = { path = "../time" }

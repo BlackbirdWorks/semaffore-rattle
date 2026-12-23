@@ -10,7 +10,7 @@ mod profile;
 mod provider;
 mod remote;
 
-pub use cache::{Cached, Chain};
+pub use cache::{load_timeout, Cached, Chain};
 pub use error::CredsError;
 pub use profile::{unsupported_profile, Profile};
 pub use provider::{

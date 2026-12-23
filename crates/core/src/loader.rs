@@ -1089,6 +1089,17 @@ pub struct LoaderStats {
 
 type FlagFile = (Arc<FlagMap>, Arc<Queries>);
 
+/// What the entries of one flag set file have given so far.
+struct Gathered {
+    parts: Vec<FlagFile>,
+    /// What the version of the flag set is made of.
+    versions: Vec<String>,
+    /// Whether each entry could be listed: a store that did not answer says nothing about what there is to serve.
+    all_listed: bool,
+    prefix_unlisted: bool,
+    failures: usize,
+}
+
 /// What the flag set being built turned out not to have.
 #[derive(Debug, Default, Clone, Copy)]
 struct Lacks {
@@ -3236,78 +3247,109 @@ impl Loader {
         }
     }
 
+    /// Lists one entry of a flag set file and adds what it names to `gathered`.
+    async fn gather_entry(
+        &mut self,
+        def: &SetDef,
+        index: usize,
+        entry: &Entry,
+        gathered: &mut Gathered,
+    ) {
+        let owner = Owner {
+            set_label: &def.label,
+            set_name: &def.name,
+        };
+        let connection = entry
+            .connection
+            .clone()
+            .unwrap_or_else(|| def.connection.clone());
+        if !self.sources.contains_key(&connection) {
+            // refused above: there is nothing to list
+            return;
+        }
+        let identity: EntryIdentity = (connection.clone(), entry.key.clone(), entry.prefix.clone());
+        let (objects, listed) = match self
+            .list_entry(&connection, entry.key.as_deref(), entry.prefix.as_deref())
+            .await
+        {
+            Ok(objects) => {
+                let listing = (identity, objects.clone());
+                self.made.entry_lists.insert(index, listing);
+                (objects, true)
+            }
+            Err(SourceError::NotFound) => (Vec::new(), true),
+            Err(err) => {
+                gathered.failures = gathered.failures.saturating_add(1);
+                let part = entry.key.as_deref().or(entry.prefix.as_deref());
+                self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
+                let held = self.last_objects(&def.name, index, &identity);
+                // semaphore: an entry whose last content stands in leaves the flag set `serving`
+                if !held.is_empty() {
+                    self.refusal_failures = self.refusal_failures.saturating_add(1);
+                }
+                self.build_partial = true;
+                gathered.prefix_unlisted |= entry.prefix.is_some();
+                (held, false)
+            }
+        };
+        gathered.all_listed &= listed;
+        if let Some(key) = entry.key.as_deref().filter(|_| objects.is_empty()) {
+            // a flag file that the flag set names by its key and the store does not give: it keeps its last good
+            // content (semaphore: `Consumer.serve` falls back for any problem of a file)
+            if let Some(cached) = self.missing_flag_file(&owner, &connection, key, listed) {
+                gathered
+                    .versions
+                    .push(format!("{key}:{}", cached.content.as_str()));
+                gathered
+                    .parts
+                    .push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
+                self.record_flags((connection.clone(), key.to_owned()), cached);
+            }
+        }
+        for info in &objects {
+            self.build_modified = self.build_modified.max(modified_of(info));
+            if let Some((cached, fresh)) = self
+                .flag_file(&owner, &connection, info, &mut gathered.failures)
+                .await
+            {
+                if fresh {
+                    self.build_fresh = self.build_fresh.saturating_add(1);
+                }
+                gathered
+                    .versions
+                    .push(format!("{}:{}", info.key, cached.content.as_str()));
+                gathered
+                    .parts
+                    .push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
+                self.record_flags((connection.clone(), info.key.clone()), cached);
+            }
+        }
+    }
+
     async fn build(&mut self, def: &SetDef, failures: &mut usize) -> FlagSetState {
         let owner = Owner {
             set_label: &def.label,
             set_name: &def.name,
         };
         self.begin_build(def);
-        let mut parts: Vec<FlagFile> = Vec::new();
-        let mut versions = vec![def.object_version.as_str().to_owned()];
-        // the date of a flag set: the newest modification time among its flag set file and the files it names, none
-        // when the store reported none, never the clock of this process (`stage.dateOf`)
-        // whether each entry could be listed: a store that did not answer says nothing about what there is to serve
-        let mut all_listed = true;
-        let mut prefix_unlisted = false;
+        let mut gathered = Gathered {
+            parts: Vec::new(),
+            versions: vec![def.object_version.as_str().to_owned()],
+            all_listed: true,
+            prefix_unlisted: false,
+            failures: 0,
+        };
         for (index, entry) in def.entries.iter().enumerate() {
-            let connection = entry
-                .connection
-                .clone()
-                .unwrap_or_else(|| def.connection.clone());
-            if !self.sources.contains_key(&connection) {
-                // refused above: there is nothing to list
-                continue;
-            }
-            let identity: EntryIdentity =
-                (connection.clone(), entry.key.clone(), entry.prefix.clone());
-            let (objects, listed) = match self
-                .list_entry(&connection, entry.key.as_deref(), entry.prefix.as_deref())
-                .await
-            {
-                Ok(objects) => {
-                    let listing = (identity, objects.clone());
-                    self.made.entry_lists.insert(index, listing);
-                    (objects, true)
-                }
-                Err(SourceError::NotFound) => (Vec::new(), true),
-                Err(err) => {
-                    *failures = failures.saturating_add(1);
-                    let part = entry.key.as_deref().or(entry.prefix.as_deref());
-                    self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
-                    let held = self.last_objects(&def.name, index, &identity);
-                    // semaphore: an entry whose last content stands in leaves the flag set `serving`
-                    if !held.is_empty() {
-                        self.refusal_failures = self.refusal_failures.saturating_add(1);
-                    }
-                    self.build_partial = true;
-                    prefix_unlisted |= entry.prefix.is_some();
-                    (held, false)
-                }
-            };
-            all_listed &= listed;
-            if let Some(key) = entry.key.as_deref().filter(|_| objects.is_empty()) {
-                // a flag file that the flag set names by its key and the store does not give: it keeps its last good
-                // content (semaphore: `Consumer.serve` falls back for any problem of a file)
-                if let Some(cached) = self.missing_flag_file(&owner, &connection, key, listed) {
-                    versions.push(format!("{key}:{}", cached.content.as_str()));
-                    parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
-                    self.record_flags((connection.clone(), key.to_owned()), cached);
-                }
-            }
-            for info in &objects {
-                self.build_modified = self.build_modified.max(modified_of(info));
-                if let Some((cached, fresh)) =
-                    self.flag_file(&owner, &connection, info, failures).await
-                {
-                    if fresh {
-                        self.build_fresh = self.build_fresh.saturating_add(1);
-                    }
-                    versions.push(format!("{}:{}", info.key, cached.content.as_str()));
-                    parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
-                    self.record_flags((connection.clone(), info.key.clone()), cached);
-                }
-            }
+            Box::pin(self.gather_entry(def, index, entry, &mut gathered)).await;
         }
+        let Gathered {
+            parts,
+            versions,
+            all_listed,
+            prefix_unlisted,
+            failures: failed,
+        } = gathered;
+        *failures = failures.saturating_add(failed);
         let version = version_of(&versions);
         self.lacks.flag_file = parts.is_empty() && all_listed;
         // semaphore `resolvePrefix`: a prefix that cannot be listed is a problem of the whole flag set file, so a set

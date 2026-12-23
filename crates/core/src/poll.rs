@@ -1,11 +1,103 @@
-//! The waiting of the background loops. The poll loop itself is not ported yet.
+//! The waiting of the background loops, the start check of a connection, and the loops that follow the segments of the
+//! published state. The poll loop of the loader is not ported yet.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use sr_rt::Timer;
+use sr_config::FlagSets;
+use sr_log::{Logger, Value};
+use sr_rt::{race2, race3, watch, Race2, Race3, Timer};
 
+use crate::ratelimit::{Elapsed, Monotonic};
 use crate::source::BoxFuture;
+use crate::state::{Registry, Snapshot};
+
+const TARGET: &str = "sr_core::poll";
+
+/// Default time between two looks (semaphore `polling.DefaultPollInterval`).
+pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(60);
+/// Default spread of the interval (semaphore `polling.DefaultJitter`).
+pub const DEFAULT_JITTER: f64 = 0.1;
+/// Cap of the wait after failed passes (semaphore `polling.DefaultBackoffMax`).
+pub const DEFAULT_BACKOFF_MAX: Duration = Duration::from_secs(300);
+/// The share of the backoff that the jitter never takes.
+const BACKOFF_FLOOR: f64 = 0.5;
+
+/// The schedule of the passes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PollSettings {
+    /// Time between two passes.
+    pub interval: Duration,
+    /// Spread of the interval, `0` up to (not including) `1`.
+    pub jitter: f64,
+    /// Cap of the wait after failed passes.
+    pub backoff_max: Duration,
+}
+
+impl Default for PollSettings {
+    fn default() -> Self {
+        Self {
+            interval: DEFAULT_INTERVAL,
+            jitter: DEFAULT_JITTER,
+            backoff_max: DEFAULT_BACKOFF_MAX,
+        }
+    }
+}
+
+impl PollSettings {
+    /// The settings of the `flagSets` block of the bootstrap file, defaults for what it leaves out.
+    #[must_use]
+    pub fn from_bootstrap(flag_sets: Option<&FlagSets>) -> Self {
+        let defaults = Self::default();
+        let Some(block) = flag_sets else {
+            return defaults;
+        };
+        Self {
+            interval: block
+                .poll_interval
+                .map_or(defaults.interval, sr_config::Duration::get),
+            jitter: block
+                .jitter
+                .filter(|j| (0.0..1.0).contains(j))
+                .unwrap_or(defaults.jitter),
+            backoff_max: defaults.backoff_max,
+        }
+    }
+
+    /// The wait before the next pass. `failures` is the number of failed passes in a row; `unit` is a number in
+    /// `[0, 1]` that spreads the wait (the jitter source of the caller).
+    ///
+    /// A good pass waits the interval, spread by plus or minus the jitter. After failures the wait doubles from
+    /// twice the interval up to `backoff_max`, and the jitter takes up to half of it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use sr_core::poll::PollSettings;
+    ///
+    /// let settings = PollSettings {
+    ///     interval: Duration::from_secs(60),
+    ///     jitter: 0.1,
+    ///     backoff_max: Duration::from_secs(300),
+    /// };
+    /// assert_eq!(settings.delay(0, 0.5), Duration::from_secs(60));
+    /// assert_eq!(settings.delay(1, 1.0), Duration::from_secs(120));
+    /// ```
+    #[must_use]
+    pub fn delay(&self, failures: u32, unit: f64) -> Duration {
+        let unit = unit.clamp(0.0, 1.0);
+        if failures == 0 {
+            let spread = self.jitter.mul_add(unit.mul_add(2.0, -1.0), 1.0);
+            return self.interval.mul_f64(spread.max(0.0));
+        }
+        let mut wait = self.interval.saturating_mul(2).min(self.backoff_max);
+        for _ in 1..failures.min(32) {
+            wait = wait.saturating_mul(2).min(self.backoff_max);
+        }
+        wait.mul_f64((1.0 - BACKOFF_FLOOR).mul_add(unit, BACKOFF_FLOOR))
+    }
+}
 
 /// Waits for the next pass.
 pub trait Waiter: Send + Sync {
@@ -111,4 +203,668 @@ impl Class {
     pub const fn cured_by_waiting_gated(self) -> bool {
         !matches!(self, Self::Auth | Self::Tls | Self::Permission)
     }
+}
+
+/// A small generator of the jitter: xorshift, seeded by the caller. The jitter spreads the polls of many replicas, it
+/// is not a secret.
+#[derive(Debug, Clone, Copy)]
+pub struct Spread(u64);
+
+impl Spread {
+    /// A generator from a seed (zero is replaced).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sr_core::poll::Spread;
+    ///
+    /// let mut spread = Spread::new(1);
+    /// assert!((0.0..=1.0).contains(&spread.next_unit()));
+    /// ```
+    #[must_use]
+    pub const fn new(seed: u64) -> Self {
+        Self(if seed == 0 {
+            0x9E37_79B9_7F4A_7C15
+        } else {
+            seed
+        })
+    }
+
+    /// A generator of its own for another lane: the lanes of a relay do not share one phase.
+    #[must_use]
+    pub fn fork(&mut self) -> Self {
+        self.next_unit();
+        Self::new(self.0.rotate_left(23) ^ 0xA5A5_A5A5_5A5A_5A5A)
+    }
+
+    /// The next number in `[0, 1]`.
+    pub fn next_unit(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        f64::from(u32::try_from(self.0 >> 32).unwrap_or(u32::MAX)) / f64::from(u32::MAX)
+    }
+}
+
+/// The outcome of one try of the start-up check of a connection (semaphore `connectcheck`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    /// The store answers and the user may run what the lookups need.
+    Passed,
+    /// The try failed with a class; the second text names the command or the setting when there is one (never a value
+    /// of the connection).
+    Failed(Class, &'static str),
+}
+
+/// The pause before a new try of a check that failed with a class that waiting can cure (`DefaultRetryEvery`).
+pub const CHECK_RETRY_EVERY: Duration = Duration::from_millis(250);
+
+/// The longest a check of a connection that does not wait takes (`DefaultBound`).
+pub const CHECK_BOUND: Duration = Duration::from_secs(5);
+
+/// A connection with a start-up check (`startup: wait` holds the start for it, `startup: skip` only reports it).
+pub trait Awaited: Send + Sync {
+    /// One try of the check: the store is asked once, bounded by its own timeouts.
+    fn check(&self) -> BoxFuture<'_, Check>;
+
+    /// What the connection is, for the text of a failed start (`connectcheck.Target`).
+    fn target(&self) -> Target;
+
+    /// Ends the tasks the connection owns and waits for them; the shutdown calls it once, within its bound.
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// What a connection is (semaphore `connectcheck.Target`).
+///
+/// The kind, the addresses as the bootstrap file gives them (never a credential), and how long a dial may take (the dial
+/// bound that `Bound` adds the default to).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// The kind of the connection (`valkey`).
+    pub kind: &'static str,
+    /// The addresses, joined by a comma (`connectcheck.Join`).
+    pub endpoint: String,
+    /// The connect timeout of the connection (`dialBound`).
+    pub dial_bound: Duration,
+}
+
+/// How a check ended (`connectcheck.retry` and `await`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Verdict {
+    /// What ended it: `Passed`, or the failure (when the bound ended it, the last failure; a bound with no class
+    /// reads as a timeout).
+    pub check: Check,
+    /// The tries that started.
+    pub attempts: u32,
+    /// The bound ended it and nothing uses the connection (`connectcheck`: the check is skipped, not passed).
+    pub skipped: bool,
+}
+
+/// Tries the check until it passes, fails for good, or `bound` ends.
+///
+/// Fails for good: a class that waiting does not cure (`gated` picks the rule). The bound is on `waiter`'s timer, the
+/// tries are `CHECK_RETRY_EVERY` apart. Port of `connectcheck.retry` with `await`: the last failure tells more than
+/// the bound (a refused address stays refused).
+pub async fn run_bounded(
+    store: &dyn Awaited,
+    bound: Duration,
+    gated: bool,
+    waiter: &dyn Waiter,
+) -> Verdict {
+    let last = std::sync::Mutex::new(None::<(Class, &'static str)>);
+    let tries = std::sync::atomic::AtomicU32::new(0);
+    let retry = async {
+        loop {
+            tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            match store.check().await {
+                Check::Passed => return Check::Passed,
+                Check::Failed(class, detail) => {
+                    let cures = if gated {
+                        class.cured_by_waiting_gated()
+                    } else {
+                        class.cured_by_waiting()
+                    };
+                    if !cures {
+                        return Check::Failed(class, detail);
+                    }
+                    *last
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((class, detail));
+                }
+            }
+            waiter.wait(CHECK_RETRY_EVERY).await;
+        }
+    };
+    let mut skipped = false;
+    let check = match race2(retry, waiter.wait(bound)).await {
+        Race2::First(done) => done,
+        Race2::Second(()) => match *last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            Some((Class::NotUsed, _)) => {
+                skipped = true;
+                Check::Passed
+            }
+            Some((class, detail)) => Check::Failed(class, detail),
+            None => Check::Failed(Class::Timeout, ""),
+        },
+    };
+    Verdict {
+        check,
+        attempts: tries.load(std::sync::atomic::Ordering::Relaxed).max(1),
+        skipped,
+    }
+}
+
+/// Why the start failed: a connection that the start waits for did not pass (`connectcheck.Gate.Record`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartFailed {
+    /// The name of the connection.
+    pub name: String,
+    /// What the connection is.
+    pub target: Target,
+    /// How the last try failed (a bound with no failure is a timeout).
+    pub class: Class,
+}
+
+impl StartFailed {
+    /// The error of the start, as `Gate.Record` words it: `connection "x" (kind at endpoint) did not connect,
+    /// error=<class>: the start-up check did not pass: <cause>`.
+    #[must_use]
+    pub fn text(&self) -> String {
+        format!(
+            "connection {:?} ({} at {}) did not connect, error={}: the start-up check did not pass: {}",
+            self.name,
+            self.target.kind,
+            self.target.endpoint,
+            self.class.word(),
+            self.class.cause(),
+        )
+    }
+}
+
+/// The shortest bound of one pass (semaphore `minPassTimeout`).
+const MIN_PASS_TIMEOUT: Duration = Duration::from_mins(5);
+/// How many intervals a pass may take at most (semaphore `passTimeoutPolls`).
+const PASS_TIMEOUT_POLLS: u32 = 5;
+
+impl PollSettings {
+    /// The bound of the reading of one pass: the larger of five minutes and five intervals (semaphore
+    /// `Config.PassTimeout`). A pass that runs longer is abandoned and counts as failed, so a place that hangs delays
+    /// nobody and itself only until the bound.
+    #[must_use]
+    pub fn pass_timeout(&self) -> Duration {
+        MIN_PASS_TIMEOUT.max(self.interval.saturating_mul(PASS_TIMEOUT_POLLS))
+    }
+}
+
+/// How often the holder looks for a held set that is due (semaphore wakes its poll loop every 100 ms).
+pub const HOLD_STEP: Duration = Duration::from_millis(100);
+
+/// Read again the held sets of lookup segments until `stop` turns true.
+///
+/// Each set is read when it is due. A step that fails is retried at the next due time; the failure is logged once per step, with no names or ids.
+pub async fn run_holder(registry: Arc<Registry>, waiter: &dyn Waiter, stop: watch::Receiver<bool>) {
+    run_holder_traced(registry, waiter, stop, None).await;
+}
+
+/// Like [`run_holder`], starting a `segments hold refresh` root span per connection with due held sets when `tracer` is set.
+pub async fn run_holder_traced(
+    registry: Arc<Registry>,
+    waiter: &dyn Waiter,
+    mut stop: watch::Receiver<bool>,
+    tracer: Option<crate::trace::SharedTracer>,
+) {
+    let log = registry.logger().at(TARGET);
+    loop {
+        let snapshot = registry.load();
+        // detail for the connections that are down, as every failure of a pass is (semaphore `reportErrors`)
+        let (mut told, mut quiet) = (0_usize, 0_usize);
+        for state in snapshot.sets() {
+            if let Some(handle) = &state.segments {
+                let failed = handle.0.refresh_held_by_connection(tracer.as_ref()).await;
+                for (connection, failed) in failed {
+                    if connection_down(&connection, &snapshot) {
+                        quiet = quiet.saturating_add(failed);
+                    } else {
+                        told = told.saturating_add(failed);
+                    }
+                }
+            }
+        }
+        if told > 0 {
+            log.warn(
+                "held segment sets could not be read, the last set keeps answering until its ttl",
+                &[("failed", Value::from(told))],
+            );
+        } else if quiet > 0 {
+            log.debug(
+                "held segment sets could not be read, the last set keeps answering until its ttl",
+                &[("failed", Value::from(quiet))],
+            );
+        }
+        race2(stop.changed(), waiter.wait(HOLD_STEP)).await;
+        if *stop.borrow() {
+            return;
+        }
+    }
+}
+
+/// The resolution of the watcher of the versions: a binding is read when its due time has come (semaphore
+/// `segmentVersionTick`).
+pub const META_TICK: Duration = Duration::from_millis(100);
+
+/// The deadline of one refresh of a snapshot set (semaphore `DefaultPullTimeout`): the bound of the hung rule.
+pub const PULL_TIMEOUT: Duration = Duration::from_mins(1);
+
+/// How many pull deadlines a pass may go without ending before it is hung (semaphore `hungFactor`).
+const HUNG_FACTOR: u32 = 2;
+
+/// The pass of a connection that runs: the work (polled by the loop beside the tick) and the watcher time it started at.
+struct Running {
+    work: BoxFuture<'static, ()>,
+    since: Duration,
+    /// The bindings of the pass that ended (every step that tells the pass is alive: `pollEnv.alive`).
+    progress: Arc<std::sync::atomic::AtomicU64>,
+    /// The count of `progress` at `since`.
+    seen: u64,
+    warned: bool,
+}
+
+impl Running {
+    /// A binding that ended tells the pass is alive: the hung time counts from there (`segpoll.go` `progress`). A pass
+    /// that is hung is logged once; returns whether it is hung now (`checkHung`): progress ends the hang.
+    fn hung(&mut self, connection: &str, now: Duration, log: &Logger) -> bool {
+        let done = self.progress.load(std::sync::atomic::Ordering::Relaxed);
+        if done != self.seen {
+            self.seen = done;
+            self.since = now;
+        }
+        let hung = now.saturating_sub(self.since) > PULL_TIMEOUT.saturating_mul(HUNG_FACTOR);
+        if hung && !self.warned {
+            self.warned = true;
+            log.warn(
+                "a segment pass is hung: a store call does not return, its sets go stale",
+                &[("connection", Value::display(connection))],
+            );
+        }
+        hung
+    }
+}
+
+/// Configuration for [`run_meta_watch`].
+pub struct MetaWatch {
+    /// Bootstrap connection name watched by this loop.
+    pub connection: String,
+    /// Active flag-set registry containing segment bindings.
+    pub registry: Arc<Registry>,
+    /// Hook invoked with `true` when a pass starts and `false` when it finishes.
+    pub on_pass: Arc<dyn Fn(bool) + Send + Sync>,
+    /// Optional tracer used to start segment background root spans.
+    pub tracer: Option<crate::trace::SharedTracer>,
+}
+
+impl std::fmt::Debug for MetaWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MetaWatch")
+            .field("connection", &self.connection)
+            .field("has_tracer", &self.tracer.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Read what the segments of one connection follow, off the flag pass, until `stop` turns true.
+///
+/// Port of semaphore `segmentruntime` `RunVersions`: the loop wakes at a constant tick ([`META_TICK`]); time is the sum
+/// of the ticks it waited (so a test that drives the [`Waiter`] drives the reads, and the time goes on while a read
+/// runs). Each tick it marks the sets that no refresh reached for three intervals (they answer STALE), and, when no
+/// pass of the connection runs, starts ONE pass in a task of its own for the bindings that are due: the loop never
+/// waits for a pass, and a connection whose pass still runs is skipped, so a store that hangs delays no other
+/// connection and there is at most one pass for each connection. A pass that runs for more than twice
+/// [`PULL_TIMEOUT`] is hung: it is logged once. Each binding is one [`crate::segments::Segments`] object (one flag set's segments); a
+/// pass reads its bindings in order, with ONE call each. The due times are absolute and live with the segments
+/// ([`crate::segments::Segments::watch_due`]), so a reload that keeps the segments moves nothing. `jitter(limit)` is the spread of the
+/// first poll of a binding, in `[0, limit)`; `on_pass(true)` is called when a pass starts and `on_pass(false)` when it
+/// ends (for a test or a metric).
+///
+/// Each pass starts a segment background root span when `watch.tracer` is set.
+pub async fn run_meta_watch(
+    watch: MetaWatch,
+    waiter: &dyn Waiter,
+    mut jitter: impl FnMut(Duration) -> Duration,
+    mut stop: watch::Receiver<bool>,
+) {
+    let MetaWatch {
+        connection,
+        registry,
+        on_pass,
+        tracer,
+    } = watch;
+    let log = registry.logger().at(TARGET);
+    let mut now = Duration::ZERO;
+    let mut running: Option<Running> = None;
+    let mut down = false;
+    let mut tick = waiter.wait(META_TICK);
+    loop {
+        let work = async {
+            match running.as_mut() {
+                Some(pass) => pass.work.as_mut().await,
+                None => std::future::pending().await,
+            }
+        };
+        let ended = match race3(stop.changed(), &mut tick, work).await {
+            Race3::First(_) => false,
+            Race3::Second(()) => {
+                tick = waiter.wait(META_TICK);
+                false
+            }
+            Race3::Third(()) => true,
+        };
+        if *stop.borrow() {
+            // dropping the pass ends a read that hangs
+            return;
+        }
+        if ended {
+            running = None;
+            continue;
+        }
+        now = now.saturating_add(META_TICK);
+        let snapshot = registry.load();
+        for state in snapshot.sets() {
+            if let Some(handle) = &state.segments {
+                handle.0.watch_overdue(&connection, now);
+            }
+        }
+        if running.is_none() {
+            let mut work = Vec::new();
+            for state in snapshot.sets() {
+                let Some(handle) = &state.segments else {
+                    continue;
+                };
+                let due = handle.0.watch_due(&connection, now, &mut jitter);
+                let checks = handle.0.watch_probe(&connection, now);
+                if due.snapshots || due.lookups || !checks.is_empty() {
+                    work.push((Arc::clone(&handle.0), due, checks));
+                }
+            }
+            if !work.is_empty() {
+                on_pass(true);
+                let (name, done, pass_tracer) =
+                    (connection.clone(), Arc::clone(&on_pass), tracer.clone());
+                let served = Arc::clone(&registry);
+                let lines_log = log.clone();
+                let progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                let alive = Arc::clone(&progress);
+                running = Some(Running {
+                    work: Box::pin(async move {
+                        let mut lines = Vec::new();
+                        for (segments, due, checks) in work {
+                            // the check of the store first, then the reads (semaphore `poll`)
+                            let tracer = pass_tracer.as_ref();
+                            lines.extend(segments.check_lines(&name, checks, tracer).await);
+                            segments
+                                .watch_pass_lines(&name, due, tracer, &mut lines)
+                                .await;
+                            alive.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        // the lines after every read, by the state of the whole connection (`reportErrors`)
+                        if !lines.is_empty() {
+                            let down = connection_down(&name, &served.load());
+                            for line in lines {
+                                line.write(&lines_log, &name, down);
+                            }
+                        }
+                        done(false);
+                    }),
+                    since: now,
+                    progress,
+                    seen: 0,
+                    warned: false,
+                });
+            }
+        }
+        let hung = running
+            .as_mut()
+            .is_some_and(|pass| pass.hung(&connection, now, &log));
+        report(
+            &connection,
+            &mut down,
+            hung || connection_down(&connection, &snapshot),
+            &log,
+        );
+    }
+}
+
+/// The state line of a connection, once for each change (semaphore `report`).
+fn report(connection: &str, down: &mut bool, now: bool, log: &Logger) {
+    if *down == now {
+        return;
+    }
+    *down = now;
+    if now {
+        log.warn(
+            "a segment store fails: its segments are STORE_ERROR or STALE",
+            &[("connection", Value::display(connection))],
+        );
+    } else {
+        log.info(
+            "a segment store works again",
+            &[("connection", Value::display(connection))],
+        );
+    }
+}
+
+/// Does the store of `connection` fail for the segments served (semaphore `connectionFailing`)?
+fn connection_down(connection: &str, snapshot: &Snapshot) -> bool {
+    let (mut failing, mut total) = (0_usize, 0_usize);
+    for state in snapshot.sets() {
+        let Some(handle) = &state.segments else {
+            continue;
+        };
+        let (lookups, sets_failing, sets) = handle.0.health(connection);
+        if lookups {
+            return true;
+        }
+        failing = failing.saturating_add(sets_failing);
+        total = total.saturating_add(sets);
+    }
+    total > 0 && failing == total
+}
+
+/// How a checked connection ended, for the count of `connections checked`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The check passed.
+    Passed,
+    /// The check failed.
+    Failed,
+    /// Nothing uses the connection.
+    Skipped,
+}
+
+/// The count of the checked connections (`connectcheck.Run`): when the last one is recorded, ONE line tells how many
+/// passed, failed and were skipped.
+pub struct Tally {
+    total: u32,
+    log: Logger,
+    clock: Option<Arc<dyn Elapsed>>,
+    counts: std::sync::Mutex<(u32, u32, u32)>,
+}
+
+impl Tally {
+    /// A count for `total` connections.
+    #[must_use]
+    pub fn new(total: u32) -> Self {
+        Self {
+            total,
+            log: Logger::disabled(),
+            clock: None,
+            counts: std::sync::Mutex::new((0, 0, 0)),
+        }
+    }
+
+    /// The same count telling its lines, and those of the checks it records, to `log`.
+    #[must_use]
+    pub fn with_logger(mut self, log: Logger) -> Self {
+        self.log = log;
+        self
+    }
+
+    /// The same count with the durations of its checks measured on `clock`.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Elapsed>) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    fn clock(&self) -> Arc<dyn Elapsed> {
+        self.clock
+            .clone()
+            .unwrap_or_else(|| Arc::new(Monotonic::start()))
+    }
+
+    /// Record one connection; the last one logs `connections checked`.
+    pub fn record(&self, outcome: Outcome) {
+        let (passed, failed, skipped) = {
+            let mut counts = self
+                .counts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match outcome {
+                Outcome::Passed => counts.0 = counts.0.saturating_add(1),
+                Outcome::Failed => counts.1 = counts.1.saturating_add(1),
+                Outcome::Skipped => counts.2 = counts.2.saturating_add(1),
+            }
+            *counts
+        };
+        if passed.saturating_add(failed).saturating_add(skipped) == self.total {
+            self.log.at(TARGET).info(
+                "connections checked",
+                &[
+                    ("passed", Value::from(passed)),
+                    ("failed", Value::from(failed)),
+                    ("skipped", Value::from(skipped)),
+                ],
+            );
+        }
+    }
+}
+
+/// Tell how a check ended, as `connectcheck.conclude` does.
+///
+/// `connection check passed` (info) or `connection check failed` (warn) with the connection, kind, endpoint, attempts and duration, and for a failure the class and its cause
+/// (for the class `other` the cause carries the detail); a connection nothing uses is told at debug.
+pub fn log_verdict(
+    log: &Logger,
+    name: &str,
+    target: &Target,
+    verdict: &Verdict,
+    elapsed: Duration,
+) -> Outcome {
+    let log = log.at(TARGET);
+    let (kind, endpoint, attempts) = (target.kind, target.endpoint.as_str(), verdict.attempts);
+    let duration = format!("{}ms", elapsed.as_millis());
+    let mut fields = vec![
+        ("connection", Value::display(name)),
+        ("kind", Value::display(kind)),
+        ("endpoint", Value::display(endpoint)),
+        ("attempts", Value::from(attempts)),
+    ];
+    match verdict.check {
+        Check::Passed if verdict.skipped => {
+            log.debug(
+                "connection check skipped: nothing uses the connection",
+                &fields,
+            );
+            Outcome::Skipped
+        }
+        Check::Passed => {
+            fields.push(("duration", Value::display(&duration)));
+            log.info("connection check passed", &fields);
+            Outcome::Passed
+        }
+        Check::Failed(class, detail) => {
+            let cause = if class == Class::Other && !detail.is_empty() {
+                format!("{} ({detail})", class.cause())
+            } else {
+                class.cause().to_owned()
+            };
+            fields.push(("duration", Value::display(&duration)));
+            fields.push(("error", Value::display(class.word())));
+            fields.push(("cause", Value::from(cause.as_str())));
+            log.warn("connection check failed", &fields);
+            Outcome::Failed
+        }
+    }
+}
+
+/// The check of a `startup: skip` connection: it never holds the start, it only reports.
+///
+/// Port of `connectcheck.Run` for a target that is not gated: one bounded check (`bound`, tries `CHECK_RETRY_EVERY`
+/// apart, retried only for the classes that waiting cures), then ONE line: `connection check passed`, or
+/// `connection check failed` with the class and what to check. Nothing is told later, a recovery too. A stop ends
+/// the check with no line.
+pub async fn run_check(
+    name: &str,
+    store: &dyn Awaited,
+    bound: Duration,
+    waiter: &dyn Waiter,
+    stop: watch::Receiver<bool>,
+    log: Logger,
+) {
+    let checked = Checked { name, store, bound };
+    run_check_counted(checked, waiter, stop, &Tally::new(1).with_logger(log)).await;
+}
+
+/// The connection one start check looks at.
+///
+/// # Examples
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use sr_core::poll::Checked;
+///
+/// fn checked<'a>(store: &'a dyn sr_core::poll::Awaited) -> Checked<'a> {
+///     Checked {
+///         name: "segments",
+///         store,
+///         bound: Duration::from_secs(5),
+///     }
+/// }
+/// ```
+pub struct Checked<'a> {
+    /// The name of the connection.
+    pub name: &'a str,
+    /// Its store.
+    pub store: &'a dyn Awaited,
+    /// The bound of the check.
+    pub bound: Duration,
+}
+
+/// Like [`run_check`], recording the outcome in `tally` (the count of every connection of the start).
+pub async fn run_check_counted(
+    checked: Checked<'_>,
+    waiter: &dyn Waiter,
+    mut stop: watch::Receiver<bool>,
+    tally: &Tally,
+) {
+    let Checked { name, store, bound } = checked;
+    let clock = tally.clock();
+    let began = clock.elapsed();
+    let verdict = match race2(stop.changed(), run_bounded(store, bound, false, waiter)).await {
+        Race2::First(_) => return,
+        Race2::Second(verdict) => verdict,
+    };
+    let elapsed = clock.elapsed().saturating_sub(began);
+    tally.record(log_verdict(
+        &tally.log,
+        name,
+        &store.target(),
+        &verdict,
+        elapsed,
+    ));
 }

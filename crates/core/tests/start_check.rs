@@ -1,0 +1,392 @@
+//! The start check of a connection (semaphore `connectcheck`): `startup: wait` ends the start at once for a refused
+//! login, a TLS failure and a refused command, and retries every other failure (spaced as semaphore's
+//! `DefaultRetryEvery`) until `startTimeout`; `startup: skip` runs one bounded check and tells one line.
+
+#![cfg(test)]
+#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+mod support;
+
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use sr_core::poll::{
+    run_bounded, run_check, Awaited, Check, Class, Verdict, Waiter, CHECK_BOUND, CHECK_RETRY_EVERY,
+};
+use sr_core::source::BoxFuture;
+use sr_log::{Capture, Format, Level, Logger};
+use sr_rt::{watch, yield_now};
+use support::run;
+
+fn capture_logs() -> Capture {
+    Capture::default()
+}
+
+fn logger(capture: &Capture) -> Logger {
+    Logger::new(Format::Text, Level::Debug, Arc::new(capture.clone()))
+}
+
+/// A store whose first answers are given; the last one repeats.
+struct Scripted {
+    answers: Vec<Check>,
+    at: AtomicUsize,
+}
+
+impl Scripted {
+    fn new(answers: Vec<Check>) -> Self {
+        Self {
+            answers,
+            at: AtomicUsize::new(0),
+        }
+    }
+
+    fn tries(&self) -> usize {
+        self.at.load(Ordering::Relaxed)
+    }
+}
+
+impl Awaited for Scripted {
+    fn check(&self) -> BoxFuture<'_, Check> {
+        let at = self.at.fetch_add(1, Ordering::Relaxed);
+        let answer = self
+            .answers
+            .get(at)
+            .or_else(|| self.answers.last())
+            .copied()
+            .unwrap_or(Check::Passed);
+        Box::pin(async move { answer })
+    }
+
+    fn target(&self) -> sr_core::poll::Target {
+        sr_core::poll::Target {
+            kind: "valkey",
+            endpoint: "db:6379".to_owned(),
+            dial_bound: Duration::from_secs(5),
+        }
+    }
+}
+
+/// A timer that the test owns: the pause between two tries moves the clock, any longer wait (the bound) ends when the
+/// clock reaches it.
+#[derive(Default)]
+struct Virtual {
+    millis: AtomicU64,
+}
+
+impl Virtual {
+    fn elapsed(&self) -> Duration {
+        Duration::from_millis(self.millis.load(Ordering::Relaxed))
+    }
+}
+
+impl Waiter for Virtual {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        let ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+        Box::pin(async move {
+            if delay == CHECK_RETRY_EVERY {
+                self.millis.fetch_add(ms, Ordering::Relaxed);
+                yield_now().await;
+                return;
+            }
+            let deadline = self.millis.load(Ordering::Relaxed).saturating_add(ms);
+            while self.millis.load(Ordering::Relaxed) < deadline {
+                yield_now().await;
+            }
+        })
+    }
+}
+
+const REFUSED: Check = Check::Failed(Class::Refused, "");
+const AUTH: Check = Check::Failed(Class::Auth, "");
+
+#[test]
+fn a_wait_check_ends_at_once_for_the_classes_that_waiting_does_not_cure() {
+    run(|_| async move {
+        for (name, class) in [
+            ("auth", Class::Auth),
+            ("tls", Class::Tls),
+            ("permission", Class::Permission),
+        ] {
+            let store = Scripted::new(vec![Check::Failed(class, "SSCAN")]);
+            let timer = Virtual::default();
+            let verdict = run_bounded(&store, Duration::from_secs(30), true, &timer).await;
+            assert_eq!(
+                verdict,
+                Verdict {
+                    check: Check::Failed(class, "SSCAN"),
+                    attempts: 1,
+                    skipped: false,
+                },
+                "{name}"
+            );
+            assert_eq!(timer.elapsed(), Duration::ZERO, "{name}: no wait");
+        }
+    });
+}
+
+#[test]
+fn a_wait_check_retries_what_waiting_cures_until_the_bound_on_the_injected_timer() {
+    run(|_| async move {
+        for (name, class) in [
+            ("refused", Class::Refused),
+            ("timeout", Class::Timeout),
+            ("dns", Class::Dns),
+            ("other", Class::Other),
+        ] {
+            let store = Scripted::new(vec![Check::Failed(class, "")]);
+            let timer = Virtual::default();
+            let verdict = run_bounded(&store, Duration::from_secs(3), true, &timer).await;
+            assert_eq!(verdict.check, Check::Failed(class, ""), "{name}");
+            assert!(
+                timer.elapsed() >= Duration::from_secs(3),
+                "{name}: the bound ended it"
+            );
+            // tries are 250 ms apart: 3 s allow 12 to 14 of them
+            assert!(
+                (12..=14).contains(&store.tries()),
+                "{name}: {}",
+                store.tries()
+            );
+            assert_eq!(usize::try_from(verdict.attempts).ok(), Some(store.tries()));
+        }
+    });
+}
+
+#[test]
+fn a_wait_check_that_recovers_passes() {
+    run(|_| async move {
+        let store = Scripted::new(vec![REFUSED, REFUSED, Check::Passed]);
+        let timer = Virtual::default();
+        let verdict = run_bounded(&store, Duration::from_secs(30), true, &timer).await;
+        assert_eq!(
+            verdict,
+            Verdict {
+                check: Check::Passed,
+                attempts: 3,
+                skipped: false,
+            }
+        );
+        assert_eq!(timer.elapsed(), CHECK_RETRY_EVERY * 2);
+    });
+}
+
+#[test]
+fn a_connection_nothing_uses_is_passed_when_the_bound_ends() {
+    run(|_| async move {
+        let store = Scripted::new(vec![Check::Failed(Class::NotUsed, "")]);
+        let timer = Virtual::default();
+        let verdict = run_bounded(&store, Duration::from_secs(2), true, &timer).await;
+        assert_eq!(verdict.check, Check::Passed);
+    });
+}
+
+#[test]
+fn a_skip_check_stops_at_once_for_a_class_that_only_the_wait_rule_cures() {
+    run(|_| async move {
+        let log = capture_logs();
+        let (_stop, stopped) = watch::channel(false);
+        let store = Scripted::new(vec![Check::Failed(Class::Other, "")]);
+        run_check(
+            "v",
+            &store,
+            CHECK_BOUND,
+            &Virtual::default(),
+            stopped,
+            logger(&log),
+        )
+        .await;
+        assert_eq!(store.tries(), 1);
+        assert_eq!(log.lines_with("connection check failed"), 1);
+    });
+}
+
+#[test]
+fn a_skip_check_tells_one_line_when_its_bound_ends_and_nothing_after() {
+    run(|_| async move {
+        let log = capture_logs();
+        let (_stop, stopped) = watch::channel(false);
+        let store = Scripted::new(vec![REFUSED]);
+        let timer = Virtual::default();
+        run_check("v", &store, CHECK_BOUND, &timer, stopped, logger(&log)).await;
+        assert!(timer.elapsed() >= CHECK_BOUND);
+        assert!(store.tries() > 1, "retried within the bound");
+        assert_eq!(log.lines_with("connection check failed"), 1);
+        assert_eq!(log.lines_with("nothing listens at the address"), 1);
+        assert_eq!(log.lines_with("connection check passed"), 0);
+    });
+}
+
+#[test]
+fn a_skip_check_ends_when_the_store_passes() {
+    run(|_| async move {
+        let log = capture_logs();
+        let (_stop, stopped) = watch::channel(false);
+        let store = Scripted::new(vec![REFUSED, Check::Passed]);
+        run_check(
+            "v",
+            &store,
+            CHECK_BOUND,
+            &Virtual::default(),
+            stopped,
+            logger(&log),
+        )
+        .await;
+        assert_eq!(log.lines_with("connection check passed"), 1);
+        assert_eq!(log.lines_with("connection check failed"), 0);
+    });
+}
+
+#[test]
+fn a_skip_check_tells_a_refused_login_once_and_ends() {
+    run(|_| async move {
+        let log = capture_logs();
+        let (_stop, stopped) = watch::channel(false);
+        let store = Scripted::new(vec![REFUSED, AUTH]);
+        run_check(
+            "v",
+            &store,
+            CHECK_BOUND,
+            &Virtual::default(),
+            stopped,
+            logger(&log),
+        )
+        .await;
+        assert_eq!(store.tries(), 2);
+        assert_eq!(log.lines_with("connection check failed"), 1);
+        assert_eq!(log.lines_with("the credentials were refused"), 1);
+    });
+}
+
+#[test]
+fn a_stop_ends_a_check_with_no_line() {
+    run(|_| async move {
+        let log = capture_logs();
+        let (stop, stopped) = watch::channel(false);
+        let store = Arc::new(Scripted::new(vec![REFUSED]));
+        stop.send(true).unwrap();
+        run_check(
+            "v",
+            store.as_ref(),
+            CHECK_BOUND,
+            &Virtual::default(),
+            stopped,
+            logger(&log),
+        )
+        .await;
+        assert_eq!(log.lines_with("connection check"), 0);
+    });
+}
+
+/// Port of semaphore `TestGate` (`gate_test.go`): the error of the start names the connection, its kind and endpoint, the
+/// class, and what to check; a bound with no failure reads as a timeout.
+#[test]
+fn the_error_of_the_start_is_the_text_of_gate_record() {
+    let target = Scripted::new(vec![]).target();
+    for (class, want) in [
+        (
+            Class::Timeout,
+            "connection \"store\" (valkey at db:6379) did not connect, error=timeout: the start-up check did not pass: no answer within the bound: check the route to the address, the firewall and the connect timeout",
+        ),
+        (
+            Class::Auth,
+            "connection \"store\" (valkey at db:6379) did not connect, error=auth: the start-up check did not pass: the credentials were refused: check the user, the password or the key",
+        ),
+    ] {
+        let failed = sr_core::poll::StartFailed {
+            name: "store".to_owned(),
+            target: target.clone(),
+            class,
+        };
+        assert_eq!(failed.text(), want);
+    }
+}
+
+/// Port of the skipped target of semaphore `connectcheck` (`run.go`: "connection check skipped: nothing uses the
+/// connection", at debug): a `startup: skip` connection that no segment or exporter uses is not reported as passed.
+#[test]
+fn a_skip_check_of_a_connection_nothing_uses_says_skipped_not_passed() {
+    run(|_| async move {
+        let log = capture_logs();
+        let (_stop, stopped) = watch::channel(false);
+        let store = Scripted::new(vec![Check::Failed(Class::NotUsed, "")]);
+        run_check(
+            "v",
+            &store,
+            CHECK_BOUND,
+            &Virtual::default(),
+            stopped,
+            logger(&log),
+        )
+        .await;
+        assert_eq!(
+            log.lines_with("connection check skipped: nothing uses the connection"),
+            1
+        );
+        assert_eq!(log.lines_with("connection check passed"), 0);
+    });
+}
+
+/// Port of semaphore `TestRunOutcomes` (`run_test.go`): one result line per connection with the connection, kind and
+/// endpoint, the class and its cause for a failure (the detail of the class `other` in the cause), and one
+/// `connections checked` line with the counts.
+#[test]
+fn a_check_tells_one_line_with_the_connection_kind_and_endpoint_and_one_summary() {
+    run(|_| async move {
+        for (answers, want, class) in [
+            (
+                vec![Check::Passed],
+                "connection check passed connection=c kind=valkey endpoint=db:6379 attempts=1",
+                None,
+            ),
+            (
+                vec![REFUSED],
+                "connection check failed connection=c kind=valkey endpoint=db:6379",
+                Some("error=refused"),
+            ),
+            (
+                vec![Check::Failed(Class::Other, "reply MOVED")],
+                "connection check failed connection=c kind=valkey endpoint=db:6379",
+                Some("cause=\"the check failed (reply MOVED)\""),
+            ),
+        ] {
+            let log = capture_logs();
+            let (_stop, stopped) = watch::channel(false);
+            let store = Scripted::new(answers);
+            run_check(
+                "c",
+                &store,
+                CHECK_BOUND,
+                &Virtual::default(),
+                stopped,
+                logger(&log),
+            )
+            .await;
+            assert_eq!(log.lines_with(want), 1, "{want}: {}", log.text());
+            if let Some(class) = class {
+                assert_eq!(log.lines_with(class), 1, "{class}");
+            }
+            assert_eq!(
+                log.lines_with("connection=c"),
+                1,
+                "one result line per connection"
+            );
+            assert_eq!(log.lines_with("connections checked"), 1);
+            assert_eq!(log.lines_with("duration="), 1);
+        }
+    });
+}
+
+/// The summary counts every connection of the start and comes once, after the last one.
+#[test]
+fn the_summary_comes_once_after_the_last_connection_with_the_counts() {
+    use sr_core::poll::{Outcome, Tally};
+    let log = capture_logs();
+    let tally = Tally::new(3).with_logger(logger(&log));
+    tally.record(Outcome::Passed);
+    tally.record(Outcome::Skipped);
+    assert_eq!(log.lines_with("connections checked"), 0);
+    tally.record(Outcome::Failed);
+    assert_eq!(log.lines_with("connections checked"), 1);
+    assert_eq!(log.lines_with("passed=1 failed=1 skipped=1"), 1);
+}

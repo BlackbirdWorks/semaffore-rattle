@@ -707,6 +707,10 @@ impl Registry {
         writer.usage = Some(ledger);
     }
 
+    pub(crate) const fn logger(&self) -> &Logger {
+        &self.log
+    }
+
     #[allow(dead_code)] // until the loader lands
     pub(crate) const fn parses(&self) -> &Parses {
         &self.parses

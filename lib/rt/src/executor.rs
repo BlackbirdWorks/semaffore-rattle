@@ -139,7 +139,7 @@ impl Handle {
         let task = Task::new(
             id,
             Arc::downgrade(&self.shared),
-            Box::pin(async move { output.set(future.await) }),
+            Box::pin(deliver(future, output)),
             Box::new(move || {
                 sealed.seal();
                 then();
@@ -526,4 +526,12 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
             thread::park();
         }
     }
+}
+
+async fn deliver<F>(future: F, output: Arc<Cell<F::Output>>)
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    output.set(future.await)
 }

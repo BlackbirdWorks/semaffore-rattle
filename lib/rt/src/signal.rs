@@ -10,8 +10,14 @@ use crate::executor::Handle;
 use crate::reactor::{Direction, Registered};
 
 /// Signals that the process holds for us. Until it is made they have their usual effect.
-#[derive(Debug)]
 pub struct Subscription(sr_sys::Signals);
+
+// Written out: Rattle's signal type has no `Debug` to forward to.
+impl fmt::Debug for Subscription {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Subscription").finish_non_exhaustive()
+    }
+}
 
 impl Subscription {
     /// # Errors
@@ -53,6 +59,6 @@ impl Signals {
 
 impl fmt::Debug for Signals {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.io.get().fmt(f)
+        f.debug_struct("Signals").finish_non_exhaustive()
     }
 }

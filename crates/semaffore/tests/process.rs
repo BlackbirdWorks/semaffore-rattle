@@ -463,6 +463,10 @@ fn a_reload_names_the_ignored_keys_again_only_when_they_changed() {
         relay.output()
     );
     assert_eq!(lines(&relay), 2, "{}", relay.output());
+    // the same keys once more: the list that was told is the new one, so no third line
+    relay.signal("HUP");
+    assert!(relay.has_logged_times("nothing that needs a restart", 3));
+    assert_eq!(lines(&relay), 2, "{}", relay.output());
 }
 
 #[test]
@@ -475,6 +479,10 @@ fn a_sighup_after_the_stop_signal_is_not_read() {
     assert!(until(|| status(port, "/readyz") == Some(503)));
     site.write("version: 2\nbogus: true\n");
     relay.signal("HUP");
+    // whole requests served after the signal: the time a relay that did read the file needs to say so
+    for _ in 0..50 {
+        assert_eq!(status(port, "/readyz"), Some(503));
+    }
     relay.signal("TERM");
     assert_eq!(relay.code(), Some(1));
     assert!(!relay.output().contains("reload"), "{}", relay.output());

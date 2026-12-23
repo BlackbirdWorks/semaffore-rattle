@@ -1,0 +1,189 @@
+# AGENTS.md
+
+Working rules of this repository.
+
+## Context
+
+`semaffore-rattle` is a port of [semaffore](https://github.com/BlackbirdWorks/semaffore), a Rust OFREP feature-flag
+relay, to [Rattle](https://github.com/anthropics/rattle): a Rust-like, proof-carrying language, a research preview,
+x86-64 Linux only, built with Bazel, with no package registry. The Rattle commit in use is `3237c1496bb7`.
+
+Lineage: GO Feature Flag -> semaphore (Go fork) -> semaffore (Rust port) -> semaffore-rattle (this port). Behaviour is
+judged against semaffore first.
+
+Decisions taken:
+
+- Libraries: pure Rattle. Only TLS goes through FFI (rustls behind a port).
+- Proof level: proved build, Rust dialect.
+- Scope: S3, Valkey, file source, disk cache (`cacheDir`), OFREP over HTTP/1.1 and HTTP/2, listener TLS with
+  certificate reload, OpenTelemetry (traces and runtime metrics), and throughput: the request-path structure, usage
+  export and a load/soak harness.
+- Coverage: 90%, measured by a dual build with rustc and `cargo-llvm-cov` if the dialect compiles under rustc,
+  otherwise by our own line instrumenter.
+- Process: direct commits to `main`, no pull requests; test driven.
+
+Not ported, as in semaffore: streams, Prometheus, the admin API, a CLI beyond `--version`, a unix socket. Sentinel is
+refused.
+
+## Working rules
+
+1. Parity oracle: semaffore's behaviour, fixtures and golden files. A difference is a defect unless it is listed under
+   "Declared differences".
+2. Test driven, per unit: (a) port the unit's tests and fixtures from semaffore, run them and see them fail for the
+   right reason; (b) port the code; (c) make them pass; (d) one signed commit holding both, pushed to `main`. No commit
+   to `main` with a red `task ci` (until the toolchain tasks exist, the gate is `task secrets-check`).
+3. No panic on input. A panic aborts the whole process and there is no unwinding, so request and reload paths must not
+   be able to panic on input: checked or saturating arithmetic, `get()` instead of indexing, typed errors, and the same
+   input caps as semaffore (the limits in its rules crate, the loader caps, 64 KiB request body, 1 MiB headers).
+   semaffore's fuzz seed corpora run as table tests.
+4. Leaks: every task has an owner that joins or cancels it; dropping a task handle aborts it, and there is no detached
+   thread or task and no dropped join handle; bounded channels only; a timeout on every outgoing call; immutable
+   snapshots swapped whole; `Weak` for dedup caches; no `Rc`/`Arc` cycles; every file descriptor sits in an owning type
+   with `Drop`.
+5. Hexagonal: core crates import no adapter and no runtime I/O; ports are traits owned by `core`; adapters depend
+   inward; wiring is only in the binary. Enforced by Bazel `visibility` on each target, not by a test.
+6. Crates are kept to file groups of about 1,000 lines. Write the plain version first, then the proofs the prover
+   demands.
+7. Builders are Sonnet subagents, at most 4 live, with briefs of under one hour, a state file per work item and no
+   nested agents. Each brief names the semaffore paths to port and carries the lineage line. Builders work on disjoint
+   crates and run `git pull --rebase` before each push.
+8. Heavy runs (`bazel test //...`, soak, compiler bootstrap) go to the machine set aside for them; trim Bazel caches
+   there after use.
+
+## Rattle rules
+
+- Proved builds only. Never `proved = False`.
+- Never add axioms. The one exception is the TLS FFI boundary, which is an axiom by nature.
+- Never weaken a contract to get past the prover. Change the code, or stop and report.
+- Sources are Rust dialect: `.rs` files with `#![dialect(Rust)]`.
+- A miscompile found by a parity test is reduced, reported and worked around in the code.
+- `unsafe` only in the TLS FFI crate, each use with a `SAFETY` comment.
+
+## Repository layout
+
+```
+MODULE.bazel            bazel_dep(rattle) + local_path_override(../rattle)
+Taskfile.yml            build, test, lint, coverage, soak, bench, ci
+AGENTS.md  CLAUDE.md    these rules
+NOTICE  README.md
+lib/                    replacements for external crates (no domain knowledge)
+  rt/                   epoll reactor, timers, worker pool, tasks, channels
+  crypto/               sha1, sha256, hmac, base64, hex, constant-time compare, fnv
+  json/                 reader, writer, Go-compatible encoder
+  yaml/                 event parser (libyaml behaviour)
+  xml/                  minimal pull reader (S3 list, STS answers)
+  time/                 RFC 3339, UTC, durations (Go duration syntax)
+  lru/                  bounded LRU
+  tls/                  port trait + FFI adapter over rustls (buffer in, buffer out)
+  http1/ h2/ httpclient/  wire protocols, server and client side
+  resp/                 Valkey protocol codec
+crates/                 the port, same names and dependency direction as semaffore
+  rules/ config/ eval/ core/      domain and ports
+  file/ s3/ valkey/ otel/ http/   adapters
+  semaffore/                      binary and wiring
+  testhelpers/                    fakes, fixtures, conformance tables
+bench/                  loadgen, compare harness, soak
+tools/coverage/         dual-build manifest or instrumenter
+ffi/tls/                the one Rust crate (rustls facade)
+```
+
+Dependency direction: `yaml <- config <- eval <- core <- {file, s3, valkey, otel, http} <- binary`, `rules <- eval`.
+
+Ports owned by `core`, as in semaffore: `Source`, `Store`, `UsageSink`, `SnapshotCache`, `Ticker`, `Elapsed`,
+`Waiter`, `Clock`, `Tracer`, `Span`. New ports for what Rust crates hid in semaffore: `TlsSession` (`lib/tls`),
+`Resolver` and `Dialer` (`lib/rt`), `HttpSend` (`lib/httpclient`), `Random`.
+
+## Declared differences
+
+These cannot be closed in Rattle today.
+
+1. No per-request panic recovery (a panic aborts). Mitigation: working rule 3, plus restart by the orchestrator.
+2. x86-64 Linux only (no arm64 image).
+3. TLS is rustls through FFI: its contract is an axiom, outside the proof.
+4. AWS SDK and GLIDE behaviours are re-implemented from their documented defaults; tests prove them only against
+   gopherstack and Valkey 9.1.
+
+Anything else found during the port is stopped and reported, not added here silently.
+
+## Verification
+
+- Per commit: `task ci` = proved `bazel build //...`, `bazel test //...`, the 90% coverage gate (per crate and total)
+  and the secrets check.
+- Per milestone: the acceptance suite (semaffore's black-box rows) and the differential run against a semaffore release
+  build on the same bootstrap file, flags and requests: status, headers and bodies byte-identical. Never loosen the
+  comparison to make a row pass. An accepted difference is listed with its reason, and its entry is removed once the
+  row matches.
+- Emulators: gopherstack 1.10.4, Valkey 9.1 (standalone, cluster, TLS, read-only replica).
+- End: soak test green, leak counters flat, a three-way benchmark table (semaphore, semaffore, semaffore-rattle), the
+  parity checklist fully ticked.
+
+## Behaviour carried over from semaffore
+
+- Reading a document: unknown keys are errors where semaphore's reader is strict. A bootstrap key that semaphore knows
+  and this relay does not implement is ignored, the relay starts, and one `warn` line names it. Refused all the same:
+  what the relay cannot run without or what would widen exposure (flags, segments or usage counts through a connection
+  with no adapter, Sentinel, a unix socket, `tls.serverName`, an S3 `caBundleFile`); a flag set file or segment
+  definition that names such a connection keeps its flag set from being served, with an `error` line.
+- UTC everywhere: a zone-less time is UTC; internal times and output are UTC.
+- Spans follow the Go relay. A new outgoing call adds a client span. Background passes have their own root spans, never
+  under a request. No span carries evaluation context, targeting key, flag value, credential or error text, except what
+  the `spanAttributes` setting names; headers that carry a credential never go on a span.
+- The log level applies to the relay's own code; no level opens wire logs that could quote a secret.
+
+## Code rules
+
+- Make invalid states unrepresentable: enums with data, not flag fields or optional pairs; newtypes for identifiers
+  (flag key, flag set, variation, segment, API key, connection name); parse at the edge, pass typed values inward.
+- Errors are values: `Result` everywhere, one typed error enum per library crate, context where an error crosses a
+  crate. No `unwrap`, `expect` or `panic` outside tests. No stringly errors and no boxed `dyn Error` in a library crate.
+  Messages are lower case without a trailing full stop.
+- Typed structs for known keys; generic maps only for user data (flag variations, metadata, evaluation context) and
+  free-form `client` blocks.
+- Borrow by default, own at boundaries. Clones are written out. No object pools for request data.
+- Small traits at the consumer, concrete types on hot paths, a trait object or generic only where a second
+  implementation exists (a test double counts).
+- Shared state is an immutable snapshot swapped whole, with no lock around a mutable map on the request path. The only
+  exceptions are those semaffore makes (sharded segment LRU, lookups in flight, the config-sync slot per flag set, the
+  bulk tag memo, the rule-failure log budget); none is held across a wait.
+- Async: no lock across an `await`; no blocking call on an executor thread (file and DNS work go to the blocking pool).
+- Explicit conversions (`From`, `TryFrom`), not `as`.
+- Private by default; every public item has a doc comment that names its errors.
+- Functions do one thing, return early and take at most 5 parameters.
+- Private struct fields. A type that holds a credential redacts it in `Debug`. `Option` over sentinel values.
+- Match exhaustively on enums of this repository; no catch-all arm.
+- No wildcard imports except a prelude; imports keep their names, no aliases.
+- `Default` only when the default is safe.
+- No global state. Context is passed explicitly; the logger comes from the request or task context, not from a
+  parameter or a global. The environment and file system roots are passed in as values.
+- No print debugging, no commented-out code, no compiler warnings.
+- Comments say why, never what. No comment repeats a name, a task or a prompt.
+
+## Secrets
+
+- No secrets, not even fake ones, in code, tests or docs. A test keeps a secret-looking value base64-encoded and
+  decodes it.
+- Logs, error texts and spans never carry keys, ids, targeting keys, user data or key fragments. The bootstrap names
+  where a secret lives; the value is not kept in a type that prints it.
+
+## Testing
+
+- Black-box tests through the public API.
+- Table tests: named, independent, order-free cases that can run in parallel; the case name is in every assertion
+  message; the expected value is written out and compared whole. Errors are asserted by variant.
+- Time, waiting, randomness and I/O are injected through traits.
+- No sleeps in tests. Wait on the event or resource itself: a signal of the code under test, a bounded poll of the real
+  condition, or a manual clock or waiter. If there is nothing to wait on, add the signal to the code.
+- A network test listens on port 0 and reads the assigned address. No test changes the process environment.
+- Adapters are tested against the real service or an emulator, not a mock of a client.
+- Port the semaffore test together with its code: same rows, same names where they map.
+- Every parser of outside input has seed rows from the semaffore and Go fuzz corpora; a crash becomes a named row.
+
+## Benchmarks
+
+Never run two benchmarks at once. Never change a benchmark to meet a target. Compare like for like, with caches off or
+stated. Benchmarks report; they do not gate a commit.
+
+## Commits
+
+- Conventional Commits, signed; the message says why.
+- No machine-local paths, host names, personal addresses or session links in the repository or in commit messages.

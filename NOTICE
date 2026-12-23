@@ -1,0 +1,37 @@
+semaffore-rattle
+Copyright (c) 2026 BlackbirdWorks
+
+semaffore-rattle is a port of semaffore to the Rattle language. It re-implements the behaviour,
+tests and fixtures of semaffore, its direct source.
+
+semaffore
+Copyright (c) 2026 BlackbirdWorks
+Licensed under the MIT License
+
+Semaffore re-implements the behaviour, tests and fixtures of Semaphore, an independent
+derivative of GO Feature Flag.
+
+Semaphore
+Copyright (c) 2026 BlackbirdWorks
+
+Semaphore is a derivative work of GO Feature Flag.
+
+  GO Feature Flag
+  Copyright (c) 2020 Thomas Poignant
+  Licensed under the MIT License
+
+Modifications made in this repository are Copyright (c) 2026 BlackbirdWorks and are
+released under the MIT License.
+
+Licence texts
+-------------
+
+  LICENSE        MIT License. The same terms apply to the work of Thomas Poignant named above,
+                 Copyright (c) 2020 Thomas Poignant.
+
+Rattle standard library
+-----------------------
+
+Binaries built from this repository embed the Rattle standard library, licensed under the
+Apache License, Version 2.0, Copyright 2026 Anthropic PBC. See the NOTICE file of
+https://github.com/anthropics/rattle and the further NOTICE files that it names.

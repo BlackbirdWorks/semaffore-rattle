@@ -1,0 +1,9 @@
+bazel-*
+/target
+
+# editor files
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

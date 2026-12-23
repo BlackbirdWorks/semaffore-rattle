@@ -1,0 +1,9 @@
+version: "3"
+
+# Build, test, lint and ci tasks arrive with the toolchain.
+tasks:
+  secrets-check:
+    desc: gitleaks over the tree and over every commit (needs gitleaks on PATH)
+    cmds:
+      - gitleaks dir . --no-banner --redact
+      - gitleaks git . --no-banner --redact

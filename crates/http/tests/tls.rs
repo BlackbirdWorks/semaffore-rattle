@@ -363,3 +363,61 @@ fn the_protocols_of_alpn_follow_the_http2_setting() {
             .unwrap();
     }
 }
+
+#[test]
+fn every_fault_of_a_pair_has_its_text() {
+    let cases = [
+        (
+            PairFault::NoCertificate,
+            "tls: failed to find any PEM data in certificate input",
+        ),
+        (
+            PairFault::BadCertificate,
+            "tls: failed to parse the certificate",
+        ),
+        (
+            PairFault::NoKey,
+            "tls: failed to find any PEM data in key input",
+        ),
+        (PairFault::BadKey, "tls: failed to parse private key"),
+        (PairFault::UnsupportedKey, "tls: unknown private key type"),
+        (
+            PairFault::Mismatch,
+            "tls: private key does not match public key",
+        ),
+    ];
+    for (fault, want) in cases {
+        assert_eq!(fault.to_string(), want);
+        let secrets = TlsError::Secrets(fault);
+        assert!(secrets.to_string().ends_with(want), "{want}");
+        assert!(std::error::Error::source(&secrets).is_none(), "{want}");
+    }
+    assert_eq!(
+        TlsError::Generate("why".into()).to_string(),
+        "tls: cannot generate the certificate: why"
+    );
+    assert_eq!(
+        TlsError::Config("why".into()).to_string(),
+        "tls: cannot build the listener configuration: why"
+    );
+}
+
+#[test]
+fn a_floor_of_tls_13_loads_and_an_identity_names_its_listener_alone() {
+    let runtime = Runtime::new(1).unwrap();
+    let dir = Dir::new();
+    let (cert, key) = dir.write(&certs());
+    let mut wanted = settings(files(cert, key));
+    wanted.min_tls13 = true;
+    let identity = runtime
+        .block_on(Identity::load(
+            &runtime.handle(),
+            wanted,
+            Arc::default(),
+            at(1_700_000_000),
+            logger().0,
+        ))
+        .unwrap();
+    assert!(identity.current().session().is_ok());
+    assert_eq!(format!("{identity:?}"), "Identity { name: \"api\", .. }");
+}

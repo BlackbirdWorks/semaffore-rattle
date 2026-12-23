@@ -5,7 +5,13 @@
 
 #![allow(clippy::unwrap_used)]
 
-use sr_http::configsync::Target;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use sr_config::ApiKey;
+use sr_core::state::{FlagSetState, Snapshot};
+use sr_eval::Queries;
+use sr_http::configsync::{behind, names_of, Target};
 use sr_time::Timestamp;
 
 const ROWS: &[(&str, bool, bool)] = &[
@@ -168,4 +174,58 @@ fn queries_name_and_are_behind_as_the_go_relay_reads_them() {
         assert_eq!(got, *behind, "behind: {query}");
     }
     assert!(ROWS.len() >= 60);
+}
+
+/// The bulk handler's question: the flag set's own date and tag, and for the merged public flag set the newest date of
+/// the keyless flag sets and all their names.
+#[test]
+fn the_flag_set_a_request_is_behind() {
+    let set = |name: &str, keys: &[&str]| {
+        FlagSetState::new(
+            name.to_owned(),
+            keys.iter().map(|k| ApiKey::from((*k).to_owned())).collect(),
+            (BTreeMap::new(), Queries::default()),
+            "abc".to_owned(),
+            Arc::default(),
+        )
+    };
+    let at = |second| Timestamp::from_second(second).unwrap();
+    let snapshot = Snapshot::new(vec![set("a", &[]), set("b", &[]), set("k", &["x"])])
+        .with_modified(BTreeMap::from([
+            ("a".to_owned(), at(1000)),
+            ("b".to_owned(), at(3000)),
+            ("k".to_owned(), at(500)),
+        ]));
+    let public = snapshot.public().unwrap();
+    let keyed = snapshot.sets().find(|set| set.name == "k").unwrap().clone();
+    let cases = [
+        ("no flag set", None, "2000", false, "", vec![]),
+        ("a keyed one", Some(&keyed), "600", true, "k", vec!["k"]),
+        (
+            "public: newest",
+            Some(&public),
+            "2000",
+            false,
+            "",
+            vec!["a", "b"],
+        ),
+        (
+            "public: later",
+            Some(&public),
+            "3001",
+            true,
+            "",
+            vec!["a", "b"],
+        ),
+    ];
+    for (name, flag_set, date, want, slot, names) in cases {
+        let target = Target::from_query(&format!("flagConfigLastModified={date}")).unwrap();
+        assert_eq!(behind(&snapshot, flag_set, &target), want, "{name}");
+        let names: Vec<String> = names.into_iter().map(str::to_owned).collect();
+        assert_eq!(
+            names_of(&snapshot, flag_set),
+            (slot.to_owned(), names),
+            "{name}"
+        );
+    }
 }

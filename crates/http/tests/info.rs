@@ -14,6 +14,7 @@ mod support;
 
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -21,8 +22,11 @@ use sr_config::ApiKey;
 use sr_core::flush::{FlushSettings, Flusher};
 use sr_core::loader::{Loader, LoaderConfig, SetSource};
 use sr_core::poll::{PollSettings, Spread, TimerWaiter, Waiter};
-use sr_core::ratelimit::{Limit, Monotonic};
-use sr_core::report::RequestLimit;
+use sr_core::ratelimit::{Elapsed, Limit, Monotonic};
+use sr_core::report::{
+    IncompleteSource, LoadReport, PlaceReport, RequestLimit, SegmentCounts, SetReport, Tally,
+    UnknownSummary,
+};
 use sr_core::segments::{
     CallBound, Command, ConnStates, DialState, Reply, SegmentSetup, Store, StoreError, Stores,
     SystemTicker,
@@ -32,10 +36,11 @@ use sr_core::state::{Registry, Status};
 use sr_core::supervisor::{run_lanes, Schedule};
 use sr_core::usage::UsageLedger;
 use sr_http::otel_info::{OpenTelemetryInfo, SignalInfo};
-use sr_http::server::{ops_router, AppState, Settings};
+use sr_http::server::{ops_router, AppState, Settings, StoreWait};
 use sr_http::service::{Body, BodyError, Head, Request, Response, Service};
 use sr_http::tls::{CertRegistry, CertSource, Identity, Redacted, TlsSettings};
 use sr_rt::Handle;
+use sr_time::Timestamp;
 use support::{at, certs, logger, Dir};
 
 /// `wire-parity-key`.
@@ -92,12 +97,19 @@ impl Source for Files {
     }
 }
 
-/// A Valkey that nobody listens on.
-struct Unreachable;
+/// A Valkey that nobody listens on, or one whose first dial has not ended.
+#[derive(Default)]
+struct Unreachable {
+    dialing: AtomicBool,
+}
 
 impl Store for Unreachable {
     fn dial_state(&self) -> DialState {
-        DialState::Failed
+        if self.dialing.load(Ordering::SeqCst) {
+            DialState::Connecting
+        } else {
+            DialState::Failed
+        }
     }
 
     fn kind(&self) -> &'static str {
@@ -149,7 +161,7 @@ async fn loaded(
     files: BTreeMap<String, String>,
     registry: Registry,
     status: &Arc<Status>,
-    segments: bool,
+    segments: Option<Arc<dyn Store>>,
 ) -> AppState {
     let registry = Arc::new(registry);
     let config = LoaderConfig {
@@ -170,8 +182,7 @@ async fn loaded(
         Arc::clone(status),
     )
     .with_clock(at(1_800_000_000));
-    if segments {
-        let store: Arc<dyn Store> = Arc::new(Unreachable);
+    if let Some(store) = segments {
         let timer = Arc::new(sr_rt::ManualTimer::new());
         loader = loader.with_segments(SegmentSetup {
             stores: BTreeMap::from([("vk".to_owned(), store)]),
@@ -219,7 +230,7 @@ async fn plain(handle: &Handle) -> AppState {
         files,
         Registry::new(),
         &Arc::new(Status::new()),
-        false,
+        None,
     )
     .await
 }
@@ -230,7 +241,7 @@ async fn empty(handle: &Handle) -> AppState {
         BTreeMap::new(),
         Registry::new(),
         &Arc::new(Status::new()),
-        false,
+        None,
     )
     .await
 }
@@ -262,13 +273,14 @@ async fn rich(handle: &Handle) -> AppState {
         FlushSettings::default(),
         Arc::new(sr_rt::ManualTimer::new()),
     );
-    let store: Arc<dyn Store> = Arc::new(Unreachable);
+    let store: Arc<dyn Store> = Arc::new(Unreachable::default());
     status.set_adapters(
         Stores(BTreeMap::from([("vk".to_owned(), store)])),
         Some(Arc::new(flusher)),
     );
     status.cache_in_use();
-    loaded(handle, files, registry, &status, true).await
+    let store: Arc<dyn Store> = Arc::new(Unreachable::default());
+    loaded(handle, files, registry, &status, Some(store)).await
 }
 
 async fn tls_otel(handle: &Handle) -> AppState {
@@ -351,6 +363,13 @@ async fn get(state: &AppState, method: &str) -> Response {
         body: &mut body,
     })
     .await
+}
+
+async fn probe(state: &AppState, path: &str) -> Response {
+    let ops = ops_router(state.clone());
+    let mut body = support::Chunks::default();
+    ops.call(support::request::<&[u8]>("GET", path, &[], &mut body))
+        .await
 }
 
 /// The answer as the recording has it: the fields of the port without the listener's (`connection`, `date`).
@@ -502,4 +521,175 @@ fn a_listener_is_reported_by_its_source() {
             assert!(!body.contains("openTelemetry"), "{name}");
         }
     });
+}
+
+/// What the recordings cannot show: rounds that were ignored and rejected, a place that failed, unknown fields, flag
+/// sets that left and settings that wait for a restart, in semaffore's field order and omission rules.
+#[test]
+fn what_no_recording_holds_is_written_in_the_same_order() {
+    support::run(|_| async {
+        let status = Arc::new(Status::new());
+        let second = |at: i64| Timestamp::from_second(at).unwrap();
+        status.publish_report(LoadReport {
+            tally: Tally {
+                passes: 2,
+                failures: 1,
+                generation: 3,
+                last_pass: Some(second(10)),
+                last_failure: Some(second(11)),
+                last_applied: Some(second(9)),
+                withdrawn: BTreeMap::from([("b".to_owned(), 2), ("a".to_owned(), 3)]),
+            },
+            content_checksum: "c".to_owned(),
+            place: PlaceReport {
+                incomplete: vec![IncompleteSource {
+                    source: "fs/sets/".to_owned(),
+                    code: "unavailable",
+                }],
+                ..PlaceReport::default()
+            },
+            sets: vec![SetReport {
+                name: "s".to_owned(),
+                flags: 1,
+                rejected: 2,
+                api_keys: 1,
+                segments: Some(SegmentCounts {
+                    fixed: 0,
+                    dynamic: 0,
+                    rejected: 0,
+                    unresolved: ["a", "b", "c", "d", "e", "f"].map(str::to_owned).to_vec(),
+                }),
+            }],
+            unknown: vec![UnknownSummary {
+                kind: "flags",
+                fields: vec!["f.extra".to_owned()],
+                count: 1,
+            }],
+            ..LoadReport::default()
+        });
+        status.set_pending_restart(vec!["connections"]);
+        status.count_ignored_reload(second(12));
+        let ignored = "\"lastReload\":{\"at\":\"1970-01-01T00:00:12Z\",\"outcome\":\"ignored\",\"code\":\"unchanged\",\"generation\":3}";
+        let registry = Arc::new(Registry::new());
+        let state = AppState {
+            registry,
+            status: Arc::clone(&status),
+            clock: at(13),
+            settings: Arc::new(Settings::default()),
+        };
+        let body = String::from_utf8(get(&state, "GET").await.body).unwrap();
+        assert!(body.contains(ignored), "{body}");
+        status.count_rejected_reload(second(13));
+        let body = String::from_utf8(get(&state, "GET").await.body).unwrap();
+        let rejected = "{\"at\":\"1970-01-01T00:00:13Z\",\"outcome\":\"rejected\",\"code\":\"invalid-bootstrap\",\"generation\":3}";
+        for want in [
+            "\"lastPass\":\"1970-01-01T00:00:10Z\",\"lastErrorAt\":\"1970-01-01T00:00:11Z\",\"contentChecksum\":\"c\",\"lastError\":\"polling: pass failed: cannot list fs/sets/: unavailable\",",
+            "\"incompleteSources\":[{\"source\":\"fs/sets/\",\"reason\":\"unavailable\",\"detail\":\"the last pass of the place failed\"}]",
+            "\"reloads\":{\"applied\":3,\"ignored\":2,\"rejected\":1}",
+            "\"ageSeconds\":3.0}",
+            &format!("\"lastReload\":{rejected}"),
+            &format!("\"lastRejected\":{rejected}"),
+            "\"state\":\"degraded\",\"problems\":[],\"flags\":1,\"apiKeys\":1,\"rejected\":2,\"segments\":{\"unresolvedNames\":[\"a\",\"b\",\"c\",\"d\",\"e\"],\"static\":0,\"dynamic\":0,\"unresolved\":6}",
+            "\"unknownFields\":[{\"kind\":\"flags\",\"fields\":[\"f.extra\"],\"count\":1}]",
+            "\"withdrawn\":[{\"name\":\"b\",\"generation\":2},{\"name\":\"a\",\"generation\":3}]",
+            "\"pendingRestart\":[\"connections\"]",
+        ] {
+            assert!(body.contains(want), "{want}\n{body}");
+        }
+    });
+}
+
+/// The `readyz` rows of semaffore's `relay/spans.rs`: the wait for the first dial of the segment stores in use.
+#[test]
+fn readyz_waits_for_the_first_dial_of_the_segment_stores_in_use() {
+    support::run(|handle| async move {
+        let cases = [
+            ("waited for", true, 3599, 503),
+            ("waitForStores: false", false, 0, 200),
+            ("the start bound has passed", true, 3600, 200),
+        ];
+        for (name, waits, passed, want) in cases {
+            let store = Arc::new(Unreachable::default());
+            store.dialing.store(true, Ordering::SeqCst);
+            let mut files = owned(&[("flags/f.yaml", RICH_FLAGS), ("seg/s.yaml", SEGMENTS)]);
+            files.extend([main_set("segments:\n  - {key: seg/s.yaml}\n")]);
+            let shared: Arc<dyn Store> = Arc::<Unreachable>::clone(&store);
+            let mut state = loaded(
+                &handle,
+                files,
+                Registry::new(),
+                &Arc::new(Status::new()),
+                Some(shared),
+            )
+            .await;
+            let timer = Arc::new(sr_rt::ManualTimer::new());
+            let elapsed: Arc<dyn Elapsed> =
+                Arc::new(Monotonic::on(Arc::<sr_rt::ManualTimer>::clone(&timer)));
+            let wait = if waits {
+                StoreWait::new(Duration::from_secs(3600), elapsed)
+            } else {
+                StoreWait::off()
+            };
+            assert!(format!("{wait:?}").starts_with("StoreWait"));
+            state.settings = Arc::new(Settings {
+                store_wait: Arc::new(wait),
+                ..Settings::default()
+            });
+            timer.advance(Duration::from_secs(passed));
+            let answer = probe(&state, "/readyz").await;
+            assert_eq!(answer.status, want, "{name}");
+            let body = String::from_utf8(answer.body).unwrap();
+            assert_eq!(
+                body.contains("waiting-for-segment-stores"),
+                want == 503,
+                "{name}: {body}"
+            );
+            store.dialing.store(false, Ordering::SeqCst);
+            assert_eq!(
+                probe(&state, "/readyz").await.status,
+                200,
+                "{name}: dialled"
+            );
+            store.dialing.store(true, Ordering::SeqCst);
+            assert_eq!(probe(&state, "/readyz").await.status, 200, "{name}: stays");
+        }
+    });
+}
+
+#[test]
+fn open_telemetry_tells_what_it_was_given() {
+    let signal = SignalInfo::new("otlp", "http/protobuf", "default")
+        .with_endpoint("h:1")
+        .with_sampler((
+            "always_on".to_owned(),
+            "environment".to_owned(),
+            "x".to_owned(),
+        ));
+    let got = [
+        signal.exporter(),
+        signal.protocol(),
+        signal.endpoint(),
+        signal.sampler(),
+        signal.sampler_source(),
+        signal.sampler_configured(),
+        signal.source(),
+    ];
+    let want = [
+        "otlp",
+        "http/protobuf",
+        "h:1",
+        "always_on",
+        "environment",
+        "x",
+        "default",
+    ];
+    assert_eq!(got, want);
+    let off = OpenTelemetryInfo::off("why");
+    assert!(!off.enabled() && off.traces().is_none() && off.metrics().is_none());
+    assert_eq!(off.reason(), "why");
+    let on = OpenTelemetryInfo::on(("n".to_owned(), "default"), Vec::new())
+        .with_traces(signal.clone())
+        .with_metrics(signal.clone());
+    assert!(on.enabled());
+    assert_eq!((on.traces(), on.metrics()), (Some(&signal), Some(&signal)));
 }

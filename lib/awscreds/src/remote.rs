@@ -10,7 +10,6 @@ use sr_httpclient::{HttpRequest, HttpResponse, Method, Url};
 use sr_json::Value;
 use sr_log::Logger;
 use sr_rt::sleep;
-use sr_sigv4::{canonical_query, sign, Payload, Request, Scope};
 use sr_time::Timestamp;
 use sr_xml::Element;
 
@@ -18,9 +17,9 @@ use crate::cache::Chain;
 use crate::error::CredsError;
 use crate::profile::Profile;
 use crate::provider::{Context, Credentials, Provide, ProvideFuture};
+use crate::sts::{self, Sts};
 
 const MAX_ANSWER: u64 = 64 * 1024;
-const STS_TIMEOUT: Duration = Duration::from_secs(10);
 const CONTAINER_TIMEOUT: Duration = Duration::from_secs(5);
 const IMDS_TIMEOUT: Duration = Duration::from_secs(1);
 const ATTEMPTS: u32 = 3;
@@ -61,7 +60,7 @@ impl Provide for Env {
     }
 }
 
-/// Sends a request until it is answered with something that sending again would not change.
+/// Asks a metadata service until it is answered with something that sending again would not change.
 async fn fetch(
     context: &Context,
     request: &HttpRequest,
@@ -102,7 +101,7 @@ async fn fetch(
 }
 
 /// The code of an STS error answer, if it is a plain word.
-fn error_code(body: &[u8]) -> Option<String> {
+pub(crate) fn error_code(body: &[u8]) -> Option<String> {
     let root = Element::parse(body, body.len()).ok()?;
     let code = root.child("Error")?.child_text("Code")?;
     let plain = code.len() <= 64 && code.bytes().all(|byte| byte.is_ascii_alphanumeric());
@@ -122,7 +121,7 @@ fn uncoded(error: CredsError) -> CredsError {
     }
 }
 
-fn url(text: &str) -> Result<Url, CredsError> {
+pub(crate) fn url(text: &str) -> Result<Url, CredsError> {
     Url::parse(text).map_err(|_| CredsError::Endpoint)
 }
 
@@ -130,34 +129,12 @@ fn expiry(text: &str) -> Result<Timestamp, CredsError> {
     Timestamp::parse_current_date_time(text).map_err(|_| CredsError::Answer)
 }
 
-fn header(headers: &mut HeaderMap, name: &str, value: &str) -> Result<(), CredsError> {
+pub(crate) fn header(headers: &mut HeaderMap, name: &str, value: &str) -> Result<(), CredsError> {
     headers.append(name, value).map_err(|_| CredsError::Request)
 }
 
-/// The token service of the region, unless one is named.
-fn sts_url(context: &Context, endpoint: Option<&str>) -> Result<Url, CredsError> {
-    match endpoint.filter(|endpoint| !endpoint.is_empty()) {
-        Some(endpoint) => url(endpoint),
-        None => {
-            let suffix = if context.region.starts_with("cn-") {
-                "amazonaws.com.cn"
-            } else {
-                "amazonaws.com"
-            };
-            url(&format!("https://sts.{}.{suffix}/", context.region))
-        }
-    }
-}
-
-fn sts_request(url: Url, fields: &[(&str, &str)]) -> Result<HttpRequest, CredsError> {
-    let mut request = HttpRequest::new(Method::Post, url, MAX_ANSWER);
-    header(
-        &mut request.headers,
-        "content-type",
-        "application/x-www-form-urlencoded",
-    )?;
-    request.body.0 = canonical_query(fields).into_bytes();
-    Ok(request)
+fn sts_request(url: Url) -> HttpRequest {
+    HttpRequest::new(Method::Post, url, MAX_ANSWER)
 }
 
 /// The `Credentials` of the `<{action}Result>` of an STS answer.
@@ -191,15 +168,17 @@ enum Identity {
 pub struct WebIdentity {
     context: Context,
     identity: Identity,
+    sts: Sts,
 }
 
 impl WebIdentity {
     /// What `AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_ROLE_ARN` and `AWS_ROLE_SESSION_NAME` name (IRSA sets them).
     #[must_use]
-    pub const fn from_environment(context: Context) -> Self {
+    pub fn from_environment(context: Context) -> Self {
         Self {
             context,
             identity: Identity::Environment,
+            sts: Sts::default(),
         }
     }
 
@@ -220,7 +199,16 @@ impl WebIdentity {
                 session: session.unwrap_or_else(|| DEFAULT_SESSION.to_owned()),
                 endpoint,
             },
+            sts: Sts::default(),
         }
+    }
+
+    /// The attempts and the longest wait of the client's settings.
+    #[must_use]
+    pub fn with_retry(mut self, attempts: u32, max_backoff: Duration) -> Self {
+        self.sts.attempts = attempts;
+        self.sts.max_backoff = max_backoff;
+        self
     }
 
     async fn assume(&self) -> Result<Credentials, CredsError> {
@@ -256,17 +244,15 @@ impl WebIdentity {
             }
         };
         let token = context.files.read(token_file).await?;
-        let request = sts_request(
-            sts_url(context, endpoint.as_deref())?,
-            &[
-                ("Action", "AssumeRoleWithWebIdentity"),
-                ("Version", "2011-06-15"),
-                ("RoleArn", &role),
-                ("RoleSessionName", &session),
-                ("WebIdentityToken", &token),
-            ],
-        )?;
-        let answer = fetch(context, &request, ATTEMPTS, STS_TIMEOUT).await?;
+        let request = sts_request(sts::endpoint(context, endpoint.as_deref())?);
+        let fields = [
+            ("Action", "AssumeRoleWithWebIdentity"),
+            ("Version", "2011-06-15"),
+            ("RoleArn", &role),
+            ("RoleSessionName", &session),
+            ("WebIdentityToken", &token),
+        ];
+        let answer = self.sts.send(context, request, &fields, None).await?;
         sts_credentials(&answer.body, "AssumeRoleWithWebIdentity")
     }
 }
@@ -285,6 +271,7 @@ pub struct AssumeRole {
     session: String,
     external_id: Option<String>,
     endpoint: Option<String>,
+    sts: Sts,
 }
 
 impl AssumeRole {
@@ -298,6 +285,7 @@ impl AssumeRole {
             session: DEFAULT_SESSION.to_owned(),
             external_id: None,
             endpoint: None,
+            sts: Sts::default(),
         }
     }
 
@@ -317,10 +305,16 @@ impl AssumeRole {
         self
     }
 
+    /// The attempts and the longest wait of the client's settings.
+    #[must_use]
+    pub fn with_retry(mut self, attempts: u32, max_backoff: Duration) -> Self {
+        self.sts.attempts = attempts;
+        self.sts.max_backoff = max_backoff;
+        self
+    }
+
     async fn assume(&self) -> Result<Credentials, CredsError> {
         let context = &self.context;
-        let base = self.base.load().await?;
-        let url = sts_url(context, self.endpoint.as_deref())?;
         let mut fields = vec![
             ("Action", "AssumeRole"),
             ("Version", "2011-06-15"),
@@ -330,33 +324,11 @@ impl AssumeRole {
         if let Some(id) = &self.external_id {
             fields.push(("ExternalId", id));
         }
-        let mut request = sts_request(url, &fields)?;
-        let host = request.url.authority();
-        let path = request.url.target().to_owned();
-        let signed = sign(
-            &base.keys,
-            &Scope {
-                region: &context.region,
-                service: "sts",
-            },
-            context.clock.now(),
-            &Request {
-                method: "POST",
-                path: &path,
-                query: &[],
-                headers: &[
-                    ("host", &host),
-                    ("content-type", "application/x-www-form-urlencoded"),
-                ],
-                payload: Payload::Bytes(&request.body.0),
-            },
-        )
-        .map_err(|_| CredsError::Request)?;
-        for (name, value) in &signed.headers {
-            header(&mut request.headers, name, value)?;
-        }
-        header(&mut request.headers, "authorization", &signed.authorization)?;
-        let answer = fetch(context, &request, ATTEMPTS, STS_TIMEOUT).await?;
+        let request = sts_request(sts::endpoint(context, self.endpoint.as_deref())?);
+        let answer = self
+            .sts
+            .send(context, request, &fields, Some(&self.base))
+            .await?;
         sts_credentials(&answer.body, "AssumeRole")
     }
 }

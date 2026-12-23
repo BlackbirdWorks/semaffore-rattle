@@ -135,17 +135,25 @@ impl Secrets<'_> {
     }
 }
 
+/// The retry settings of a connection, which its own STS client and its cache take too.
+#[derive(Clone, Copy)]
+struct Retry {
+    attempts: u32,
+    max_backoff: Duration,
+    load_limit: Duration,
+}
+
 /// The source of credentials the block names; no block is the default chain.
 async fn provider(
     secrets: &Secrets<'_>,
     connection: &S3Connection,
     context: &Context,
-    load_limit: Duration,
+    retry: Retry,
 ) -> Result<Arc<dyn Provide>, S3BuildError> {
     let chain = || {
         Arc::new(
             Cached::new(Arc::new(default_chain(context)), context.clone())
-                .with_load_timeout(load_limit),
+                .with_load_timeout(retry.load_limit),
         )
     };
     // said at start: the chain would fail every request at a profile it cannot use
@@ -185,27 +193,34 @@ async fn provider(
                 Credentials::new(&key, &secret, token.as_deref(), None).map_err(|_| unusable())?;
             return Ok(Arc::new(Static(fixed)));
         }
-        CredentialsKind::WebIdentity => Arc::new(WebIdentity::new(
-            context.clone(),
-            block.role_arn.clone().ok_or_else(incomplete)?,
-            block.token_file.clone().ok_or_else(incomplete)?,
-            block.session_name.clone(),
-            block.sts_endpoint.clone(),
-        )),
+        CredentialsKind::WebIdentity => Arc::new(
+            WebIdentity::new(
+                context.clone(),
+                block.role_arn.clone().ok_or_else(incomplete)?,
+                block.token_file.clone().ok_or_else(incomplete)?,
+                block.session_name.clone(),
+                block.sts_endpoint.clone(),
+            )
+            .with_retry(retry.attempts, retry.max_backoff),
+        ),
         CredentialsKind::AssumeRole => {
             let role = block.role_arn.clone().ok_or_else(incomplete)?;
             let external = secrets
                 .get("externalId", block.external_id.as_ref())
                 .await?;
-            Arc::new(AssumeRole::new(context.clone(), chain(), role).with(
-                block.session_name.clone(),
-                external,
-                block.sts_endpoint.clone(),
-            ))
+            Arc::new(
+                AssumeRole::new(context.clone(), chain(), role)
+                    .with(
+                        block.session_name.clone(),
+                        external,
+                        block.sts_endpoint.clone(),
+                    )
+                    .with_retry(retry.attempts, retry.max_backoff),
+            )
         }
     };
     Ok(Arc::new(
-        Cached::new(source, context.clone()).with_load_timeout(load_limit),
+        Cached::new(source, context.clone()).with_load_timeout(retry.load_limit),
     ))
 }
 
@@ -263,7 +278,12 @@ impl S3Source {
             .map_or(REQUEST_TIMEOUT, sr_config::Duration::get);
         let connect_timeout = client_config(connection).connect_timeout;
         let load_limit = load_timeout(attempts, max_backoff, connect_timeout, request_timeout);
-        let credentials = provider(&secrets, connection, &context, load_limit).await?;
+        let retries = Retry {
+            attempts,
+            max_backoff,
+            load_limit,
+        };
+        let credentials = provider(&secrets, connection, &context, retries).await?;
         let client = Arc::new(Client {
             context,
             credentials,

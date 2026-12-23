@@ -26,3 +26,6 @@ sr-sys = { path = "../../lib/sys" }
 sr-time = { path = "../../lib/time" }
 sr-tls = { path = "../../lib/tls" }
 sr-valkey = { path = "../valkey" }
+
+[dev-dependencies]
+sr-crypto = { path = "../../lib/crypto" }

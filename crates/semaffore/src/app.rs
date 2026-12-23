@@ -35,8 +35,10 @@ use sr_http::service::Service;
 use sr_http::tls::Identity;
 use sr_http::traced::Traced;
 use sr_log::{Format, Level, Logger, Value};
-use sr_otel::Variables;
-use sr_otlp::env::Signal;
+use sr_otel::{
+    shutdown_bounded, Env as OtelEnv, OtelError, OtelTracer, RuntimeMetrics, SdkSettings,
+    Settings as OtelSettings, ShutdownOutcome, Variables,
+};
 use sr_rt::net::{lookup_host, TcpListener};
 use sr_rt::{mpsc, oneshot, race2, race3, watch, Handle, JoinHandle, JoinSet, Race2, Race3, Timer};
 use sr_time::Timestamp;
@@ -288,8 +290,7 @@ async fn wired(
     variables: &Variables,
     var: &Lookup,
 ) -> Result<(Telemetry, Parts), RunError> {
-    let version = format!("v{VERSION}");
-    let telemetry = Telemetry::start(bootstrap, &version, variables)?;
+    let telemetry = Telemetry::start(wiring, bootstrap, variables, var).await?;
     match Box::pin(from_bootstrap(
         wiring,
         bootstrap,
@@ -299,7 +300,11 @@ async fn wired(
     .await
     {
         Ok(parts) => Ok((telemetry, parts)),
-        Err(error) => Err(error.into()),
+        Err(error) => {
+            // what the dials traced is sent
+            telemetry.shutdown(&wiring.log, TELEMETRY_BOUND).await;
+            Err(error.into())
+        }
     }
 }
 
@@ -347,7 +352,14 @@ pub async fn run_with(
         tls: (parts.main_tls, parts.ops_tls),
         h2c: parts.h2c,
     };
-    let listeners = bind_listeners(&wiring, wanted, parts.shutdown_timeout).await?;
+    let listeners = match bind_listeners(&wiring, wanted, parts.shutdown_timeout).await {
+        Ok(listeners) => listeners,
+        Err(error) => {
+            // every exit after the exporters started goes through the bounded shutdown
+            telemetry.shutdown(&wiring.log, TELEMETRY_BOUND).await;
+            return Err(error);
+        }
+    };
     let (stop, stopped) = watch::channel(false);
     let traced = (telemetry.tracer.as_ref(), &parts.pass_trace);
     let (watchers, holder) =
@@ -532,7 +544,7 @@ async fn finish(
         &wiring.log,
         outcome,
         ended.stop(wiring, remaining),
-        |bound| telemetry.shutdown(bound),
+        |bound| telemetry.shutdown(&wiring.log, bound),
         hard,
         signal_task,
     )
@@ -1442,30 +1454,111 @@ pub async fn first_start_end(
 /// The OpenTelemetry parts that are on: none when no endpoint is set (Go `OtelService.Enabled`).
 struct Telemetry {
     tracer: Option<SharedTracer>,
+    otel: Option<Arc<OtelTracer>>,
+    metrics: Option<RuntimeMetrics>,
+    timer: Arc<dyn Timer>,
 }
 
 impl Telemetry {
-    fn start(
+    async fn start(
+        wiring: &Wiring,
         bootstrap: &Bootstrap,
-        _version: &str,
         variables: &Variables,
+        var: &Lookup,
     ) -> Result<Self, WireError> {
         let tracing = bootstrap.observability.tracing.as_ref();
-        let traces_on = describe::signal_on(tracing, variables, Signal::Traces);
-        let metrics_on = describe::signal_on(tracing, variables, Signal::Metrics);
+        let traces_on = sr_otel::enabled(tracing, variables);
+        let metrics_on = sr_otel::metrics_enabled(tracing, variables);
+        let off = Self {
+            tracer: None,
+            otel: None,
+            metrics: None,
+            timer: Arc::clone(&wiring.timer),
+        };
         if !traces_on && !metrics_on {
-            return Ok(Self { tracer: None });
+            return Ok(off);
         }
-        // TODO(port): crates/otel
-        Err(WireError::Telemetry(
-            "the exporter is not built into this relay yet".to_owned(),
-        ))
+        let version = format!("v{VERSION}");
+        let mut settings = OtelSettings::from_bootstrap(tracing, &version, variables.clone());
+        settings.ca_pem = ca_pem(&wiring.handle, variables).await?;
+        settings.sdk = SdkSettings::read(var);
+        let env = OtelEnv {
+            handle: wiring.handle.clone(),
+            timer: Arc::clone(&wiring.timer),
+            log: wiring.log.clone(),
+        };
+        let otel = match traces_on {
+            true => Some(Arc::new(
+                OtelTracer::otlp(&settings, &env).map_err(not_built)?,
+            )),
+            false => None,
+        };
+        let metrics = match metrics_on {
+            true => Some(RuntimeMetrics::otlp(&settings, &env).map_err(not_built)?),
+            false => None,
+        };
+        let tracer = otel.clone().map(|otel| {
+            let shared: SharedTracer = otel;
+            shared
+        });
+        Ok(Self {
+            tracer,
+            otel,
+            metrics,
+            ..off
+        })
     }
 
-    /// Flush and stop the exporters within `bound`: there is none yet.
-    fn shutdown(self, _bound: Duration) -> impl Future<Output = ()> {
-        std::future::ready(())
+    /// Flush and stop the exporters within `bound`.
+    async fn shutdown(self, log: &Logger, bound: Duration) {
+        let log = log.at(TARGET);
+        let clock = Monotonic::on(Arc::clone(&self.timer));
+        let waiter = TimerWaiter::new(self.timer);
+        match shutdown_bounded(self.otel, self.metrics, bound, &clock, &waiter).await {
+            ShutdownOutcome::TimedOut => log.warn(
+                "the exporters did not stop within the shutdown bound: given up, the last telemetry may be lost",
+                &[],
+            ),
+            ShutdownOutcome::Completed { traces, metrics } => {
+                if let Some(Err(error)) = traces {
+                    log.warn(
+                        "the last spans were not all exported",
+                        &[("error", Value::display(&error))],
+                    );
+                }
+                if let Some(Err(error)) = metrics {
+                    log.warn(
+                        "the last runtime metrics were not all exported",
+                        &[("error", Value::display(&error))],
+                    );
+                }
+            }
+        }
     }
+}
+
+/// The refusal of an exporter that could not be built.
+fn not_built(error: OtelError) -> WireError {
+    // TODO(sr-otel): move: the original's HTTP client takes any PEM text and fails when it is built
+    let error = if error == OtelError::Exporter("the CA certificate is not valid PEM") {
+        OtelError::Exporter("building the HTTP client failed")
+    } else {
+        error
+    };
+    WireError::Telemetry(error.to_string())
+}
+
+/// The CA certificate of the collector, from `OTEL_EXPORTER_OTLP_CERTIFICATE` (a PEM file, as the Go exporter reads it).
+async fn ca_pem(handle: &Handle, variables: &Variables) -> Result<Option<Vec<u8>>, WireError> {
+    let Some(path) = variables.get("OTEL_EXPORTER_OTLP_CERTIFICATE") else {
+        return Ok(None);
+    };
+    sr_rt::fs::read(handle, Path::new(path))
+        .await
+        .map(Some)
+        .map_err(|_| {
+            WireError::Telemetry("OTEL_EXPORTER_OTLP_CERTIFICATE cannot be read".to_owned())
+        })
 }
 
 /// The start failure of a store that did not answer within `startTimeout`.

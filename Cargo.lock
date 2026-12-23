@@ -470,6 +470,7 @@ dependencies = [
  "sr-awscreds",
  "sr-config",
  "sr-core",
+ "sr-crypto",
  "sr-eval",
  "sr-file",
  "sr-http",

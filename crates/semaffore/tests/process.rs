@@ -16,7 +16,7 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::Command;
 
-use common::{free_port, relay_bin, until, Relay, TempDir, BOUND};
+use common::{free_port, relay_bin, until, Relay, TempDir, BOUND, LISTENING};
 
 const SET: &str = "flags:\n  f:\n    variations: {a: 1, b: 2}\n    defaultRule: {variation: a}\n";
 
@@ -69,7 +69,11 @@ fn status(port: u16, path: &str) -> Option<u16> {
     text.split(' ').nth(1)?.parse().ok()
 }
 
+/// Whether this relay answers on `port`: nothing is asked before its own log says that it holds the port.
 fn ready(relay: &mut Relay, port: u16) -> bool {
+    if !relay.has_logged(LISTENING) {
+        return false;
+    }
     let mut ready = false;
     until(|| {
         ready = status(port, "/readyz") == Some(200);
@@ -164,6 +168,26 @@ fn sighup_reads_the_bootstrap_file_again_and_names_what_needs_a_restart() {
         relay.output()
     );
     assert_eq!(status(port, "/readyz"), Some(200), "{}", relay.output());
+}
+
+#[test]
+fn a_second_relay_on_a_taken_port_exits_1_and_names_the_listener() {
+    let port = free_port();
+    let first_site = Site::new(port, "");
+    let mut first = first_site.start();
+    assert!(ready(&mut first, port), "{}", first.output());
+    let second_site = Site::new(port, "");
+    let mut second = second_site.start();
+    assert_eq!(second.code(), Some(1), "{}", second.output());
+    let output = second.output();
+    assert!(
+        output.contains(&format!(
+            "semaffore: main listener 127.0.0.1:{port}: Address already in use (os error 98)"
+        )),
+        "{output}"
+    );
+    assert!(!output.contains(LISTENING), "{output}");
+    assert_eq!(status(port, "/readyz"), Some(200), "{}", first.output());
 }
 
 #[test]

@@ -3,21 +3,26 @@
     dead_code,
     clippy::unwrap_used,
     clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
     clippy::panic
 )]
 
 use std::future::Future;
-use std::net::TcpListener;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use semaffore::wire::{from_bootstrap, Parts, Wiring};
 use sr_config::Bootstrap;
 use sr_log::Logger;
 use sr_rt::{Handle, Runtime, ThreadTimer, Timer};
+
+/// The line of a relay whose main listener holds its port.
+pub const LISTENING: &str = "\"message\":\"listening\"";
 
 /// The bound of every wait of a process row.
 pub const BOUND: Duration = Duration::from_secs(20);
@@ -58,7 +63,9 @@ impl Drop for TempDir {
     }
 }
 
-/// A port nothing listens on now.
+/// A port the kernel chose a moment ago. Another socket may take it before the relay does (the bootstrap file refuses
+/// port 0, as the original), so a row talks to it only after its own relay logged [`LISTENING`]: a port has one
+/// listener.
 #[must_use]
 pub fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
@@ -68,8 +75,33 @@ pub fn free_port() -> u16 {
         .port()
 }
 
-/// Run one test body on a runtime of its own. Every task the body started must have ended when it returns.
+/// The open descriptors of this process.
+#[must_use]
+pub fn open_descriptors() -> usize {
+    std::fs::read_dir("/proc/self/fd").unwrap().count()
+}
+
+/// Run `row` while no other row of this binary counts descriptors, and require the count to come back.
+pub fn leaving_no_descriptor(row: impl FnOnce()) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _held = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let before = open_descriptors();
+    row();
+    let mut after = 0;
+    let back = until(|| {
+        after = open_descriptors();
+        after <= before
+    });
+    assert!(back, "descriptors: {before} before the row, {after} after");
+}
+
+/// Run one test body on a runtime of its own. Every task the body started must have ended when it returns, and every
+/// descriptor it opened must be closed.
 pub fn run<F: Future<Output = ()>>(body: impl FnOnce(Handle) -> F) {
+    leaving_no_descriptor(|| run_tasks(body));
+}
+
+fn run_tasks<F: Future<Output = ()>>(body: impl FnOnce(Handle) -> F) {
     let mut runtime = Runtime::new(2).unwrap();
     let handle = runtime.handle();
     runtime.block_on(body(handle));
@@ -99,6 +131,17 @@ pub fn wiring(handle: &Handle) -> Wiring {
         timer,
         log: Logger::disabled(),
         aws: Arc::new(NoAws),
+    }
+}
+
+/// What a tracer of a row runs on.
+#[must_use]
+pub fn tracer_env(handle: &Handle) -> sr_otel::Env {
+    let wiring = wiring(handle);
+    sr_otel::Env {
+        handle: wiring.handle,
+        timer: wiring.timer,
+        log: wiring.log,
     }
 }
 
@@ -196,4 +239,106 @@ pub fn until(mut done: impl FnMut() -> bool) -> bool {
         std::thread::sleep(Duration::from_millis(20));
     }
     false
+}
+
+/// One request and the whole answer of it.
+#[must_use]
+pub fn exchange(address: &str, request: &str) -> String {
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream.set_read_timeout(Some(BOUND)).unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).unwrap();
+    String::from_utf8_lossy(&answer).into_owned()
+}
+
+/// A server that answers every request `200` with one body and keeps what it was sent: an OTLP collector, or a store
+/// that lists nothing. Its thread is joined when it is dropped.
+pub struct Collector {
+    address: String,
+    seen: Arc<Mutex<Vec<Vec<u8>>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Collector {
+    #[must_use]
+    pub fn start(body: &'static str) -> Self {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = socket.local_addr().unwrap().to_string();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (kept, stopped) = (Arc::clone(&seen), Arc::clone(&stop));
+        let thread = std::thread::spawn(move || {
+            for stream in socket.incoming() {
+                if stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                let Ok(stream) = stream else { break };
+                serve(stream, body, &kept);
+            }
+        });
+        Self {
+            address,
+            seen,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    /// The requests so far, head and body.
+    #[must_use]
+    pub fn requests(&self) -> Vec<Vec<u8>> {
+        self.seen.lock().unwrap().clone()
+    }
+
+    /// Whether some request holds `text`.
+    #[must_use]
+    pub fn holds(&self, text: &str) -> bool {
+        self.requests()
+            .iter()
+            .any(|request| request.windows(text.len()).any(|w| w == text.as_bytes()))
+    }
+}
+
+impl Drop for Collector {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect(&self.address);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Reads one request with its body, keeps it, then answers.
+fn serve(mut stream: TcpStream, body: &str, seen: &Mutex<Vec<Vec<u8>>>) {
+    let _ = stream.set_read_timeout(Some(BOUND));
+    let mut request = Vec::new();
+    let mut chunk = [0; 4096];
+    while let Ok(read @ 1..) = stream.read(&mut chunk) {
+        request.extend_from_slice(&chunk[..read]);
+        if let Some(head) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+            let length = String::from_utf8_lossy(&request[..head])
+                .to_ascii_lowercase()
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok())
+                .unwrap_or(0_usize);
+            if request.len().saturating_sub(head + 4) >= length {
+                break;
+            }
+        }
+    }
+    // kept before the answer: once the sender has its answer, the relay may end at once
+    seen.lock().unwrap().push(request);
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
 }

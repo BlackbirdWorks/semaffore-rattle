@@ -6,23 +6,11 @@
 use sr_config::{Bootstrap, Sampler, Tracing};
 use sr_http::otel_info::{OpenTelemetryInfo, SignalInfo};
 use sr_otel::Variables;
-use sr_otlp::env::{signal_enabled, Signal};
 
 const BOOTSTRAP: &str = "bootstrap";
 const ENVIRONMENT: &str = "environment";
 const DEFAULT: &str = "default";
 const SAMPLER_DEFAULT: &str = "parentbased_always_on";
-
-/// Whether a signal is exported (semaffore `semaffore_otel::enabled` and `metrics_enabled`).
-// TODO(sr-otel): move
-#[must_use]
-pub fn signal_on(tracing: Option<&Tracing>, variables: &Variables, signal: Signal) -> bool {
-    signal_enabled(
-        tracing.and_then(|t| t.otlp_endpoint.as_deref()),
-        signal,
-        variables,
-    )
-}
 
 /// The settings of OpenTelemetry as `/info` tells them.
 ///
@@ -178,8 +166,8 @@ pub fn of_bootstrap(bootstrap: &Bootstrap, variables: &Variables) -> OpenTelemet
     describe(
         tracing,
         (
-            signal_on(tracing, variables, Signal::Traces),
-            signal_on(tracing, variables, Signal::Metrics),
+            sr_otel::enabled(tracing, variables),
+            sr_otel::metrics_enabled(tracing, variables),
         ),
         variables,
     )

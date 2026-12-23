@@ -12,18 +12,12 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use common::{free_port, NoAws, Relay, TempDir, BOUND};
+use common::{free_port, NoAws, Relay, TempDir, BOUND, LISTENING};
 use semaffore::app::run_with;
 use semaffore::host::{Host, Signals};
 use sr_config::Overrides;
-use sr_log::Sink;
+use sr_log::Capture;
 use sr_rt::{ManualTimer, Runtime};
-
-struct Silent;
-
-impl Sink for Silent {
-    fn write(&self, _: &str) {}
-}
 
 const FLAGS: &str =
     "bool-flag:\n  variations: {on: true, off: false}\n  defaultRule: {variation: on}\n";
@@ -210,10 +204,11 @@ fn readiness_is_not_told_before_the_keys_of_every_source_are_served() {
 
         let mut runtime = Runtime::new(2).unwrap();
         let (signals, _hangup, stop) = Signals::channel();
+        let lines = Capture::default();
         let host = Host {
             handle: runtime.handle(),
             timer: Arc::new(ManualTimer::new()),
-            sink: Arc::new(Silent),
+            sink: Arc::new(lines.clone()),
             log: Arc::default(),
             aws: Arc::new(NoAws),
             signals: Some(signals),
@@ -230,6 +225,10 @@ fn readiness_is_not_told_before_the_keys_of_every_source_are_served() {
             .map_err(|error| error.to_string())
         });
 
+        // nothing is asked before this relay holds the port
+        wait_for("its own port", || {
+            (lines.lines_with(LISTENING) > 0).then_some(())
+        });
         store.asked.recv_timeout(BOUND).unwrap();
         // the near source is read and served while the far one is held
         wait_for("the near key", || {
@@ -291,6 +290,8 @@ fn cold_starts_refuse_no_valid_key() {
             &[],
             &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
         );
+        // nothing is asked before this relay holds the port (or has ended because another does)
+        let _ = relay.has_logged(LISTENING);
         let answer = wait_for("readiness", || {
             if relay.child.try_wait().unwrap().is_some() {
                 return Some(None);

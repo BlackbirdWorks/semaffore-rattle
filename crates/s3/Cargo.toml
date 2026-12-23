@@ -12,13 +12,13 @@ sr-core = { path = "../core" }
 sr-crypto = { path = "../../lib/crypto" }
 sr-http1 = { path = "../../lib/http1" }
 sr-httpclient = { path = "../../lib/httpclient" }
+sr-log = { path = "../../lib/log" }
 sr-rt = { path = "../../lib/rt" }
 sr-sigv4 = { path = "../../lib/sigv4" }
 sr-time = { path = "../../lib/time" }
 sr-xml = { path = "../../lib/xml" }
 
 [dev-dependencies]
-sr-log = { path = "../../lib/log" }
 sr-tls = { path = "../../lib/tls" }
 
 [lints]

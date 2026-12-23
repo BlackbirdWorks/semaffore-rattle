@@ -14,10 +14,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use common::{connection, World, STATIC};
+use sr_awscreds::{Files, ReadFuture};
 use sr_config::S3Connection;
 use sr_core::source::{Source, SourceError};
 use sr_http1::HeaderMap;
 use sr_httpclient::{Cause, HttpError, HttpRequest, HttpResponse, HttpSend, SendFuture};
+use sr_log::{Capture, Format, Level, Logger};
 use sr_s3::{S3BuildError, S3Source};
 
 /// Refuses every request with `status` and keeps the URL, or finds no server for status 0.
@@ -457,4 +459,66 @@ fn a_form_whose_address_would_be_wrong_is_refused_at_start() {
             );
         }
     }
+}
+
+/// STS hands out keys that have ended; the store refuses.
+struct Stale;
+
+impl HttpSend for Stale {
+    fn send(&self, request: HttpRequest, _deadline: Instant) -> SendFuture<'_> {
+        let sts = request.url.host().starts_with("sts.");
+        Box::pin(async move {
+            let body =
+                "<R><AssumeRoleWithWebIdentityResult><Credentials><AccessKeyId>id</AccessKeyId>\
+                        <SecretAccessKey>word</SecretAccessKey><SessionToken>session</SessionToken>\
+                        <Expiration>2000-01-01T00:00:00Z</Expiration></Credentials>\
+                        </AssumeRoleWithWebIdentityResult></R>";
+            Ok(HttpResponse {
+                status: if sts { 200 } else { 403 },
+                headers: HeaderMap::new(),
+                body: if sts { body.into() } else { Vec::new() },
+            })
+        })
+    }
+}
+
+struct Token;
+
+impl Files for Token {
+    fn read(&self, _path: String) -> ReadFuture<'_> {
+        Box::pin(async { Ok("identity".to_owned()) })
+    }
+}
+
+#[test]
+fn a_refresh_that_fails_is_told_to_the_logger_of_the_source() {
+    let world = World::new();
+    let made = connection(
+        "http://h",
+        "    credentials:\n      type: webIdentity\n      roleArn: r\n      tokenFile: /t\n",
+    );
+    let mut context = world.context(&made);
+    context.http = Arc::new(Stale);
+    context.files = Arc::new(Token);
+    let lines = Capture::default();
+    let var = |_: &str| None;
+    let store = world
+        .rt
+        .block_on(S3Source::connect(
+            "store",
+            &made,
+            &var,
+            &world.rt.handle(),
+            context,
+        ))
+        .expect("source")
+        .with_log(&Logger::new(
+            Format::Text,
+            Level::Warn,
+            Arc::new(lines.clone()),
+        ));
+    for _ in 0..2 {
+        assert_eq!(world.rt.block_on(store.read("k")), Err(SourceError::Denied));
+    }
+    assert_eq!(lines.lines_with("credential refresh failed"), 1);
 }

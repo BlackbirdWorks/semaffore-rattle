@@ -17,6 +17,7 @@ use sr_core::source::{
     BoxFuture, FolderPage, Object, ObjectInfo, Source, SourceError, Version, MAX_OBJECT_BYTES,
 };
 use sr_core::trace::{Attr, Child, PassTrace, SpanKind};
+use sr_log::Logger;
 use sr_rt::Handle;
 use sr_time::Timestamp;
 use sr_xml::Element;
@@ -317,6 +318,13 @@ impl S3Source {
             partial: Mutex::new(BTreeMap::new()),
             pass: PassTrace::default(),
         })
+    }
+
+    /// The same source, writing the lines of a failed credential refresh to `log`.
+    #[must_use]
+    pub fn with_log(self, log: &Logger) -> Self {
+        self.client.credentials.log_to(log);
+        self
     }
 
     /// The same source with a smaller page (one to [`MAX_PAGE`] keys), to make a listing paginate.

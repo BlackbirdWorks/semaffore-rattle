@@ -42,6 +42,7 @@ pub use store::{
 };
 
 use crate::poll;
+use crate::report::ContentDigest;
 use crate::swap::Swap;
 use crate::trace::{Attr, Child, SharedTracer, SpanKind, Trace};
 
@@ -571,7 +572,10 @@ impl PassLine {
 /// (semaphore `flagdata.objectName`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum FileId {
-    // TODO: `Object`, a file that a source gave, comes with the loader and the content digest of `report`
+    /// A file that a source gave.
+    // TODO: the allow goes when the loader lands
+    #[allow(dead_code)]
+    Object(Arc<((String, String), Option<ContentDigest>)>),
     /// A document that came with no name: the document itself, by address.
     Document(usize),
 }

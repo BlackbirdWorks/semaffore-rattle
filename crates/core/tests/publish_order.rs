@@ -2,7 +2,11 @@
 //! admin keys and the sets of the lane.
 
 #![cfg(test)]
-#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing
+)]
 
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;

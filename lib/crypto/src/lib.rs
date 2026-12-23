@@ -2,6 +2,7 @@
 //!
 //! No function here panics on any input.
 
+pub mod base64;
 mod block;
 pub mod hex;
 pub mod hmac;

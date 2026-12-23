@@ -500,6 +500,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "sr-awscreds"
+version = "0.1.0"
+dependencies = [
+ "sr-crypto",
+ "sr-http1",
+ "sr-httpclient",
+ "sr-json",
+ "sr-rt",
+ "sr-sigv4",
+ "sr-time",
+ "sr-xml",
+]
+
+[[package]]
 name = "sr-config"
 version = "0.1.0"
 dependencies = [

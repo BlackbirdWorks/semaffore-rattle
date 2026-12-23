@@ -33,6 +33,10 @@ name = "sr-lru"
 version = "0.1.0"
 
 [[package]]
+name = "sr-otlp"
+version = "0.1.0"
+
+[[package]]
 name = "sr-resp"
 version = "0.1.0"
 

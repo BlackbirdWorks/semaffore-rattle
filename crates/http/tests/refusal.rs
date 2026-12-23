@@ -30,6 +30,7 @@ use sr_http::listen::{serve, Env, Limits, Server, Stats};
 use sr_http::ofrep::{evaluate_bulk, evaluate_one};
 use sr_http::server::{router, AppState, MainRoute, MainService, Settings};
 use sr_http::service::{Response, Service};
+use sr_log::Logger;
 use sr_rt::net::TcpListener;
 use sr_rt::{oneshot, Handle, ManualTimer};
 use support::{at, logger, request, run, Chunks};
@@ -60,11 +61,16 @@ struct Relay {
 
 /// One keyed flag set whose flag asks a segment store, with a usage ledger.
 fn relay() -> Relay {
+    logged_relay(Logger::disabled())
+}
+
+/// [`relay`] with everything of it that can log writing to `log`.
+fn logged_relay(log: Logger) -> Relay {
     let store = Arc::new(MemoryStore::new());
     let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
     let setup = SegmentSetup {
         call: bound(),
-        states: ConnStates::default(),
+        states: ConnStates::logged(log.clone()),
         stores: BTreeMap::from([("v".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
@@ -96,7 +102,7 @@ fn relay() -> Relay {
         terms,
         Some(SegmentsHandle(Arc::new(setup.build(&document.segments)))),
     );
-    let registry = Arc::new(Registry::new());
+    let registry = Arc::new(Registry::new().with_logger(log));
     registry.store(Snapshot::new(vec![set]));
     let ledger = Arc::new(UsageLedger::new());
     let state = AppState {
@@ -272,29 +278,49 @@ fn http1_answers_before_the_body_and_closes() {
     });
 }
 
-/// A flood of refusals writes no log line.
+/// A flood of refusals writes no log line at any level, from the routes or from the listener in front of them.
 #[test]
 fn refusals_write_no_log_line() {
-    run(|_| async {
-        let relay = relay();
+    run(|handle| async move {
         let (log, capture) = logger();
-        let registry = Arc::new(Registry::new().with_logger(log));
-        registry.store(Snapshot::new(Vec::new()));
-        let state = AppState {
-            registry,
-            ..relay.state.clone()
+        let relay = logged_relay(log.clone());
+        let socket = TcpListener::bind(&handle, "127.0.0.1:0".parse().unwrap(), 16).unwrap();
+        let address = socket.local_addr().unwrap();
+        let env = Env {
+            handle: handle.clone(),
+            timer: Arc::new(ManualTimer::new()),
+            log,
+            stats: Arc::new(Stats::default()),
         };
-        let app = router(state);
-        let lines = [("x-api-key", decoded(WRONG))];
-        let before = capture.text();
-        for _ in 0..50 {
+        let server = Server {
+            socket,
+            service: Arc::new(relay.app),
+            tls: None,
+            limits: Limits::api(true, std::time::Duration::ZERO),
+        };
+        let (stop, stopped) = oneshot::channel::<()>();
+        let served = handle.spawn(serve(server, env, async move {
+            let _ = stopped.await;
+        }));
+        let wrong = decoded(WRONG);
+        for round in 0..50 {
             for path in [ONE, BULK] {
-                let mut body = Chunks::of(CONTEXT.as_bytes());
-                let response = app.call(request("POST", path, &lines, &mut body)).await;
-                assert_eq!(response.status, 401);
+                let mut stream = TcpStream::connect(address).unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(60)))
+                    .unwrap();
+                let head = format!(
+                    "POST {path} HTTP/1.1\r\nHost: relay\r\nX-API-Key: {wrong}\r\nContent-Length: 2\r\n\r\n{{}}"
+                );
+                stream.write_all(head.as_bytes()).unwrap();
+                let mut seen = Vec::new();
+                let _ = stream.read_to_end(&mut seen);
+                assert!(seen.starts_with(b"HTTP/1.1 401 "), "{round} {path}");
             }
         }
-        assert_eq!(capture.text(), before);
+        let _ = stop.send(());
+        served.await.unwrap();
+        assert_eq!(capture.text(), "");
     });
 }
 
@@ -450,5 +476,28 @@ fn a_refused_request_reaches_nothing() {
         }
         assert_eq!(relay.store.calls(), 0);
         assert_eq!(relay.ledger.drain().len(), 0);
+    });
+}
+
+/// HTTP/2: the answer comes while the request stream is open with no data, and the connection serves the next request.
+#[test]
+fn http2_answers_before_the_data_and_keeps_the_connection() {
+    run(|handle| async move {
+        let (stop, served) = listening(&handle, |address| {
+            let wrong = decoded(WRONG);
+            let stream = TcpStream::connect(address).unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(60)))
+                .unwrap();
+            let mut client = support::h2::H2::start(stream, &[]);
+            for stream in [1, 3] {
+                let headers = [("x-api-key", wrong.as_str()), ("content-length", "1000000")];
+                let head = client.head(stream, "POST", ONE, &headers, false);
+                client.send(&head);
+                assert_eq!(client.status_of(stream), "401", "{stream}");
+            }
+        });
+        let _ = stop.send(());
+        served.await.unwrap();
     });
 }

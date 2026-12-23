@@ -35,6 +35,10 @@ struct Inbox {
     bytes: Vec<u8>,
     ended: bool,
     released: usize,
+    /// The client waits for `100 Continue`, not yet sent.
+    expects: bool,
+    /// The service has asked for the body.
+    asked: bool,
 }
 
 struct Queue {
@@ -57,6 +61,13 @@ struct Incoming {
 impl Body for Incoming {
     fn chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, BodyError>> {
         Box::pin(async move {
+            // the first read of an awaited body tells the connection to ask for it
+            let ask = self
+                .queue
+                .with(|inbox| inbox.expects && !std::mem::replace(&mut inbox.asked, true));
+            if ask {
+                self.taken.notify_one();
+            }
             loop {
                 let found = self.queue.with(|inbox| {
                     if inbox.bytes.is_empty() {
@@ -127,6 +138,18 @@ fn too_many_values(head: &RequestHead) -> bool {
         }
     }
     fields > MAX_HEADER_VALUES || announced > MAX_HEADER_VALUES
+}
+
+/// Whether an `expect` field lists `100-continue`, as `net/http` reads it: other expectations are ignored over HTTP/2.
+fn expects_continue(head: &RequestHead) -> bool {
+    head.headers()
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("expect"))
+        .any(|(_, value)| {
+            value
+                .split(|&byte| matches!(byte, b' ' | b',' | b'\t'))
+                .any(|token| token.eq_ignore_ascii_case(b"100-continue"))
+        })
 }
 
 /// The headers with a length where the `http2` server of Go gives one: not for a status that has no body, and not for
@@ -210,6 +233,7 @@ impl Driver<'_> {
         let queue = Arc::new(Queue {
             inbox: Mutex::new(Inbox {
                 ended: end_stream,
+                expects: expects_continue(head),
                 ..Inbox::default()
             }),
             arrived: Notify::new(),
@@ -348,11 +372,17 @@ impl Driver<'_> {
         }
     }
 
-    /// Gives back the window of what the services took.
+    /// Asks for the bodies that the services wait for and gives back the window of what they took.
     fn release(&mut self) {
         for (&id, stream) in &self.streams {
             if let Some(queue) = &stream.queue {
-                let taken = queue.with(|inbox| std::mem::take(&mut inbox.released));
+                let (ask, taken) = queue.with(|inbox| {
+                    let ask = inbox.asked && std::mem::take(&mut inbox.expects);
+                    (ask, std::mem::take(&mut inbox.released))
+                });
+                if ask {
+                    self.h2.send_continue(id);
+                }
                 if taken > 0 {
                     self.h2.release_capacity(id, taken);
                 }

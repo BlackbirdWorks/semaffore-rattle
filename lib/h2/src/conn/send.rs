@@ -35,6 +35,14 @@ impl Connection {
         Ok(())
     }
 
+    /// Queues `100 Continue`; nothing once the stream has its final head or is gone.
+    pub fn send_continue(&mut self, stream: u32) {
+        let waiting = self.streams.get(&stream);
+        if waiting.is_some_and(|known| matches!(known.outgoing, Outgoing::Head)) {
+            self.write_headers(stream, Some(100), &HeaderMap::new(), false);
+        }
+    }
+
     /// How many body octets [`Connection::send_data`] would take now.
     #[must_use]
     pub fn send_capacity(&self, stream: u32) -> usize {

@@ -130,6 +130,7 @@ These cannot be closed in Rattle today.
 20. Follows Go, differs from semaffore: HTTP/2 answers `204`, `304` and an empty answer to `HEAD` carry no
     `content-length`.
 21. Follows Go, differs from semaffore: HTTP/2 sends no keepalive ping (semaffore: after 60 s of silence, 20 s to answer).
+22. Follows Go, differs from semaffore: HTTP/2 answers `100 Continue` when an expected body is first read.
 
 Anything else found during the port is stopped and reported, not added here silently.
 

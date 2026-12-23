@@ -11,8 +11,9 @@ mod support;
 
 use std::time::Duration;
 
+use sr_h2::frame::write_frame;
 use sr_http::listen::{Limits, DEFAULT_DRAIN};
-use support::h2::{CONTINUATION, INITIAL_WINDOW, PING, SETTINGS};
+use support::h2::{CONTINUATION, DATA, INITIAL_WINDOW, PING, SETTINGS};
 use support::server::{Client, Running, BIG, WORDS};
 
 const MS: Duration = Duration::from_millis(1);
@@ -75,6 +76,34 @@ fn content_length_is_sent_where_net_http_sends_it() {
         let answer = client.answers(1).remove(&stream).unwrap();
         let got = answer.headers.get("content-length").map(String::as_str);
         assert_eq!((answer.status.as_str(), got), (status, length), "{name}");
+    }
+    drop(client);
+    server.joined();
+}
+
+/// As the `http2` server of Go: `100 Continue` when the body is first read, never for an answer given without it.
+#[test]
+fn an_expected_body_is_asked_for_when_it_is_read() {
+    let server = Running::start(api());
+    let mut client = server.h2();
+    let head = client.head(1, "POST", "/echo", &[("expect", "100-Continue")], false);
+    client.send(&head);
+    let interim = client.status_of(1);
+    assert_eq!(interim, "100");
+    client.data(1, b"ab", true);
+    assert_eq!(client.answers(1)[&1].body, b"ab");
+    let cases = [
+        ("answered without the body", "/", "100-continue"),
+        ("another expectation", "/echo", "something"),
+    ];
+    for (stream, (name, path, expect)) in (3_u32..).step_by(2).zip(cases) {
+        let head = client.head(stream, "POST", path, &[("expect", expect)], false);
+        // one write: the body is there before the answer, so no reset follows it
+        let mut whole = head;
+        write_frame(&mut whole, DATA, 1, stream, b"cd");
+        client.send(&whole);
+        let answer = client.answers(1).remove(&stream).unwrap();
+        assert_eq!(answer.status, "200", "{name}");
     }
     drop(client);
     server.joined();

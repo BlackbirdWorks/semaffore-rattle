@@ -154,6 +154,19 @@ impl<S: Read + Write> H2<S> {
         }
     }
 
+    /// The status of the next header block, past settings and window updates.
+    pub fn status_of(&mut self, stream: u32) -> String {
+        loop {
+            let (head, payload) = self.frame().expect("a header block");
+            if head.kind == HEADERS {
+                assert_eq!(head.stream, stream);
+                let fields = self.decoder.decode(&payload).expect("block").fields;
+                let status = fields.iter().find(|field| field.name == b":status");
+                return String::from_utf8(status.expect("status").value.clone()).expect("value");
+            }
+        }
+    }
+
     /// Every word until the connection ends.
     pub fn rest(&mut self) -> Vec<String> {
         std::iter::from_fn(|| self.word()).collect()

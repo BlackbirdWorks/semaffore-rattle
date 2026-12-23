@@ -572,8 +572,6 @@ impl PassLine {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum FileId {
     /// A file that a source gave.
-    // TODO: the allow goes when the loader lands
-    #[allow(dead_code)]
     Object(Arc<((String, String), Option<ContentDigest>)>),
     /// A document that came with no name: the document itself, by address.
     Document(usize),

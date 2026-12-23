@@ -177,7 +177,6 @@ impl SetCounters {
     }
 
     /// Whether the set holds exactly these flags (distinct names): a generation with the same flags takes it over.
-    #[allow(dead_code)] // the state, not ported yet, calls it
     pub(crate) fn holds_all<'a>(
         &self,
         size: usize,

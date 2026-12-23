@@ -261,7 +261,6 @@ impl Round {
 
     /// Take back the refusals counted since there were `count`: the caller only looked, and whoever reads what was
     /// refused asks again and counts it.
-    #[allow(dead_code)] // the loader, not ported yet, calls it
     pub(crate) const fn uncount(&mut self, count: usize) {
         self.refused = count;
     }

@@ -1,17 +1,19 @@
 //! A source pass prepares the next scheduled dates of the flags it holds, so that requests do not apply the steps.
 
-#![cfg(test)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+mod support;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use jiff::Timestamp;
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::state::{Registry, Status};
-use semaffore_eval::Clock;
+use sr_core::loader::{Loader, LoaderConfig, SetSource};
+use sr_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
+use sr_core::state::{Registry, Status};
+use sr_eval::Clock;
+use sr_time::Timestamp;
 
 const SET: &str = "name: s\nflags:\n  - key: f.yaml\n";
 
@@ -72,7 +74,7 @@ struct Seconds(Arc<AtomicI64>);
 
 impl Clock for Seconds {
     fn now(&self) -> Timestamp {
-        Timestamp::from_second(self.0.load(Ordering::SeqCst)).unwrap_or(Timestamp::UNIX_EPOCH)
+        Timestamp::from_second(self.0.load(Ordering::SeqCst)).unwrap()
     }
 }
 
@@ -80,41 +82,44 @@ fn day(of: u8) -> Timestamp {
     format!("2030-01-0{of}T00:00:00Z").parse().unwrap()
 }
 
-#[tokio::test]
-async fn a_pass_prepares_the_dates_that_follow() {
-    let files = Files::default();
-    files.0.lock().unwrap().extend([
-        ("flagsets/s.yaml".to_owned(), SET.to_owned()),
-        ("f.yaml".to_owned(), flags()),
-    ]);
-    let source: Arc<dyn Source> = Arc::new(files);
-    let config = LoaderConfig {
-        unusable: BTreeMap::default(),
-        set_sources: vec![SetSource {
-            connection: "flags".to_owned(),
-            prefix: Some("flagsets/".to_owned()),
-            key: None,
-        }],
-        default_set: None,
-    };
-    let clock = Arc::new(AtomicI64::new(day(1).as_second()));
-    let registry = Arc::new(Registry::new());
-    let mut loader = Loader::new(
-        config,
-        BTreeMap::from([("flags".to_owned(), source)]),
-        Arc::clone(&registry),
-        Arc::new(Status::new()),
-    )
-    .with_clock(Arc::new(Seconds(Arc::clone(&clock))));
-    // on 1 January the dates up to the 4th are ready; the pass on the 6th readies up to the 9th
-    let ready = |of: u8| {
-        let snapshot = registry.load();
-        let set = snapshot.public().unwrap();
-        set.flags["f"].is_prepared(day(of).as_nanosecond())
-    };
-    loader.pass().await;
-    assert_eq!((ready(4), ready(6)), (true, false), "as loaded");
-    clock.store(day(6).as_second(), Ordering::SeqCst);
-    loader.pass().await;
-    assert_eq!((ready(6), ready(9)), (true, true), "after a later pass");
+#[test]
+fn a_pass_prepares_the_dates_that_follow() {
+    support::run(|handle| async move {
+        let files = Files::default();
+        files.0.lock().unwrap().extend([
+            ("flagsets/s.yaml".to_owned(), SET.to_owned()),
+            ("f.yaml".to_owned(), flags()),
+        ]);
+        let source: Arc<dyn Source> = Arc::new(files);
+        let config = LoaderConfig {
+            unusable: BTreeMap::default(),
+            set_sources: vec![SetSource {
+                connection: "flags".to_owned(),
+                prefix: Some("flagsets/".to_owned()),
+                key: None,
+            }],
+            default_set: None,
+        };
+        let clock = Arc::new(AtomicI64::new(day(1).as_second()));
+        let registry = Arc::new(Registry::new());
+        let mut loader = Loader::new(
+            &handle,
+            config,
+            BTreeMap::from([("flags".to_owned(), source)]),
+            Arc::clone(&registry),
+            Arc::new(Status::new()),
+        )
+        .with_clock(Arc::new(Seconds(Arc::clone(&clock))));
+        // on 1 January the dates up to the 4th are ready; the pass on the 6th readies up to the 9th
+        let ready = |of: u8| {
+            let snapshot = registry.load();
+            let set = snapshot.public().unwrap();
+            set.flags["f"].is_prepared(day(of).unix_nanos())
+        };
+        loader.pass().await;
+        assert_eq!((ready(4), ready(6)), (true, false), "as loaded");
+        clock.store(day(6).as_second(), Ordering::SeqCst);
+        loader.pass().await;
+        assert_eq!((ready(6), ready(9)), (true, true), "after a later pass");
+    });
 }

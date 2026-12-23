@@ -553,12 +553,10 @@ struct Writer {
 }
 
 /// The result of parsing one flag file: what it holds, or why it is refused.
-#[allow(dead_code)] // until the loader lands
 pub(crate) type Parse = Result<Parsed, Refusal>;
 
 /// What a flag file holds.
 #[derive(Debug)]
-#[allow(dead_code)] // until the loader lands
 pub(crate) struct Parsed {
     pub(crate) flags: Arc<FlagMap>,
     pub(crate) queries: Arc<Queries>,
@@ -573,7 +571,6 @@ pub(crate) struct Parsed {
 #[derive(Debug, Default)]
 pub(crate) struct Parses(Mutex<HashMap<ContentDigest, Weak<Parse>>>);
 
-#[allow(dead_code)] // until the loader lands
 impl Parses {
     /// The parse of this content, when an object refers to one.
     pub(crate) fn find(&self, digest: &ContentDigest) -> Option<Arc<Parse>> {
@@ -711,7 +708,6 @@ impl Registry {
         &self.log
     }
 
-    #[allow(dead_code)] // until the loader lands
     pub(crate) const fn parses(&self) -> &Parses {
         &self.parses
     }

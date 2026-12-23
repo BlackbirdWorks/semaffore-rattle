@@ -131,7 +131,6 @@ pub struct ServedObject {
 impl ServedObject {
     /// The flag file `key` of `connection` (semaphore `objectName`).
     #[must_use]
-    #[allow(dead_code)] // until the loader lands
     pub(crate) fn flags(
         connection: &str,
         key: &str,
@@ -146,7 +145,6 @@ impl ServedObject {
 
     /// The segments file `key` of `connection`; its count is the segments it defines.
     #[must_use]
-    #[allow(dead_code)] // until the loader lands
     pub(crate) fn segments(
         (connection, key): (&str, &str),
         digest: &ContentDigest,
@@ -155,7 +153,6 @@ impl ServedObject {
         Self::named(ObjectKind::Segments, (connection, key), digest, segments)
     }
 
-    #[allow(dead_code)] // until the loader lands
     fn named(
         kind: ObjectKind,
         (connection, key): (&str, &str),
@@ -178,7 +175,6 @@ impl ServedObject {
 
     /// The flag set file `key` of `connection`, under semaphore's name and key of its document (`setObjectName`).
     #[must_use]
-    #[allow(dead_code)] // until the loader lands
     pub(crate) fn flag_set(connection: &str, key: &str, digest: &ContentDigest) -> Self {
         let place = sha256_hex(format!("{connection}/{key}").as_bytes());
         let hash = short(&place, 12);
@@ -195,7 +191,6 @@ impl ServedObject {
     }
 }
 
-#[allow(dead_code)] // until the loader lands
 fn short(text: &str, length: usize) -> &str {
     text.get(..length).unwrap_or(text)
 }
@@ -208,7 +203,6 @@ pub(crate) struct ContentDigest {
 }
 
 impl ContentDigest {
-    #[allow(dead_code)] // until the loader lands
     #[must_use]
     pub(crate) fn of(body: &[u8]) -> Self {
         Self {
@@ -360,14 +354,12 @@ pub struct RequestLimit {
 
 /// What the merge of the places counted, between passes.
 #[derive(Debug, Default)]
-#[allow(dead_code)] // until the loader lands
 pub(crate) struct Counter {
     report: LoadReport,
     /// The API keys of the flag sets of the report, in its order: compared, never shown.
     keys: Vec<Vec<ApiKey>>,
 }
 
-#[allow(dead_code)] // until the loader lands
 impl Counter {
     /// Count the end of a pass of one place.
     pub(crate) const fn pass(&mut self, complete: bool, now: Option<Timestamp>) {

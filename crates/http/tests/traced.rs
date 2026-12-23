@@ -610,10 +610,12 @@ fn a_header_on_a_span_is_bounded() {
     });
 }
 
+type Fields = [(&'static str, &'static str)];
+
 /// A request of HTTP/2 names its host in `:authority`; semaffore puts that on the span when there is no `host`.
 #[test]
 fn the_server_span_of_an_http2_request_names_its_authority() {
-    let cases: [(&str, &[(&str, &str)], &str); 3] = [
+    let cases: [(&str, &Fields, &str); 3] = [
         (
             "the authority",
             &[(":authority", "relay.example:8080")],

@@ -6,6 +6,8 @@ use sr_http1::{
     WriteError,
 };
 
+type Pairs = [(&'static str, &'static str)];
+
 const DATE: &str = "Wed, 23 Dec 2026 17:13:53 GMT";
 
 fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
@@ -286,7 +288,7 @@ fn a_length_is_written_where_it_is_placed() {
 #[test]
 fn headers_are_inserted_and_removed() {
     let start = [("a", "1"), ("b", "2"), ("A", "3")];
-    let inserted: [(&str, usize, &[(&str, &str)]); 3] = [
+    let inserted: [(&str, usize, &Pairs); 3] = [
         (
             "first",
             0,

@@ -20,8 +20,8 @@ use sr_core::segments::{
     DialState, InitError, MetaRead, ProbePlan, ProbeSegment, SdkMeta, Store, StoreError,
 };
 use sr_rt::{Handle, ThreadTimer, Timer};
-use sr_valkey::{GlideOptions, ReadFrom, ValkeyBuildError, ValkeyStore, WriteError};
-use store_support::{connection, store_with};
+use sr_valkey::{GlideOptions, ReadFrom, RetryWaiter, ValkeyBuildError, ValkeyStore, WriteError};
+use store_support::{connection, store_with, Gate};
 use support::{bulk, until, Act, Fake};
 
 const TIMEOUTS: &str = ", lookupTimeout: 1m, timeouts: {connect: 1m, io: 1m}";
@@ -487,6 +487,47 @@ fn an_endpoint_with_no_primary_is_served_read_only() {
         }
         fake.stop().await;
     });
+}
+
+/// A node that is down when the connection is made is found once it answers, as GLIDE's background reconnect finds it.
+#[test]
+fn a_node_down_at_the_connect_is_found_later() {
+    for (name, role, read_only) in [
+        ("primary", "role:master\r\n", false),
+        ("replica-only endpoint", "role:slave\r\n", true),
+    ] {
+        run(|handle, timer| async move {
+            let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let is_up = Arc::clone(&up);
+            let fake = Fake::start(&handle, move |_, words| {
+                if !is_up.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Act::Close(Vec::new());
+                }
+                match words[0].as_str() {
+                    "HELLO" => support::send("%1\r\n+proto\r\n:3\r\n"),
+                    "INFO" => support::send(&bulk(role)),
+                    "CLUSTER" => {
+                        support::send("-ERR This instance has cluster support disabled\r\n")
+                    }
+                    _ => support::send("+PONG\r\n"),
+                }
+            });
+            let gate = Gate::new();
+            let options = GlideOptions {
+                retry_waiter: Some(RetryWaiter(Arc::<Gate>::clone(&gate))),
+                ..GlideOptions::default()
+            };
+            let store =
+                store_with(&handle, &timer, &[fake.address.port()], TIMEOUTS, &options).await;
+            until("the first try failed", || gate.waits() == 1).await;
+            assert_ne!(store.dial_state(), DialState::Connected, "{name}");
+            up.store(true, std::sync::atomic::Ordering::SeqCst);
+            gate.tick();
+            assert!(store.wait_up(Duration::from_secs(60)).await, "{name}");
+            assert_eq!(store.read_only_endpoint(), read_only, "{name}");
+            shut(fake, store).await;
+        });
+    }
 }
 
 #[test]

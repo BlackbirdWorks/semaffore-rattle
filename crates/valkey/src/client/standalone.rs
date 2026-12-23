@@ -1,6 +1,5 @@
 //! The standalone client over one or more addresses: the primary is the node that says so.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use sr_resp::{ServerError, Value};
@@ -17,12 +16,13 @@ pub enum Discovery {
     Static,
 }
 
-/// The nodes of a standalone connection. Dropping it ends their connections.
+/// The primary of a standalone connection. Dropping it ends its connection.
+///
+/// A replica found beside it is not kept: every request is a pipeline, and GLIDE's standalone client sends those to
+/// the primary whatever it reads from.
 #[derive(Debug)]
 pub struct Standalone {
     primary: Redial,
-    replicas: Vec<Redial>,
-    turn: AtomicUsize,
 }
 
 /// What one address said of itself.
@@ -92,7 +92,7 @@ impl Standalone {
                     return Err(ClientError::Connection("no address"));
                 };
                 let primary = Redial::connect(handle, timer, first).await?;
-                Ok(Self::of(primary, Vec::new()))
+                Ok(Self { primary })
             }
             Discovery::Ask => Self::discover(handle, &timer, nodes).await,
         }
@@ -114,33 +114,24 @@ impl Standalone {
                 Err(error) => failures.push(error),
             }
         }
-        let Some(primary) = primary else {
-            let error = no_primary(!replicas.is_empty(), failures);
-            for node in replicas {
-                node.connection.close().await;
-            }
-            return Err(error);
-        };
-        let adopt =
-            |node: Node| Redial::adopt(handle, Arc::clone(timer), node.settings, node.connection);
-        Ok(Self::of(
-            adopt(primary),
-            replicas.into_iter().map(adopt).collect(),
-        ))
-    }
-
-    const fn of(primary: Redial, replicas: Vec<Redial>) -> Self {
-        Self {
-            primary,
-            replicas,
-            turn: AtomicUsize::new(0),
+        let found = !replicas.is_empty();
+        for node in replicas {
+            node.connection.close().await;
         }
+        let Some(node) = primary else {
+            return Err(no_primary(found, failures));
+        };
+        Ok(Self {
+            primary: Redial::adopt(handle, Arc::clone(timer), node.settings, node.connection),
+        })
     }
 
     /// The first address as given, dialled with its first request.
     #[must_use]
     pub fn lazy(handle: &Handle, timer: Arc<dyn Timer>, node: Settings) -> Self {
-        Self::of(Redial::lazy(handle, timer, node), Vec::new())
+        Self {
+            primary: Redial::lazy(handle, timer, node),
+        }
     }
 
     /// One round trip on the primary, as [`Redial::send`].
@@ -151,31 +142,13 @@ impl Standalone {
         self.primary.send(pipeline).await
     }
 
-    /// One round trip of read commands on the replicas in turn, on the primary when there is none.
-    ///
-    /// # Errors
-    /// [`ClientError`].
-    pub async fn read_replica(&self, pipeline: &Pipeline) -> Result<Vec<Value>, ClientError> {
-        let turn = self.turn.fetch_add(1, Ordering::Relaxed);
-        let replica = turn
-            .checked_rem(self.replicas.len())
-            .and_then(|at| self.replicas.get(at));
-        replica.unwrap_or(&self.primary).send(pipeline).await
-    }
-
-    /// Gives up every connection; each is dialled again.
+    /// Gives up the connection; it is dialled again.
     pub fn renew(&self) {
         self.primary.renew();
-        for replica in &self.replicas {
-            replica.renew();
-        }
     }
 
-    /// Ends every connection and waits for its task.
+    /// Ends the connection and waits for its task.
     pub async fn close(self) {
         self.primary.close().await;
-        for replica in self.replicas {
-            replica.close().await;
-        }
     }
 }

@@ -87,34 +87,12 @@ fn the_primary_takes_the_requests_wherever_it_is_listed() {
                 .await
                 .unwrap();
             assert_eq!(client.send(&get()).await, answered("primary"), "{name}");
-            let mut replicas = Vec::new();
-            for _ in 0..2 {
-                replicas.push(client.read_replica(&get()).await.unwrap());
-            }
-            assert_ne!(replicas[0], replicas[1], "{name}: the replicas take turns");
-            assert!(
-                !replicas.contains(&answered("primary").unwrap()),
-                "{name}: {replicas:?}"
-            );
             assert!(nodes.iter().all(asked), "{name}");
             client.close().await;
             for fake in nodes {
                 fake.stop().await;
             }
         }
-    });
-}
-
-#[test]
-fn a_primary_alone_answers_the_replica_reads_too() {
-    run(|handle| async move {
-        let fake = node(&handle, Role::Primary, "primary");
-        let client = Standalone::connect(&handle, timer(), vec![settings(&fake)], Discovery::Ask)
-            .await
-            .unwrap();
-        assert_eq!(client.read_replica(&get()).await, answered("primary"));
-        client.close().await;
-        fake.stop().await;
     });
 }
 
@@ -187,7 +165,6 @@ fn a_static_endpoint_is_trusted_as_given() {
                     .unwrap()
             };
             assert_eq!(client.send(&get()).await, answered("replica"), "{name}");
-            assert_eq!(client.read_replica(&get()).await, answered("replica"));
             assert!(!asked(&fake), "{name}");
             client.close().await;
             fake.stop().await;

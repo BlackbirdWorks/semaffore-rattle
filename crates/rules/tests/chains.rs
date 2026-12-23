@@ -265,3 +265,22 @@ fn each_limit_is_refused_one_past_it_with_its_own_error() {
         assert_eq!(past, Err(want), "{}: one past it", row.name);
     }
 }
+
+#[test]
+fn a_limit_error_names_the_limit() {
+    for (limit, name) in [
+        (Limit::Bytes, "length in bytes"),
+        (Limit::Nesting, "nesting depth"),
+        (Limit::Path, "attribute path depth"),
+        (Limit::Elements, "number of list elements"),
+        (Limit::Tokens, "number of tokens"),
+    ] {
+        let error = LimitError {
+            limit,
+            value: 3,
+            max: 2,
+        };
+        let want = format!("query exceeds a limit: the {name} is 3, the limit is 2");
+        assert_eq!(error.to_string(), want, "{name}");
+    }
+}

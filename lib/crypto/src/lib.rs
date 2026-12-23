@@ -5,3 +5,4 @@
 mod block;
 pub mod hex;
 pub mod sha1;
+pub mod sha256;

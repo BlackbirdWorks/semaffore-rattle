@@ -422,7 +422,7 @@ impl Body for Tracked<'_, '_> {
 
 pub(crate) type SharedService = Arc<dyn crate::service::Service>;
 
-fn http_date() -> String {
+pub(crate) fn http_date() -> String {
     Timestamp::from_system_time(SystemTime::now())
         .map(Timestamp::http_date)
         .unwrap_or_default()

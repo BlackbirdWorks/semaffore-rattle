@@ -1,0 +1,536 @@
+//! HTTP/2 on a cleartext listener with a manual clock: the streams, the limits, the drain and the abuse bounds.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+mod support;
+
+use std::time::Duration;
+
+use sr_http::listen::{Limits, DEFAULT_DRAIN};
+use support::h2::{CONTINUATION, INITIAL_WINDOW, PING, SETTINGS};
+use support::server::{Client, Running, BIG, WORDS};
+
+const MS: Duration = Duration::from_millis(1);
+
+fn secs(seconds: u64) -> Duration {
+    Duration::from_secs(seconds)
+}
+
+fn api() -> Limits {
+    Limits::api(true, DEFAULT_DRAIN)
+}
+
+fn ops() -> Limits {
+    Limits::ops(true, DEFAULT_DRAIN)
+}
+
+#[test]
+fn a_get_and_a_post_are_answered_with_date_and_length() {
+    let server = Running::start(api());
+    let mut client = server.h2();
+    client.get(1, "/");
+    let first = client.answers(1).remove(&1).unwrap();
+    assert_eq!(first.status, "200");
+    assert_eq!(first.body, b"ok");
+    assert_eq!(first.headers["content-length"], "2");
+    assert!(first.headers["date"].ends_with(" GMT"), "{first:?}");
+    client.request(3, "POST", "/echo", false);
+    client.data(3, b"ab", false);
+    client.data(3, b"cd", true);
+    assert_eq!(client.answers(1)[&3].body, b"abcd");
+    client.request(5, "HEAD", "/", true);
+    let head = client.answers(1).remove(&5).unwrap();
+    assert_eq!(
+        (head.headers["content-length"].as_str(), head.body),
+        ("2", vec![])
+    );
+    client.get(7, "/empty");
+    let empty = client.answers(1).remove(&7).unwrap();
+    assert_eq!(empty.headers["content-length"], "0");
+    drop(client);
+    server.until(|stats| stats.connections() == 0);
+    server.joined();
+}
+
+#[test]
+fn a_body_larger_than_the_window_goes_both_ways() {
+    let server = Running::start(api());
+    let mut client = server.h2_with(&[(INITIAL_WINDOW, 1 << 30)]);
+    client.window(0, 1 << 30);
+    client.request(1, "POST", "/echo", false);
+    // within the server's window of 1 MiB
+    let body = vec![b'q'; 512 * 1024];
+    for part in body.chunks(16_384) {
+        client.data(1, part, false);
+    }
+    client.data(1, b"", true);
+    assert_eq!(client.answers(1)[&1].body, body);
+    drop(client);
+    server.joined();
+}
+
+#[test]
+fn a_hundred_streams_share_one_connection() {
+    let server = Running::start(api());
+    let mut client = server.h2();
+    for index in 0..100 {
+        client.request(1 + 2 * index, "POST", "/echo", false);
+    }
+    server.until(|stats| stats.requests() == 100);
+    for index in (0..100).rev() {
+        client.data(1 + 2 * index, index.to_string().as_bytes(), true);
+    }
+    let answers = client.answers(100);
+    for index in 0..100 {
+        assert_eq!(answers[&(1 + 2 * index)].body, index.to_string().as_bytes());
+    }
+    drop(client);
+    server.joined();
+}
+
+#[test]
+fn the_stream_after_the_two_hundred_and_fiftieth_is_refused() {
+    let server = Running::start(api());
+    let mut client = server.h2();
+    for index in 0..251 {
+        client.get(1 + 2 * index, "/stuck");
+    }
+    assert_eq!(client.word().unwrap(), "RST(501,7)");
+    server.until(|stats| stats.requests() == 250);
+    drop(client);
+    server.joined();
+}
+
+#[test]
+fn a_stream_the_client_resets_drops_its_handler() {
+    let server = Running::start(api());
+    let mut client = server.h2();
+    client.get(1, "/stuck");
+    server.until(|stats| stats.requests() == 1);
+    client.reset(1);
+    server.until(|stats| stats.requests() == 0);
+    client.get(3, "/");
+    assert_eq!(client.answers(1)[&3].body, b"ok");
+    drop(client);
+    server.joined();
+}
+
+#[test]
+fn an_answer_before_the_body_keeps_the_connection() {
+    let server = Running::start(api());
+    let mut client = server.h2();
+    client.request(1, "POST", "/refuse", false);
+    let refused = client.answers(1).remove(&1).unwrap();
+    assert_eq!(refused.status, "401");
+    assert_eq!(refused.headers.get("connection"), None);
+    assert_eq!(client.word().unwrap(), "RST(1,0)");
+    client.get(3, "/");
+    assert_eq!(client.answers(1)[&3].body, b"ok");
+    drop(client);
+    server.joined();
+}
+
+#[test]
+fn an_answer_waits_for_the_window_and_goes_on_when_it_opens() {
+    let server = Running::start(api());
+    let mut client = server.h2_with(&[(INITIAL_WINDOW, 5)]);
+    client.get(1, "/words");
+    assert_eq!(client.word().unwrap(), "HEADERS(1)");
+    let mut got = 0;
+    while got < WORDS.len() {
+        let part = 5.min(WORDS.len() - got);
+        let end = if got + part == WORDS.len() {
+            ",end"
+        } else {
+            ""
+        };
+        assert_eq!(client.word().unwrap(), format!("DATA(1,{part}{end})"));
+        got += part;
+        // nothing more comes until the window opens
+        client.round_trip();
+        assert_eq!(server.stats.requests(), usize::from(got < WORDS.len()));
+        if got < WORDS.len() {
+            client.window(1, 5);
+        }
+    }
+    drop(client);
+    server.joined();
+}
+
+#[test]
+fn a_huge_answer_to_a_slow_reader_stops_at_the_window() {
+    let server = Running::start(api());
+    let mut client = server.h2();
+    client.get(1, "/big");
+    assert_eq!(client.word().unwrap(), "HEADERS(1)");
+    let mut got = 0;
+    while got < 65_535 {
+        let (head, payload) = client.frame().unwrap();
+        if head.kind == 0 {
+            got += payload.len();
+        }
+    }
+    assert_eq!(got, 65_535);
+    client.round_trip();
+    client.window(0, 1 << 30);
+    client.window(1, 1 << 30);
+    while got < BIG {
+        let (head, payload) = client.frame().unwrap();
+        if head.kind == 0 {
+            got += payload.len();
+        }
+    }
+    server.until(|stats| stats.requests() == 0);
+    drop(client);
+    server.joined();
+}
+
+#[test]
+fn a_handler_still_running_at_the_write_time_is_reset_with_internal_error() {
+    let server = Running::start(api());
+    let mut client = server.h2();
+    client.get(1, "/stuck");
+    server.until(|stats| stats.requests() == 1);
+    server.timer.wait_for_sleepers(1);
+    server.timer.advance(secs(60) - MS);
+    client.round_trip();
+    server.timer.advance(MS);
+    assert_eq!(client.word().unwrap(), "RST(1,2)");
+    server.until(|stats| stats.requests() == 0);
+    drop(client);
+    server.joined();
+}
+
+#[test]
+fn an_answer_that_gets_no_window_is_reset_with_cancel_at_the_write_time() {
+    for (name, window) in [("none", 0), ("one octet short", WORDS.len() - 1)] {
+        let server = Running::start(api());
+        let mut client = server.h2_with(&[(INITIAL_WINDOW, u32::try_from(window).unwrap())]);
+        client.get(1, "/words");
+        assert_eq!(client.word().unwrap(), "HEADERS(1)", "{name}");
+        if window > 0 {
+            assert_eq!(
+                client.word().unwrap(),
+                format!("DATA(1,{window})"),
+                "{name}"
+            );
+        }
+        client.round_trip();
+        assert_eq!(server.stats.requests(), 1, "{name}");
+        server.timer.advance(secs(60) - MS);
+        client.round_trip();
+        server.timer.advance(MS);
+        assert_eq!(client.word().unwrap(), "RST(1,8)", "{name}");
+        server.until(|stats| stats.requests() == 0);
+        drop(client);
+        server.joined();
+    }
+}
+
+#[test]
+fn the_ops_listener_has_no_write_time() {
+    let server = Running::start(ops());
+    let mut client = server.h2();
+    client.get(1, "/stuck");
+    server.until(|stats| stats.requests() == 1);
+    server.timer.advance(secs(59));
+    client.round_trip();
+    server.timer.advance(secs(59));
+    client.round_trip();
+    assert_eq!(server.stats.requests(), 1);
+    drop(client);
+    server.joined();
+}
+
+#[test]
+fn an_idle_connection_gets_a_goaway_at_the_idle_time_and_is_closed_a_second_later() {
+    let server = Running::start(api());
+    let mut client = server.h2();
+    client.get(1, "/");
+    client.answers(1);
+    server.until(|stats| stats.requests() == 0);
+    server.timer.wait_for_sleepers(1);
+    server.timer.advance(secs(120) - MS);
+    // pings do not renew the idle time
+    client.round_trip();
+    server.timer.advance(MS);
+    assert_eq!(client.word().unwrap(), "GOAWAY(2147483647,0)");
+    assert_eq!(client.word().unwrap(), "PING");
+    server.timer.wait_for_sleepers(1);
+    server.timer.advance(secs(1) - MS);
+    client.round_trip();
+    server.timer.advance(MS);
+    assert_eq!(client.rest(), Vec::<String>::new());
+    server.until(|stats| stats.connections() == 0);
+    server.joined();
+}
+
+#[test]
+fn a_request_starts_the_idle_time_again() {
+    let server = Running::start(api());
+    let mut client = server.h2();
+    server.until(|stats| stats.connections() == 1);
+    server.timer.wait_for_sleepers(1);
+    server.timer.advance(secs(100));
+    client.get(1, "/");
+    client.answers(1);
+    server.timer.advance(secs(120) - MS);
+    client.round_trip();
+    server.timer.advance(MS);
+    assert_eq!(client.word().unwrap(), "GOAWAY(2147483647,0)");
+    drop(client);
+    server.joined();
+}
+
+#[test]
+fn a_silent_connection_with_a_request_is_pinged_and_closed_without_an_answer() {
+    let server = Running::start(ops());
+    let mut client = server.h2();
+    client.get(1, "/stuck");
+    server.until(|stats| stats.requests() == 1);
+    client.round_trip();
+    server.timer.wait_for_sleepers(1);
+    server.timer.advance(secs(60));
+    assert_eq!(client.word().unwrap(), "PING");
+    server.timer.wait_for_sleepers(1);
+    server.timer.advance(secs(20) - MS);
+    client.round_trip();
+    server.timer.advance(MS);
+    assert_eq!(client.word().unwrap(), "GOAWAY(1,0)");
+    assert_eq!(client.word(), None);
+    server.until(|stats| stats.connections() == 0 && stats.requests() == 0);
+    drop(client);
+    server.joined();
+}
+
+#[test]
+fn the_stop_sends_goaway_and_lets_streams_in_flight_finish() {
+    let mut server = Running::start(api());
+    let mut client = server.h2();
+    client.request(1, "POST", "/echo", false);
+    server.until(|stats| stats.requests() == 1);
+    server.stop();
+    assert_eq!(client.word().unwrap(), "GOAWAY(2147483647,0)");
+    let (head, payload) = client.frame().unwrap();
+    assert_eq!((head.kind, head.flags), (PING, 0));
+    client.put(PING, 1, 0, &payload);
+    assert_eq!(client.word().unwrap(), "GOAWAY(1,0)");
+    client.data(1, b"late", true);
+    assert_eq!(client.answers(1)[&1].body, b"late");
+    assert_eq!(client.rest(), Vec::<String>::new());
+    server.joined();
+}
+
+#[test]
+fn the_hard_stop_cuts_a_stream_in_flight() {
+    let mut server = Running::start(Limits::api(true, secs(7)));
+    let mut client = server.h2();
+    client.get(1, "/stuck");
+    server.until(|stats| stats.requests() == 1);
+    server.stop();
+    assert_eq!(client.word().unwrap(), "GOAWAY(2147483647,0)");
+    server.timer.wait_for_sleepers(2);
+    server.timer.advance(secs(7));
+    assert_eq!(client.rest(), ["PING"]);
+    let log = server.joined();
+    assert_eq!(
+        log.lines_with("the server was closed at the hard stop, requests in flight were cut"),
+        1
+    );
+}
+
+#[test]
+fn an_h2_peer_that_ignores_the_goaway_does_not_hold_the_stop() {
+    let mut server = Running::start(api());
+    let mut client = server.h2();
+    server.stop();
+    assert_eq!(client.word().unwrap(), "GOAWAY(2147483647,0)");
+    server.timer.wait_for_sleepers(2);
+    server.timer.advance(DEFAULT_DRAIN);
+    assert_eq!(client.rest(), ["PING"]);
+    server.joined();
+}
+
+#[test]
+fn more_than_500_header_values_are_answered_431_without_the_handler() {
+    const PAGE: &str = "<h1>HTTP Error 431</h1><p>Request Header Field(s) Too Large</p>";
+    let names = |count: usize| vec!["x-t"; count].join(",");
+    // `:method`, `:scheme` and `:path` count
+    let cases = [
+        ("500 values", 497, 0, "200"),
+        ("501 values", 498, 0, "431"),
+        ("500 announced trailers", 0, 500, "200"),
+        ("501 announced trailers", 0, 501, "431"),
+    ];
+    let server = Running::start(api());
+    let mut client = server.h2();
+    for (index, (name, fields, announced, status)) in cases.into_iter().enumerate() {
+        let trailers = names(announced);
+        let mut more = vec![("x-a", "1"); fields];
+        if announced > 0 {
+            more.push(("trailer", &trailers));
+        }
+        let stream = u32::try_from(index).unwrap() * 2 + 1;
+        let head = client.head(stream, "GET", "/", &more, true);
+        client.send(&head);
+        let answer = client.answers(1).remove(&stream).unwrap();
+        assert_eq!(answer.status, status, "{name}");
+        if status == "431" {
+            assert_eq!(answer.body, PAGE.as_bytes(), "{name}");
+            assert_eq!(
+                answer.headers["content-type"], "text/html; charset=utf-8",
+                "{name}"
+            );
+        }
+    }
+    drop(client);
+    server.joined();
+}
+
+/// What the server says to `flood` before it closes.
+fn flooded(
+    flood: impl FnOnce(&mut support::h2::H2<std::net::TcpStream>) -> Vec<u8>,
+) -> Vec<String> {
+    let server = Running::start(api());
+    let mut client = server.h2();
+    let bytes = flood(&mut client);
+    // the server may close before it has read all of it
+    let _ = std::io::Write::write_all(&mut client.io, &bytes);
+    let said = client.rest();
+    server.until(|stats| stats.connections() == 0 && stats.requests() == 0);
+    let log = server.joined();
+    assert_eq!(log.lines_with("a connection ended with an error"), 1);
+    said
+}
+
+#[test]
+fn a_rapid_reset_flood_closes_the_connection() {
+    let said = flooded(|client| {
+        let mut bytes = Vec::new();
+        for index in 0..100 {
+            let stream = 1 + 2 * index;
+            bytes.extend(client.head(stream, "GET", "/stuck", &[], true));
+            sr_h2::frame::write_frame(&mut bytes, 3, 0, stream, &8_u32.to_be_bytes());
+        }
+        bytes
+    });
+    let last = said.last().unwrap();
+    assert!(
+        last.starts_with("GOAWAY(") && last.ends_with(",11)"),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_continuation_flood_closes_the_connection() {
+    let said = flooded(|_| {
+        let mut bytes = Vec::new();
+        sr_h2::frame::write_frame(&mut bytes, 1, 1, 1, &[0x82]);
+        for _ in 0..100 {
+            sr_h2::frame::write_frame(&mut bytes, CONTINUATION, 0, 1, &[0x86]);
+        }
+        bytes
+    });
+    assert_eq!(said, ["GOAWAY(0,11)"]);
+}
+
+#[test]
+fn a_frame_out_of_place_closes_the_connection() {
+    let said = flooded(|_| {
+        let mut bytes = Vec::new();
+        sr_h2::frame::write_frame(&mut bytes, SETTINGS, 0, 1, &[]);
+        bytes
+    });
+    assert_eq!(said, ["GOAWAY(0,1)".to_owned()]);
+}
+
+#[test]
+fn prior_knowledge_needs_h2c_on_a_cleartext_listener() {
+    let server = Running::start(Limits::api(false, DEFAULT_DRAIN));
+    let mut client = server.client();
+    client.send(sr_h2::frame::PREFACE);
+    let said = client.rest();
+    assert!(said.is_empty() || said.starts_with(b"HTTP/1."), "{said:?}");
+    server.joined();
+}
+
+#[test]
+fn a_listener_with_h2c_still_answers_http1() {
+    let server = Running::start(api());
+    for request in [
+        &b"GET / HTTP/1.1\r\nconnection: close\r\n\r\n"[..],
+        b"PUT /x HTTP/1.1\r\nconnection: close\r\n\r\n",
+    ] {
+        let mut client = server.client();
+        // the first octet alone, so that the choice takes more than one read
+        client.send(&request[..1]);
+        client.send(&request[1..]);
+        assert!(client.rest().ends_with(b"ok"));
+    }
+    server.joined();
+}
+
+#[test]
+fn a_preface_in_pieces_is_not_held_to_the_header_time() {
+    let server = Running::start(api());
+    let mut client: Client = server.client();
+    client.send(b"PRI * HT");
+    server.settled();
+    client.send(b"TP/2.0\r\n\r\nSM\r\n\r\n");
+    client.send(&[0, 0, 0, 4, 0, 0, 0, 0, 0]);
+    let mut first = [0; 9];
+    std::io::Read::read_exact(&mut client.0, &mut first).unwrap();
+    server.timer.wait_for_sleepers(1);
+    server.timer.advance(secs(30));
+    assert_eq!(server.stats.connections(), 1);
+    drop(client);
+    server.until(|stats| stats.connections() == 0);
+    server.joined();
+}
+
+#[test]
+fn an_unfinished_preface_is_cut_at_the_header_time() {
+    let server = Running::start(api());
+    let mut client = server.client();
+    client.send(b"PR");
+    server.settled();
+    server.timer.advance(secs(10) - MS);
+    assert!(server.timer.sleepers() >= 1);
+    server.timer.advance(MS);
+    assert_eq!(client.rest(), b"");
+    server.joined();
+}
+
+#[test]
+fn the_stop_closes_a_connection_that_has_not_chosen_its_protocol() {
+    let mut server = Running::start(api());
+    let mut client = server.client();
+    client.send(b"PR");
+    server.settled();
+    server.stop();
+    assert_eq!(client.rest(), b"");
+    server.joined();
+}
+
+#[test]
+fn the_window_of_an_unread_body_comes_back_to_the_connection() {
+    let server = Running::start(api());
+    let mut client = server.h2();
+    let part = vec![0; 16_384];
+    // three bodies of 512 KiB that nobody reads do not fit the connection's 1 MiB unless it is given back
+    for stream in [1, 3, 5] {
+        client.request(stream, "POST", "/refuse", false);
+        for _ in 0..32 {
+            client.data(stream, &part, false);
+        }
+        assert_eq!(client.word().unwrap(), format!("HEADERS({stream},end)"));
+        assert_eq!(client.word().unwrap(), format!("RST({stream},0)"));
+    }
+    drop(client);
+    server.joined();
+}

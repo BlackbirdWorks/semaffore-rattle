@@ -4,7 +4,7 @@ use std::io::{self, ErrorKind};
 use std::sync::{Mutex, PoisonError};
 
 use sr_rt::net::TcpStream;
-use sr_tls::{PlainRead, RustlsSession, TlsSession};
+use sr_tls::{PlainRead, Protocol, RustlsSession, TlsSession};
 
 const CHUNK: usize = 16 * 1024;
 
@@ -154,6 +154,14 @@ impl Secured {
 }
 
 impl Transport {
+    /// Whether ALPN chose HTTP/2.
+    pub(crate) fn is_h2(&self) -> bool {
+        match self {
+            Self::Plain(_) => false,
+            Self::Tls(secured) => secured.with(|state| state.session.alpn() == Some(Protocol::H2)),
+        }
+    }
+
     pub(crate) async fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Plain(socket) => socket.read(buffer).await,

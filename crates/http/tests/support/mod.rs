@@ -87,4 +87,5 @@ pub fn logger() -> (Logger, Capture) {
     (logger, capture)
 }
 
+pub mod h2;
 pub mod server;

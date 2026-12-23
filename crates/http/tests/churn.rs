@@ -18,7 +18,7 @@ fn open_files() -> usize {
 
 #[test]
 fn twenty_thousand_connections_leak_no_descriptor() {
-    let server = Running::start(Limits::api(DEFAULT_DRAIN));
+    let server = Running::start(Limits::api(false, DEFAULT_DRAIN));
     let before = open_files();
     for _ in 0..20_000 {
         let mut client = server.client();

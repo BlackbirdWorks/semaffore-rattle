@@ -21,7 +21,7 @@ fn secs(seconds: u64) -> Duration {
 }
 
 fn api() -> Limits {
-    Limits::api(DEFAULT_DRAIN)
+    Limits::api(false, DEFAULT_DRAIN)
 }
 
 /// The connection is held a millisecond before `limit` from now and closed at it, with nothing written.
@@ -216,7 +216,7 @@ fn the_stop_closes_idle_connections_and_lets_a_request_finish() {
 
 #[test]
 fn a_stuck_request_does_not_hold_the_stop_past_the_drain_bound() {
-    let mut server = Running::start(Limits::ops(secs(5)));
+    let mut server = Running::start(Limits::ops(false, secs(5)));
     let mut client = server.client();
     client.send(b"GET /stuck HTTP/1.1\r\n\r\n");
     server.until(|stats| stats.requests() == 1);
@@ -257,5 +257,44 @@ fn five_thousand_silent_connections_are_all_closed_by_the_header_limit() {
     server.until(|stats| stats.connections() == 0);
     assert_eq!(server.timer.sleepers(), 0);
     drop(clients);
+    server.joined();
+}
+
+#[test]
+fn an_ipv4_client_of_a_socket_of_both_families_is_an_ipv4_address_without_delay() {
+    let server = Running::bound("[::]:0", api());
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], server.address.port()));
+    let mut client = Client::connect(address);
+    client.send(b"GET /peer HTTP/1.1\r\nconnection: close\r\n\r\n");
+    let rest = String::from_utf8(client.rest()).unwrap();
+    assert!(rest.ends_with("\r\n\r\n127.0.0.1 true"), "{rest}");
+    server.joined();
+}
+
+#[test]
+fn the_read_limit_counts_from_the_first_byte_of_the_head() {
+    let server = Running::start(api());
+    let mut client = server.client();
+    client.send(b"POST /echo HTTP/1.1\r\ncontent-length: 2\r\n");
+    server.settled();
+    server.timer.advance(secs(9));
+    client.send(b"\r\na");
+    server.until(|stats| stats.requests() == 1);
+    server.timer.wait_for_sleepers(1);
+    server.timer.advance(secs(21) - MS);
+    assert_eq!(server.stats.requests(), 1);
+    server.timer.advance(MS);
+    assert_eq!(client.rest(), b"");
+    server.joined();
+}
+
+#[test]
+fn a_drain_closes_a_connection_with_a_partial_next_head() {
+    let mut server = Running::start(api());
+    let mut client = server.client();
+    client.send(b"GET / HTTP/1.1\r\n\r\nGET /");
+    assert_eq!(client.answer().1, b"ok");
+    server.stop();
+    assert_eq!(client.rest(), b"");
     server.joined();
 }

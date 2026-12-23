@@ -15,6 +15,8 @@ use sr_rt::{oneshot, ManualTimer, Runtime, ThreadTimer};
 /// The size of the answer to `/big`: more than the socket buffers hold.
 pub const BIG: usize = 32 * 1024 * 1024;
 
+pub const WORDS: &[u8] = b"a body of forty bytes, sent bit by bit.";
+
 struct Routes;
 
 impl Service for Routes {
@@ -36,6 +38,12 @@ impl Service for Routes {
                     }
                 },
                 "/stuck" => std::future::pending().await,
+                "/words" => answer.body = WORDS.to_vec(),
+                "/empty" => answer.status = 200,
+                "/peer" => {
+                    answer.body = format!("{} {}", request.head.peer.ip(), request.head.no_delay)
+                        .into_bytes();
+                }
                 "/big" => answer.body = vec![b'x'; BIG],
                 "/refuse" => {
                     answer.status = 401;
@@ -66,9 +74,27 @@ impl Running {
         Self::on(Runtime::new(2).expect("runtime"), limits, None)
     }
 
+    /// An HTTP/2 client with prior knowledge, its first streams answered by nothing yet.
+    pub fn h2(&self) -> super::h2::H2<TcpStream> {
+        self.h2_with(&[])
+    }
+
+    pub fn h2_with(&self, settings: &[(u16, u32)]) -> super::h2::H2<TcpStream> {
+        super::h2::H2::start(self.client().0, settings)
+    }
+
+    pub fn bound(address: &str, limits: Limits) -> Self {
+        let runtime = Runtime::new(2).expect("runtime");
+        Self::serving(runtime, address, limits, None)
+    }
+
     pub fn on(runtime: Runtime, limits: Limits, tls: Option<TlsListener>) -> Self {
+        Self::serving(runtime, "127.0.0.1:0", limits, tls)
+    }
+
+    fn serving(runtime: Runtime, at: &str, limits: Limits, tls: Option<TlsListener>) -> Self {
         let handle = runtime.handle();
-        let any = "127.0.0.1:0".parse().expect("address");
+        let any = at.parse().expect("address");
         let socket = TcpListener::bind(&handle, any, 4096).expect("bind");
         let address = socket.local_addr().expect("address");
         let timer = Arc::new(ManualTimer::new());
@@ -133,6 +159,11 @@ impl Running {
         self.stop();
         let served = self.served.take().expect("served");
         self.runtime.block_on(served).expect("listener");
+        // a task's future is dropped a moment before the runtime forgets the task
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while self.runtime.alive_tasks() != 0 && std::time::Instant::now() < until {
+            std::thread::yield_now();
+        }
         assert_eq!(self.runtime.alive_tasks(), 0, "tasks");
         assert_eq!(self.runtime.handle().registered_fds(), 0, "descriptors");
         assert_eq!(self.stats.connections(), 0);

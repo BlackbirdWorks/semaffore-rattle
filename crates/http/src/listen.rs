@@ -1,4 +1,4 @@
-//! The accept loop of a listener (`listen.rs` of semaffore): cleartext HTTP/1.1 or TLS, the time limits, the bound on
+//! The accept loop of a listener (`listen.rs` of semaffore): cleartext HTTP/1.1 and h2c or TLS, the time limits, the bound on
 //! handshakes, and the stop that drains and then closes what is left. Every connection is a task owned by the loop, so
 //! nothing outlives [`serve`].
 
@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sr_core::poll::Waiter;
+use sr_h2::frame::PREFACE;
 use sr_log::{Logger, Value};
 use sr_rt::net::{TcpListener, TcpStream};
 use sr_rt::{
@@ -39,6 +40,8 @@ const MAX_PENDING_HANDSHAKES: usize = 1024;
 /// The age from which a handshake gives way to a connection that waits for its place.
 const HANDSHAKE_GRACE: Duration = Duration::from_secs(3);
 const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
+/// The octets of the HTTP/2 preface that tell it from an HTTP/1.1 request.
+const PREFACE_TELLS: usize = 4;
 
 /// The time limits of one listener.
 #[derive(Debug, Clone, Copy)]
@@ -53,27 +56,30 @@ pub struct Limits {
     pub idle: Duration,
     /// Time the connections get to finish after the stop; then they are closed.
     pub drain: Duration,
+    /// Serve HTTP/2 over cleartext (prior knowledge) next to HTTP/1.1.
+    pub h2c: bool,
 }
 
 impl Limits {
     /// The limits of the main listener.
     #[must_use]
-    pub const fn api(drain: Duration) -> Self {
+    pub const fn api(h2c: bool, drain: Duration) -> Self {
         Self {
             read_header: READ_HEADER_TIMEOUT,
             read: READ_TIMEOUT,
             write: Some(WRITE_TIMEOUT),
             idle: IDLE_TIMEOUT,
             drain,
+            h2c,
         }
     }
 
     /// The limits of the ops listener: no write timeout.
     #[must_use]
-    pub const fn ops(drain: Duration) -> Self {
+    pub const fn ops(h2c: bool, drain: Duration) -> Self {
         Self {
             write: None,
-            ..Self::api(drain)
+            ..Self::api(h2c, drain)
         }
     }
 }
@@ -120,6 +126,7 @@ pub struct Stats {
     requests: AtomicUsize,
     resumed: AtomicU64,
     failures: AtomicU64,
+    tasks: AtomicUsize,
     changed: Notify,
 }
 
@@ -183,6 +190,11 @@ impl Stats {
         self.count(|stats| &stats.requests)
     }
 
+    /// Counts a request task for as long as its future lives.
+    pub(crate) fn task(self: &Arc<Self>) -> Counted {
+        self.count(|stats| &stats.tasks)
+    }
+
     fn connection(self: &Arc<Self>) -> Counted {
         self.count(|stats| &stats.connections)
     }
@@ -244,6 +256,7 @@ pub(crate) struct Conn {
     pub(crate) timer: Arc<dyn Timer>,
     pub(crate) log: Logger,
     pub(crate) stats: Arc<Stats>,
+    pub(crate) handle: Handle,
     pub(crate) drained: watch::Receiver<bool>,
 }
 
@@ -477,6 +490,10 @@ async fn stop(connections: &mut JoinSet<()>, env: &Env, drain: Duration) {
     let cut = env.stats.requests();
     connections.abort_all();
     while connections.join_next().await.is_some() {}
+    // an aborted connection aborts its request tasks; their futures are waited for
+    env.stats
+        .wait_until(|stats| stats.tasks.load(Ordering::Acquire) == 0)
+        .await;
     if cut > 0 {
         env.log.error(
             "the server was closed at the hard stop, requests in flight were cut",
@@ -523,6 +540,7 @@ impl Shared {
             timer: self.env.timer,
             log: self.env.log,
             stats: self.env.stats,
+            handle: self.env.handle,
             drained: self.drained,
         }
     }
@@ -533,7 +551,45 @@ async fn plain(shared: Shared, accepted: Accepted, _count: Counted) {
         Transport::Plain(accepted.socket),
         (accepted.peer, accepted.no_delay),
     );
-    conn.serve_h1(Vec::new(), accepted.at).await;
+    if !conn.limits.h2c {
+        conn.serve_h1(Vec::new(), accepted.at).await;
+        return;
+    }
+    match conn.choose(accepted.at).await {
+        Some((true, seen)) => conn.serve_h2(seen, accepted.at).await,
+        Some((false, seen)) => conn.serve_h1(seen, accepted.at).await,
+        None => conn.io.close().await,
+    }
+}
+
+impl Conn {
+    /// Whether a cleartext connection starts with the HTTP/2 preface, and what was read to tell. None when it left, did
+    /// not tell within the header time, or the listener stops.
+    async fn choose(&self, accepted: Instant) -> Option<(bool, Vec<u8>)> {
+        let due = accepted
+            .checked_add(self.limits.read_header)
+            .unwrap_or(accepted);
+        let mut drained = self.drained.clone();
+        let mut seen = Vec::new();
+        let mut room = [0_u8; PREFACE_TELLS];
+        while seen.len() < PREFACE_TELLS {
+            let left = room.get_mut(seen.len()..)?;
+            let stopped = async {
+                if drained.wait_for(|stop| *stop).await.is_err() {
+                    pending::<()>().await;
+                }
+            };
+            let read = race3(stopped, self.io.read(left), self.timer.sleep_until(due)).await;
+            let Race3::Second(Ok(length @ 1..)) = read else {
+                return None;
+            };
+            seen.extend_from_slice(left.get(..length)?);
+            if !PREFACE.starts_with(&seen) {
+                return Some((false, seen));
+            }
+        }
+        Some((true, seen))
+    }
 }
 
 /// The first bytes of the socket, as many as it takes to tell whether they start an HTTP request.
@@ -596,5 +652,9 @@ async fn secured(shared: Shared, entry: Entry, accepted: Accepted, slot: Slot, _
     };
     let started = shared.env.timer.now();
     let conn = shared.conn(io, (accepted.peer, accepted.no_delay));
-    conn.serve_h1(Vec::new(), started).await;
+    if conn.io.is_h2() {
+        conn.serve_h2(Vec::new(), started).await;
+    } else {
+        conn.serve_h1(Vec::new(), started).await;
+    }
 }

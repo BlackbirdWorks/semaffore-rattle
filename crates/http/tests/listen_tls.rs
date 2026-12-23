@@ -32,6 +32,10 @@ struct Listener {
 }
 
 fn start(bound: impl FnOnce(TlsListener) -> TlsListener) -> Listener {
+    listening(false, bound)
+}
+
+fn listening(http2: bool, bound: impl FnOnce(TlsListener) -> TlsListener) -> Listener {
     let runtime = Runtime::new(2).unwrap();
     let (dir, certs) = (Dir::new(), certs());
     let (cert_file, key_file) = dir.write(&certs);
@@ -42,7 +46,7 @@ fn start(bound: impl FnOnce(TlsListener) -> TlsListener) -> Listener {
             key_file,
         },
         min_tls13: false,
-        http2: false,
+        http2,
     };
     let registry = Arc::new(CertRegistry::default());
     let identity = runtime
@@ -59,7 +63,7 @@ fn start(bound: impl FnOnce(TlsListener) -> TlsListener) -> Listener {
         identity,
         Arc::new(TimerWaiter::new(reload.clone())),
     ));
-    let server = Running::on(runtime, Limits::api(DEFAULT_DRAIN), Some(tls));
+    let server = Running::on(runtime, Limits::api(false, DEFAULT_DRAIN), Some(tls));
     Listener {
         server,
         certs,
@@ -227,4 +231,138 @@ fn the_stop_ends_handshakes_in_progress_within_the_drain() {
     listener.server.timer.advance(DEFAULT_DRAIN);
     assert_eq!(client.rest(), b"");
     listener.server.joined();
+}
+
+/// The bytes of a TLS session as a stream.
+struct Tls {
+    socket: std::net::TcpStream,
+    session: sr_tls::RustlsSession,
+}
+
+impl Tls {
+    fn connect(listener: &Listener, offered: &[Protocol]) -> Self {
+        let config = Rustls
+            .client(&ClientSettings::new(
+                false,
+                &listener.certs.ca,
+                offered,
+                Version::Tls13,
+            ))
+            .unwrap();
+        let session = config.session("localhost").unwrap();
+        let socket = listener.server.client().0;
+        let mut stream = Self { socket, session };
+        while stream.session.is_handshaking() {
+            stream.push().unwrap();
+            if stream.session.is_handshaking() {
+                stream.pull().unwrap();
+            }
+        }
+        stream.push().unwrap();
+        stream
+    }
+
+    fn push(&mut self) -> std::io::Result<()> {
+        let mut room = vec![0; 16 * 1024];
+        while self.session.wants_write() {
+            let length = self.session.write_tls(&mut room);
+            self.socket.write_all(&room[..length])?;
+        }
+        Ok(())
+    }
+
+    fn pull(&mut self) -> std::io::Result<()> {
+        let mut room = vec![0; 16 * 1024];
+        let length = self.socket.read(&mut room)?;
+        if length == 0 {
+            self.session.transport_eof();
+        }
+        let mut rest = &room[..length];
+        while !rest.is_empty() {
+            let taken = self.session.read_tls(rest);
+            rest = &rest[taken..];
+            self.session.process().map_err(std::io::Error::other)?;
+        }
+        self.session.process().map_err(std::io::Error::other)
+    }
+}
+
+impl Read for Tls {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            match self
+                .session
+                .read_plain(buffer)
+                .map_err(std::io::Error::other)?
+            {
+                PlainRead::Data(length) => return Ok(length),
+                PlainRead::CleanEof | PlainRead::UncleanEof => return Ok(0),
+                PlainRead::WouldBlock => self.pull()?,
+            }
+        }
+    }
+}
+
+impl Write for Tls {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let taken = self.session.write_plain(data);
+        self.push()?;
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.push()
+    }
+}
+
+#[test]
+fn alpn_picks_h2_or_http1_on_one_listener() {
+    let listener = listening(true, |tls| tls);
+    let both = [Protocol::H2, Protocol::Http11];
+    let stream = Tls::connect(&listener, &both);
+    assert_eq!(stream.session.alpn(), Some(Protocol::H2));
+    let mut client = support::h2::H2::start(stream, &[]);
+    client.get(1, "/");
+    assert_eq!(client.answers(1)[&1].body, b"ok");
+    drop(client);
+    let mut old = Tls::connect(&listener, &[Protocol::Http11]);
+    old.write_all(GET).unwrap();
+    let mut answer = String::new();
+    old.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    drop(old);
+    listener.server.until(|stats| stats.connections() == 0);
+    listener.server.joined();
+}
+
+/// `SR_HTTP_CURL=1`: the three ways of `curl` against the two kinds of listener.
+#[test]
+fn curl_speaks_to_the_listeners() {
+    if std::env::var_os("SR_HTTP_CURL").is_none() {
+        return;
+    }
+    let tls = listening(true, |tls| tls);
+    let plain = Running::start(Limits::api(true, DEFAULT_DRAIN));
+    let cases = [
+        ("--http1.1", "http", plain.address, "1.1"),
+        ("--http2-prior-knowledge", "http", plain.address, "2"),
+        ("--http2", "https", tls.server.address, "2"),
+        ("--http1.1", "https", tls.server.address, "1.1"),
+    ];
+    for (flag, scheme, address, version) in cases {
+        let output = std::process::Command::new("curl")
+            .args(["-sS", "-k", "--max-time", "30", flag, "--data", "abc"])
+            .args(["-w", " %{http_version} %{response_code}"])
+            .arg(format!("{scheme}://{address}/echo"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{flag} {scheme}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("abc {version} 200"),
+            "{flag} {scheme}"
+        );
+    }
+    tls.server.joined();
+    plain.joined();
 }

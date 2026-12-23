@@ -3,6 +3,8 @@
 pub mod common;
 pub mod metrics;
 pub mod pb;
+mod percent;
+pub mod propagation;
 pub mod span;
 pub mod trace;
 pub mod tracestate;

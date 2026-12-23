@@ -617,7 +617,7 @@ impl PassLines {
     }
 
     /// Whether there is nothing to tell.
-    pub(crate) const fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.lines.is_empty()
     }
 

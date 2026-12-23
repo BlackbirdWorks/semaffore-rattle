@@ -143,3 +143,19 @@ fn record(records: &[u8]) -> Option<(&[u8], &[u8])> {
     let end = name.iter().position(|byte| *byte == 0)?;
     Some((name.get(..end)?, records.get(length..)?))
 }
+
+/// The bytes of `path` as the kernel takes them, up to a NUL at their end.
+///
+/// # Errors
+///
+/// `InvalidInput` for a path with a NUL inside, which the kernel would read as a shorter path.
+pub fn nul_terminated(path: &std::path::Path) -> io::Result<Vec<u8>> {
+    let path = path.as_os_str().as_bytes();
+    if path.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut terminated = Vec::with_capacity(path.len().saturating_add(1));
+    terminated.extend_from_slice(path);
+    terminated.push(0);
+    Ok(terminated)
+}

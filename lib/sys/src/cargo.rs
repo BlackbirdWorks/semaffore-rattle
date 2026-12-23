@@ -8,12 +8,19 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
-use crate::{event, milliseconds, Event, Signal, BATCH, BENEATH, INTEREST, O_CLOEXEC, PATH_MAX};
+use crate::{
+    event, milliseconds, nul_terminated, Event, Signal, BATCH, BENEATH, INTEREST, O_CLOEXEC,
+    PATH_MAX,
+};
+
+fn c_path(path: &Path) -> io::Result<CString> {
+    CString::from_vec_with_nul(nul_terminated(path)?).map_err(io::Error::other)
+}
 
 fn checked(answer: libc::c_int) -> io::Result<libc::c_int> {
     if answer < 0 {
@@ -37,7 +44,7 @@ fn owned(answer: libc::c_int) -> io::Result<OwnedFd> {
 ///
 /// `EXDEV` for a path that leaves the directory, `EAGAIN` for a walk that a rename disturbed, else what `open` says.
 pub fn open_beneath(directory: BorrowedFd<'_>, path: &Path, flags: u32) -> io::Result<OwnedFd> {
-    let path = CString::new(path.as_os_str().as_bytes())?;
+    let path = c_path(path)?;
     // `struct open_how`: flags, mode, resolve
     let how: [u64; 3] = [u64::from(flags) | O_CLOEXEC, 0, BENEATH];
     // SAFETY: the path and `how` live for the call, which only reads them, and the size is that of `how`.
@@ -66,7 +73,7 @@ pub fn open_at(
     flags: u32,
     mode: u32,
 ) -> io::Result<OwnedFd> {
-    let name = CString::new(name.as_os_str().as_bytes())?;
+    let name = c_path(name)?;
     let flags = libc::c_int::try_from(u64::from(flags) | O_CLOEXEC).map_err(io::Error::other)?;
     // SAFETY: the name lives for the call, which only reads it.
     let answer = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags, mode) };
@@ -104,7 +111,7 @@ pub fn read_link(link: BorrowedFd<'_>) -> io::Result<PathBuf> {
 ///
 /// What `mkdir` says.
 pub fn make_dir_at(directory: BorrowedFd<'_>, name: &Path, mode: u32) -> io::Result<()> {
-    let name = CString::new(name.as_os_str().as_bytes())?;
+    let name = c_path(name)?;
     // SAFETY: the name lives for the call, which only reads it.
     let answer = unsafe { libc::mkdirat(directory.as_raw_fd(), name.as_ptr(), mode) };
     checked(answer).map(drop)
@@ -116,8 +123,8 @@ pub fn make_dir_at(directory: BorrowedFd<'_>, name: &Path, mode: u32) -> io::Res
 ///
 /// What `rename` says.
 pub fn rename_at(directory: BorrowedFd<'_>, from: &Path, to: &Path) -> io::Result<()> {
-    let from = CString::new(from.as_os_str().as_bytes())?;
-    let to = CString::new(to.as_os_str().as_bytes())?;
+    let from = c_path(from)?;
+    let to = c_path(to)?;
     let directory = directory.as_raw_fd();
     // SAFETY: both names live for the call, which only reads them.
     let answer = unsafe { libc::renameat(directory, from.as_ptr(), directory, to.as_ptr()) };
@@ -157,7 +164,7 @@ pub(crate) fn read_records(directory: BorrowedFd<'_>, records: &mut [u8]) -> io:
 }
 
 fn unlink_at(directory: BorrowedFd<'_>, name: &Path, flags: libc::c_int) -> io::Result<()> {
-    let name = CString::new(name.as_os_str().as_bytes())?;
+    let name = c_path(name)?;
     // SAFETY: the name lives for the call, which only reads it.
     let answer = unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), flags) };
     checked(answer).map(drop)

@@ -14,8 +14,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use sr_sys::{
-    flags, lock_exclusive, make_dir_at, names, next_names, open_at, open_beneath, read_link,
-    remove_dir_at, remove_file_at, rename_at,
+    flags, lock_exclusive, make_dir_at, names, next_names, nul_terminated, open_at, open_beneath,
+    read_link, remove_dir_at, remove_file_at, rename_at,
 };
 
 struct Scratch(PathBuf);
@@ -280,4 +280,42 @@ fn entries_are_made_renamed_and_removed_below_a_held_directory() {
         0,
         "nothing is left"
     );
+}
+
+#[test]
+fn a_path_is_terminated_for_the_kernel_and_one_with_a_nul_inside_is_refused() {
+    type Want<'a> = Result<&'a [u8], ErrorKind>;
+    let cases: [(&str, &[u8], Want); 4] = [
+        ("a name", b"a", Ok(b"a\0")),
+        ("nothing", b"", Ok(b"\0")),
+        ("a nul inside", b"a\0b", Err(ErrorKind::InvalidInput)),
+        ("a nul at the end", b"a\0", Err(ErrorKind::InvalidInput)),
+    ];
+    for (name, path, want) in cases {
+        let got = nul_terminated(Path::new(OsStr::from_bytes(path)));
+        assert_eq!(
+            got.map_err(|e| e.kind()),
+            want.map(<[u8]>::to_vec),
+            "{name}"
+        );
+    }
+    let base = Scratch::new("nul");
+    let held = File::open(&base.0).unwrap();
+    let (at, bad, good) = (held.as_fd(), Path::new("a\0b"), Path::new("a"));
+    let kind = |done: std::io::Result<()>| done.map_err(|e| e.kind());
+    let calls = [
+        (
+            "open_beneath",
+            kind(open_beneath(at, bad, flags::PATH).map(drop)),
+        ),
+        ("open_at", kind(open_at(at, bad, flags::PATH, 0).map(drop))),
+        ("make_dir_at", kind(make_dir_at(at, bad, 0o700))),
+        ("rename_at from", kind(rename_at(at, bad, good))),
+        ("rename_at to", kind(rename_at(at, good, bad))),
+        ("remove_file_at", kind(remove_file_at(at, bad))),
+        ("remove_dir_at", kind(remove_dir_at(at, bad))),
+    ];
+    for (name, got) in calls {
+        assert_eq!(got, Err(ErrorKind::InvalidInput), "{name}");
+    }
 }

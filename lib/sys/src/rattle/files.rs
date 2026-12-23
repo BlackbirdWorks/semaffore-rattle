@@ -2,11 +2,11 @@ use std::ffi::OsString;
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::os::linux;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use super::{checked, owned};
-use crate::{BENEATH, O_CLOEXEC, PATH_MAX};
+use crate::{nul_terminated, BENEATH, O_CLOEXEC, PATH_MAX};
 
 /// `ENAMETOOLONG`
 const TOO_LONG: i32 = 36;
@@ -14,29 +14,17 @@ const TOO_LONG: i32 = 36;
 const EXCLUSIVE: u32 = 2 | 4;
 
 pub fn open_beneath(directory: BorrowedFd<'_>, path: &Path, flags: u32) -> io::Result<OwnedFd> {
-    let path = path.as_os_str().as_bytes();
-    if path.contains(&0) {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
-    }
+    let path = nul_terminated(path)?;
     // `struct open_how`: flags, mode, resolve
     let mut how = (u64::from(flags) | O_CLOEXEC).to_le_bytes().to_vec();
     how.extend_from_slice(&0_u64.to_le_bytes());
     how.extend_from_slice(&BENEATH.to_le_bytes());
     owned(linux::openat2(
         directory.as_raw_fd() as u32,
-        path,
+        &path,
         &how,
         how.len(),
     ))
-}
-
-/// The bytes of a name that a call takes.
-fn name_of(path: &Path) -> io::Result<&[u8]> {
-    let name = path.as_os_str().as_bytes();
-    if name.contains(&0) {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
-    }
-    Ok(name)
 }
 
 pub fn open_at(
@@ -48,7 +36,7 @@ pub fn open_at(
     let flags = u32::try_from(u64::from(flags) | O_CLOEXEC).map_err(io::Error::other)?;
     owned(linux::openat(
         directory.as_raw_fd() as u32,
-        name_of(name)?,
+        &nul_terminated(name)?,
         flags,
         mode,
     ))
@@ -58,7 +46,7 @@ pub fn read_link(link: BorrowedFd<'_>) -> io::Result<PathBuf> {
     let mut target = vec![0; PATH_MAX];
     let length = checked(linux::readlinkat(
         link.as_raw_fd() as u32,
-        b"",
+        b"\0",
         &mut target,
         PATH_MAX as u32,
     ))?;
@@ -71,12 +59,13 @@ pub fn read_link(link: BorrowedFd<'_>) -> io::Result<PathBuf> {
 
 pub fn make_dir_at(directory: BorrowedFd<'_>, name: &Path, mode: u32) -> io::Result<()> {
     let directory = directory.as_raw_fd() as u32;
-    checked(linux::mkdirat(directory, name_of(name)?, mode)).map(drop)
+    checked(linux::mkdirat(directory, &nul_terminated(name)?, mode)).map(drop)
 }
 
 pub fn rename_at(directory: BorrowedFd<'_>, from: &Path, to: &Path) -> io::Result<()> {
     let directory = directory.as_raw_fd() as u32;
-    let answer = linux::renameat(directory, name_of(from)?, directory, name_of(to)?);
+    let (from, to) = (nul_terminated(from)?, nul_terminated(to)?);
+    let answer = linux::renameat(directory, &from, directory, &to);
     checked(answer).map(drop)
 }
 
@@ -85,12 +74,17 @@ const REMOVE_DIRECTORY: u32 = 0x200;
 
 pub fn remove_file_at(directory: BorrowedFd<'_>, name: &Path) -> io::Result<()> {
     let directory = directory.as_raw_fd() as u32;
-    checked(linux::unlinkat(directory, name_of(name)?, 0)).map(drop)
+    checked(linux::unlinkat(directory, &nul_terminated(name)?, 0)).map(drop)
 }
 
 pub fn remove_dir_at(directory: BorrowedFd<'_>, name: &Path) -> io::Result<()> {
     let directory = directory.as_raw_fd() as u32;
-    checked(linux::unlinkat(directory, name_of(name)?, REMOVE_DIRECTORY)).map(drop)
+    checked(linux::unlinkat(
+        directory,
+        &nul_terminated(name)?,
+        REMOVE_DIRECTORY,
+    ))
+    .map(drop)
 }
 
 pub(crate) fn read_records(directory: BorrowedFd<'_>, records: &mut [u8]) -> io::Result<usize> {

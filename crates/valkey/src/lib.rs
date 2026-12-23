@@ -16,6 +16,7 @@ mod options;
 pub mod shards;
 mod store;
 pub mod topology;
+pub mod usage;
 
 pub use errors::{
     classify, classify_check, classify_write, is_denied, is_malformed, is_transaction_denied,

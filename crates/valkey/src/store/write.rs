@@ -96,6 +96,22 @@ impl ValkeyStore {
         }
     }
 
+    /// `SET` of one key with no expiry. Not retried.
+    pub(crate) async fn set(&self, key: &str, value: &str) -> Result<(), WriteError> {
+        let batch = Batch::of(&["SET", key, value]);
+        self.reached().await?;
+        let send = sr_rt::timeout(
+            &*self.timer,
+            self.io_timeout,
+            self.run_mode(&batch, PRIMARY),
+        );
+        match send.await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(err)) => Err(classify_write(&err)),
+            Err(_) => Err(WriteError::Lost),
+        }
+    }
+
     /// A write waits for the connection: what refuses the dial is no reply to the write, so the write stays owed.
     async fn reached(&self) -> Result<(), WriteError> {
         self.phases.ready().await.map_err(|_| WriteError::Owed)

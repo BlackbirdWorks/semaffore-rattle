@@ -485,6 +485,11 @@ impl ValkeyStore {
         }
     }
 
+    /// The logger of the store, for what writes through it.
+    pub(crate) const fn logger(&self) -> &Logger {
+        &self.log
+    }
+
     /// Counts a `READONLY` refusal and logs the first one: the endpoint is a replica, which is a configuration fault.
     fn refusal(&self, err: StoreError) {
         if err == StoreError::ReadOnly {

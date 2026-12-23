@@ -2,8 +2,8 @@
 //! inside it. The store is a scripted server that never answers, and the clock is manual, so the time a call took is
 //! exact and no row sleeps.
 //!
-//! semaffore's two rows about the reconnect strategy of the GLIDE client have no row here: the client of this port has
-//! the one wait of `client::redial`, whose own rows cover it.
+//! semaffore's two rows about the reconnect strategy of the GLIDE client are rows about the one wait of the client of
+//! this port: its length, and that both clients keep it.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -15,15 +15,18 @@ mod store_support;
 mod support;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use sr_core::poll::Class;
 use sr_core::segments::{Reply, Store, StoreError};
 use sr_rt::{Handle, ManualTimer, Timer};
-use sr_valkey::{GlideOptions, RetryWaiter, ValkeyStore};
+use sr_valkey::client::{
+    reconnect_wait, Cluster, ClusterSettings, Discovery, Pipeline, Settings, Standalone,
+};
+use sr_valkey::{Client, GlideOptions, RetryWaiter, ValkeyStore};
 use store_support::{free_port, members, store_with, Gate};
-use support::{send, until, Act, Fake};
+use support::{bulk, send, until, Act, Fake};
 
 type Got = Result<Vec<Result<Reply, StoreError>>, StoreError>;
 
@@ -236,4 +239,77 @@ fn a_lookup_during_a_retry_keeps_the_class_of_the_last_failed_dial() {
         store.close().await;
         fake.stop().await;
     });
+}
+
+/// The longest wait between two reconnects stays far below the 3.2 s of GLIDE's default.
+#[test]
+fn the_reconnect_wait_is_short_and_capped() {
+    let waits: Vec<Duration> = [0, 1, 2, 3, u32::MAX]
+        .into_iter()
+        .map(reconnect_wait)
+        .collect();
+    assert_eq!(waits, [50, 100, 200, 200, 200].map(Duration::from_millis));
+}
+
+/// Both clients, the standalone and the cluster one, dial a lost connection again after that wait, not before.
+#[test]
+fn both_clients_carry_the_reconnect_wait() {
+    for name in ["standalone", "cluster"] {
+        support::run(|handle| async move {
+            let port = Arc::new(OnceLock::<u16>::new());
+            let own = Arc::clone(&port);
+            let fake = Fake::start(&handle, move |_, words| match words.join(" ").as_str() {
+                "CLUSTER SLOTS" => send(&format!(
+                    "*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n{}:{}\r\n",
+                    bulk("127.0.0.1"),
+                    own.get().copied().unwrap_or_default()
+                )),
+                "GET drop" => Act::Close(Vec::new()),
+                _ => send("+OK\r\n"),
+            });
+            port.set(fake.address.port()).unwrap();
+            let clock = Arc::new(ManualTimer::new());
+            let timer: Arc<dyn Timer> = clock.clone();
+            let settings = Settings::new(fake.address.ip().to_string(), fake.address.port());
+            let client = if name == "cluster" {
+                let seeds = vec![(settings.host.clone(), settings.port)];
+                let settings = ClusterSettings {
+                    seeds,
+                    node: settings,
+                    lazy: false,
+                };
+                Client::Cluster(Cluster::connect(&handle, timer, settings).await.unwrap())
+            } else {
+                let nodes = vec![settings];
+                Client::Standalone(
+                    Standalone::connect(&handle, timer, nodes, Discovery::Static)
+                        .await
+                        .unwrap(),
+                )
+            };
+            let connected = fake.log.accepted();
+            let mut drop_me = Pipeline::new();
+            drop_me.cmd("GET").arg("drop");
+            let lost = match &client {
+                Client::Standalone(client) => client.send(&drop_me).await,
+                Client::Cluster(client) => client.send(0, &drop_me).await,
+            };
+            assert!(lost.is_err(), "{name}: {lost:?}");
+            // the periodic read of the slots of a cluster is a sleeper of its own
+            let sleepers = if name == "cluster" { 2 } else { 1 };
+            until("the dialler waits", || clock.sleepers() >= sleepers).await;
+            clock.advance(Duration::from_millis(49));
+            for _ in 0..1000 {
+                sr_rt::yield_now().await;
+            }
+            assert_eq!(fake.log.accepted(), connected, "{name}: before the wait");
+            clock.advance(Duration::from_millis(1));
+            until("the dial after the wait", || {
+                fake.log.accepted() > connected
+            })
+            .await;
+            client.close().await;
+            fake.stop().await;
+        });
+    }
 }

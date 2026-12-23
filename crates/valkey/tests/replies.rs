@@ -3,7 +3,7 @@
 //! reply fails its own lookups only, never as an answer; a reply of a shape its command does not return fails the
 //! whole call.
 //!
-//! The usage rows of semaffore's file come with the port of `usage.rs`.
+//! The usage rows: what the sink does with a refused dial, a lost answer and a refused command.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -16,21 +16,24 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use sr_config::SegmentsDocument;
+use sr_core::flush::{FlushSettings, Flusher, OnExhausted};
 use sr_core::poll::{Awaited, TimerWaiter};
 use sr_core::segments::{
     CallBound, Command, ConnStates, SegmentSetup, Segments, Store, SystemTicker,
 };
 use sr_core::trace::Trace;
+use sr_core::usage::{Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
 use sr_json::Value;
 use sr_rt::{Handle, ThreadTimer, Timer};
 use sr_rules::{SegmentLookup, SegmentState, SegmentStatus};
+use sr_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use sr_valkey::{slot_of, GlideOptions, ValkeyStore};
-use store_support::{free_port, store_with};
+use store_support::{free_port, store_with, Gate};
 use support::{bulk, until, Act, Fake};
 
 const WRONG_TYPE: &str = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
@@ -670,6 +673,489 @@ fn two_unanswered_lookups_replace_a_silent_connection() {
             .collect();
         assert!(used.last() != used.first(), "a new connection: {used:?}");
         store.close().await;
+        fake.stop().await;
+    });
+}
+
+/// The clock of the usage sinks of the rows below.
+const USAGE_NOW: i64 = 4_102_444_799;
+
+fn sink_of(store: ValkeyStore, now: &Arc<AtomicI64>) -> Arc<ValkeyUsageSink> {
+    let clock = Arc::clone(now);
+    Arc::new(ValkeyUsageSink::new(
+        store,
+        Layout::new("").unwrap(),
+        Retention::default(),
+        Box::new(move || clock.load(Ordering::SeqCst)),
+        "row",
+    ))
+}
+
+fn one_use() -> [UsageRecord; 1] {
+    [UsageRecord {
+        flag_set: "s".to_owned(),
+        flag: "a".to_owned(),
+        count: 1,
+        last_used: USAGE_NOW,
+    }]
+}
+
+/// What a fake usage store does, and what it saw.
+#[derive(Default)]
+struct Usage {
+    /// The reply to `MULTI` when it is refused: the commands that follow run one by one.
+    multi: Option<&'static str>,
+    /// The reply to a `SET` of a marker.
+    marker: Option<&'static str>,
+    /// The reply to an `HINCRBY`.
+    count: Option<&'static str>,
+    /// The connection is closed at `EXEC`, after the commands were taken.
+    drop_at_exec: bool,
+    /// The reply to `GET`; unset, the marker value that the last transaction wrote.
+    get: Option<&'static str>,
+    /// `HINCRBY`s applied, by one `EXEC` or one by one.
+    applied: usize,
+    execs: usize,
+    gets: usize,
+    notes: usize,
+    written: Option<String>,
+}
+
+#[derive(Default)]
+struct Tx {
+    open: bool,
+    aborted: bool,
+    queued: usize,
+    counts: usize,
+}
+
+fn usage_fake(handle: &Handle, script: &Arc<Mutex<Usage>>) -> Fake {
+    let script = Arc::clone(script);
+    let conns: Mutex<BTreeMap<usize, Tx>> = Mutex::default();
+    Fake::start(handle, move |number, words| {
+        let mut script = script.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut conns = conns.lock().unwrap_or_else(PoisonError::into_inner);
+        let tx = conns.entry(number).or_default();
+        let name = words.first().map_or("", String::as_str);
+        let key = words.get(1).map_or("", String::as_str);
+        let reply = match name {
+            "HELLO" => "%1\r\n+proto\r\n:3\r\n".to_owned(),
+            "INFO" => bulk("# Replication\r\nrole:master\r\n"),
+            "CLUSTER" => "-ERR This instance has cluster support disabled\r\n".to_owned(),
+            "PING" => "+PONG\r\n".to_owned(),
+            "MULTI" => match script.multi {
+                Some(refusal) => refusal.to_owned(),
+                None => {
+                    *tx = Tx {
+                        open: true,
+                        ..Tx::default()
+                    };
+                    "+OK\r\n".to_owned()
+                }
+            },
+            "EXEC" => {
+                script.execs += 1;
+                if !tx.open {
+                    "-ERR EXEC without MULTI\r\n".to_owned()
+                } else if tx.aborted {
+                    tx.open = false;
+                    "-EXECABORT Transaction discarded because of previous errors.\r\n".to_owned()
+                } else {
+                    tx.open = false;
+                    script.applied += tx.counts;
+                    if script.drop_at_exec {
+                        return Act::Close(Vec::new());
+                    }
+                    // one reply for each queued command
+                    format!("*{}\r\n{}", tx.queued, ":1\r\n".repeat(tx.queued))
+                }
+            }
+            "GET" => {
+                script.gets += 1;
+                script.get.map_or_else(
+                    || {
+                        script
+                            .written
+                            .as_deref()
+                            .map_or_else(|| "$-1\r\n".to_owned(), bulk)
+                    },
+                    str::to_owned,
+                )
+            }
+            "SET" if key.ends_with(":retention") => {
+                script.notes += 1;
+                "+OK\r\n".to_owned()
+            }
+            _ => {
+                let marker = name == "SET";
+                let refusal = if marker {
+                    script.marker
+                } else if name == "HINCRBY" {
+                    script.count
+                } else {
+                    None
+                };
+                if let Some(refusal) = refusal {
+                    tx.aborted = true;
+                    refusal.to_owned()
+                } else {
+                    if marker {
+                        script.written = words.get(2).cloned();
+                    }
+                    if tx.open {
+                        tx.counts += usize::from(name == "HINCRBY");
+                        tx.queued += 1;
+                        "+QUEUED\r\n".to_owned()
+                    } else {
+                        script.applied += usize::from(name == "HINCRBY");
+                        ":1\r\n".to_owned()
+                    }
+                }
+            }
+        };
+        Act::Send(reply.into_bytes())
+    })
+}
+
+/// A dial refused with `NOPERM` is no refusal of a write: the counts stay owed and the retentions note stays due, and
+/// the flush after the connection is made writes it once (semaphore `announceOnce` runs after a dial that succeeded).
+#[test]
+fn a_dial_that_is_refused_leaves_the_note_and_the_counts_due() {
+    run(|handle, timer| async move {
+        // two seeds: with one, a `NOPERM` that names CLUSTER says the server is no cluster and the dial goes on
+        let notes = Arc::new(AtomicUsize::new(0));
+        let slots = Arc::new(Mutex::new(
+            "-NOPERM this user has no permissions to run 'cluster|slots'\r\n".to_owned(),
+        ));
+        let node = || {
+            let (notes, slots) = (Arc::clone(&notes), Arc::clone(&slots));
+            Fake::start(&handle, move |_, words| {
+                match words.first().map_or("", String::as_str) {
+                    "HELLO" => support::send("%1\r\n+proto\r\n:3\r\n"),
+                    "CLUSTER" => {
+                        support::send(&slots.lock().unwrap_or_else(PoisonError::into_inner))
+                    }
+                    "SET" if words[1].ends_with(":retention") => {
+                        notes.fetch_add(1, Ordering::SeqCst);
+                        support::send("+OK\r\n")
+                    }
+                    _ => support::send("+OK\r\n"),
+                }
+            })
+        };
+        let (fake, seed) = (node(), node());
+        let options = GlideOptions {
+            cluster: true,
+            retry_waiter: Some(sr_valkey::RetryWaiter(Arc::new(TimerWaiter::new(
+                Arc::clone(&timer),
+            )))),
+            ..GlideOptions::default()
+        };
+        let ports = [fake.address.port(), seed.address.port()];
+        let store = store_with(&handle, &timer, &ports, TIMEOUTS, &options).await;
+        let sink = sink_of(store, &Arc::new(AtomicI64::new(USAGE_NOW)));
+        let got = sink.export(&one_use(), 0).await;
+        assert_eq!(got, Err(UsageError::Unavailable), "refused at the dial");
+        assert_eq!(notes.load(Ordering::SeqCst), 0, "refused at the dial");
+
+        let port = fake.address.port();
+        *slots.lock().unwrap_or_else(PoisonError::into_inner) = slots_of(port);
+        // the reply to the flush itself is not the matter here: the fake does not answer it as a server does
+        let started = std::time::Instant::now();
+        while notes.load(Ordering::SeqCst) == 0 {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the note is never written: {:?}",
+                sink.export(&one_use(), 0).await
+            );
+            let _ = sink.export(&one_use(), 0).await;
+            sr_rt::yield_now().await;
+        }
+        let _ = sink.export(&one_use(), 0).await;
+        assert_eq!(notes.load(Ordering::SeqCst), 1, "once");
+        drop(sink);
+        fake.stop().await;
+        seed.stop().await;
+    });
+}
+
+/// semaphore `resolve`: what the read of the delivery marker says about a transaction whose answer was lost. A refusal
+/// by the access rules gives the attempt up as not applied; any other error keeps it open.
+#[test]
+fn a_lost_transaction_is_settled_by_the_reply_to_the_marker_read() {
+    struct Row {
+        name: &'static str,
+        reply: &'static str,
+        later: i64,
+        want: Settlement,
+        open: usize,
+    }
+    let rows = [
+        Row {
+            name: "the access rules refuse the read",
+            reply: "-NOPERM this user has no permissions to run the 'get' command\r\n",
+            later: 0,
+            want: Settlement::NotApplied,
+            open: 0,
+        },
+        Row {
+            name: "the marker key holds another type",
+            reply: WRONG_TYPE,
+            later: 0,
+            want: Settlement::Unknown,
+            open: 1,
+        },
+        Row {
+            name: "the server is loading",
+            reply: "-LOADING Valkey is loading the dataset in memory\r\n",
+            later: 0,
+            want: Settlement::Unknown,
+            open: 1,
+        },
+        Row {
+            name: "no marker",
+            reply: "$-1\r\n",
+            later: 0,
+            want: Settlement::NotApplied,
+            open: 0,
+        },
+        Row {
+            name: "the marker of another attempt",
+            reply: "$5\r\nrow-0\r\n",
+            later: 0,
+            want: Settlement::NotApplied,
+            open: 0,
+        },
+        Row {
+            name: "no marker after its safe age",
+            reply: "$-1\r\n",
+            later: 86_400,
+            want: Settlement::Expired,
+            open: 0,
+        },
+    ];
+    for row in rows {
+        run(|handle, timer| async move {
+            let script = Arc::new(Mutex::new(Usage {
+                drop_at_exec: true,
+                get: Some(row.reply),
+                ..Usage::default()
+            }));
+            let fake = usage_fake(&handle, &script);
+            let store = store(&handle, &timer, &[fake.address.port()], TIMEOUTS, false).await;
+            let now = Arc::new(AtomicI64::new(USAGE_NOW));
+            let sink = sink_of(Arc::into_inner(store).unwrap(), &now);
+            let got = sink.export(&one_use(), 0).await;
+            let Err(UsageError::Lost(attempt)) = got else {
+                panic!("{}: the answer was not lost: {got:?}", row.name);
+            };
+            now.fetch_add(row.later, Ordering::SeqCst);
+            // until the connection is back the read does not reach the server
+            let started = std::time::Instant::now();
+            let settled = loop {
+                let settled = sink.settle(attempt).await;
+                if script.lock().unwrap().gets > 0 {
+                    break settled;
+                }
+                assert!(started.elapsed() < Duration::from_secs(60), "{}", row.name);
+                sr_rt::yield_now().await;
+            };
+            assert_eq!(settled, row.want, "{}", row.name);
+            assert_eq!(sink.open_attempts(), row.open, "{}", row.name);
+            drop(sink);
+            fake.stop().await;
+        });
+    }
+}
+
+/// A batch whose answer was lost and cannot be settled: `onExhausted: drop` gives it up and the sink forgets its
+/// attempt, `keep` holds both for the next flush.
+#[test]
+fn a_lost_batch_given_up_leaves_no_attempt_in_the_sink() {
+    struct Row {
+        name: &'static str,
+        on_exhausted: OnExhausted,
+        dropped: i64,
+        owed: i64,
+        open: usize,
+    }
+    let rows = [
+        Row {
+            name: "drop",
+            on_exhausted: OnExhausted::Drop,
+            dropped: 1,
+            owed: 0,
+            open: 0,
+        },
+        Row {
+            name: "keep",
+            on_exhausted: OnExhausted::Keep,
+            dropped: 0,
+            owed: 1,
+            open: 1,
+        },
+    ];
+    for row in rows {
+        let script = Usage {
+            drop_at_exec: true,
+            get: Some(WRONG_TYPE),
+            ..Usage::default()
+        };
+        flush_once(row.name, script, row.on_exhausted, |flusher, sink, _| {
+            assert_eq!(flusher.stats().dropped(), row.dropped, "{}", row.name);
+            assert_eq!(flusher.owed_count(), row.owed, "{}", row.name);
+            assert_eq!(sink.open_attempts(), row.open, "{}", row.name);
+        });
+    }
+}
+
+/// One flush of one use through the core's flusher, with up to three tries.
+fn flush_once(
+    name: &'static str,
+    script: Usage,
+    on_exhausted: OnExhausted,
+    check: impl FnOnce(&Flusher, &ValkeyUsageSink, &Usage),
+) {
+    run(|handle, timer| async move {
+        let script = Arc::new(Mutex::new(script));
+        let fake = usage_fake(&handle, &script);
+        let store = store(&handle, &timer, &[fake.address.port()], TIMEOUTS, false).await;
+        let now = Arc::new(AtomicI64::new(USAGE_NOW));
+        let sink = sink_of(Arc::into_inner(store).unwrap(), &now);
+        let ledger = Arc::new(UsageLedger::new());
+        let held = ledger.retain("s", std::iter::once("a"));
+        held.count("a", USAGE_NOW);
+        let mut settings = FlushSettings::default();
+        settings.retry.max_attempts = 3;
+        settings.retry.on_exhausted = on_exhausted;
+        let flusher = Flusher::new(
+            "usage",
+            ledger,
+            Arc::<ValkeyUsageSink>::clone(&sink) as Arc<dyn UsageSink>,
+            settings,
+            Arc::clone(&timer),
+        );
+        let waiter = Gate::new();
+        waiter.tick();
+        waiter.tick();
+        flusher.flush(&*waiter).await;
+        check(&flusher, &sink, &script.lock().unwrap());
+        assert!(!name.is_empty());
+        drop((held, flusher, sink));
+        fake.stop().await;
+    });
+}
+
+/// A transaction is never sent again by the client, and the flusher sends it again only when the store says it was not
+/// applied: each use is counted by the server once, in an hourly and in a daily counter.
+#[test]
+fn a_use_is_never_counted_twice() {
+    struct Row {
+        name: &'static str,
+        script: Usage,
+        /// `HINCRBY`s the server applied, and `EXEC`s it got.
+        applied: usize,
+        execs: usize,
+        written: i64,
+        dropped: i64,
+    }
+    let no_perm = |what: &'static str| -> &'static str {
+        match what {
+            "multi" => "-NOPERM this user has no permissions to run the 'multi' command\r\n",
+            "set" => "-NOPERM this user has no permissions to run the 'set' command\r\n",
+            _ => "-READONLY You can't write against a read only replica.\r\n",
+        }
+    };
+    let rows = [
+        Row {
+            name: "the connection is lost after EXEC: the marker says applied",
+            script: Usage {
+                drop_at_exec: true,
+                ..Usage::default()
+            },
+            applied: 2,
+            execs: 1,
+            written: 1,
+            dropped: 0,
+        },
+        Row {
+            name: "MULTI refused: the commands ran one by one",
+            script: Usage {
+                multi: Some(no_perm("multi")),
+                ..Usage::default()
+            },
+            applied: 2,
+            execs: 1,
+            written: 0,
+            dropped: 1,
+        },
+        Row {
+            name: "MULTI and SET refused: no send without the marker",
+            script: Usage {
+                multi: Some(no_perm("multi")),
+                marker: Some(no_perm("set")),
+                ..Usage::default()
+            },
+            applied: 2,
+            execs: 1,
+            written: 0,
+            dropped: 1,
+        },
+        Row {
+            name: "SET refused: the aborted transaction goes again without the marker",
+            script: Usage {
+                marker: Some(no_perm("set")),
+                ..Usage::default()
+            },
+            applied: 2,
+            execs: 2,
+            written: 1,
+            dropped: 0,
+        },
+    ];
+    for row in rows {
+        flush_once(
+            row.name,
+            row.script,
+            OnExhausted::Keep,
+            |flusher, _, seen| {
+                assert_eq!(
+                    (
+                        seen.applied,
+                        seen.execs,
+                        flusher.stats().written(),
+                        flusher.stats().dropped(),
+                        flusher.owed_count()
+                    ),
+                    (row.applied, row.execs, row.written, row.dropped, 0),
+                    "{}",
+                    row.name
+                );
+            },
+        );
+    }
+}
+
+/// A write on a read-only endpoint is the typed error, sent once: no retry loop.
+#[test]
+fn a_write_on_a_replica_is_the_read_only_error_and_is_not_retried() {
+    let script = Usage {
+        count: Some("-READONLY You can't write against a read only replica.\r\n"),
+        ..Usage::default()
+    };
+    run(|handle, timer| async move {
+        let script = Arc::new(Mutex::new(script));
+        let fake = usage_fake(&handle, &script);
+        let store = store(&handle, &timer, &[fake.address.port()], TIMEOUTS, false).await;
+        let sink = sink_of(
+            Arc::into_inner(store).unwrap(),
+            &Arc::new(AtomicI64::new(USAGE_NOW)),
+        );
+        let got = sink.export(&one_use(), 0).await;
+        assert_eq!(got, Err(UsageError::ReadOnly));
+        assert_eq!(script.lock().unwrap().execs, 1);
+        assert_eq!(sink.read_only_refusals(), 1);
+        drop(sink);
         fake.stop().await;
     });
 }

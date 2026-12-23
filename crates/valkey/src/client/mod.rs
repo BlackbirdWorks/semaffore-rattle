@@ -13,6 +13,6 @@ pub use cluster::{Cluster, ClusterSettings};
 pub use connection::{Connection, Credentials, Settings};
 pub use error::ClientError;
 pub use pipeline::Pipeline;
-pub use redial::Redial;
+pub use redial::{reconnect_wait, Redial};
 pub use standalone::{Discovery, Standalone};
 pub use tls::trust;

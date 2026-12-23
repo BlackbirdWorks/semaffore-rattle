@@ -9,9 +9,11 @@ use sr_rt::{watch, Handle, JoinHandle, Notify, Timer};
 
 use super::{ClientError, Connection, Pipeline, Settings};
 
-/// The wait before the `n`th dial after a loss, from 0: GLIDE's `factor * base^n` of semaffore's reconnect strategy
-/// (25 ms, base 2, three steps, then the last one for good), without its jitter.
-fn wait_before(n: u32) -> Duration {
+/// The wait before the `n`th dial after a loss, from 0, of every connection to a standalone server or a cluster node:
+/// GLIDE's `factor * base^n` of semaffore's reconnect strategy (25 ms, base 2, three steps, then the last one for
+/// good), without its jitter.
+#[must_use]
+pub const fn reconnect_wait(n: u32) -> Duration {
     match n {
         0 => Duration::from_millis(50),
         1 => Duration::from_millis(100),
@@ -166,7 +168,7 @@ impl Dialler {
                 drop(self.shared.current.send_replace(None));
                 self.shared.redials.fetch_add(1, Ordering::Relaxed);
                 failures = 0;
-                sr_rt::sleep(&*self.timer, wait_before(failures)).await;
+                sr_rt::sleep(&*self.timer, reconnect_wait(failures)).await;
             }
             let dialled =
                 Connection::connect(&self.handle, Arc::clone(&self.timer), &self.settings).await;
@@ -176,7 +178,7 @@ impl Dialler {
                 connection = Some(made);
             } else {
                 failures = failures.saturating_add(1);
-                sr_rt::sleep(&*self.timer, wait_before(failures)).await;
+                sr_rt::sleep(&*self.timer, reconnect_wait(failures)).await;
             }
         }
     }

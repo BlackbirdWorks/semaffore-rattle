@@ -6,7 +6,10 @@ version = 4
 name = "sr-config"
 version = "0.1.0"
 dependencies = [
+ "sr-crypto",
+ "sr-json",
  "sr-time",
+ "sr-yaml",
 ]
 
 [[package]]

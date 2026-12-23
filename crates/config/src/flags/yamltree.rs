@@ -1,0 +1,1522 @@
+//! The flag file as `gopkg.in/yaml.v3` and semaphore's reader see it: one reader for the structure and for the values.
+//! The text is read once, as events (`libyaml-rs`, which keeps the tag, the style and the text of a scalar), into a
+//! tree whose aliases stay aliases (an anchor is known from the start of its node, so an alias may name a node that is
+//! still open, as in yaml.v3). The typed flag structs are then deserialized from that tree by [`Tree::deserializer`]:
+//! it follows an alias when it reaches one, expands a merge key as the walker of semaphore does (an explicit key wins,
+//! the first of the merged maps wins, a list of maps is merged in order, a duplicate explicit key is refused) and
+//! resolves each scalar by the rules of yaml.v3. A key the typed structs do not know is never read, so a cycle that no
+//! struct field reaches costs nothing, as in Go; a cycle that a field reaches ends at the depth bound.
+
+use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use sr_crypto::base64::Encoding;
+
+mod json;
+
+use super::events::{read_ahead, Event, Events, Fault, ScalarStyle};
+use crate::de::{Any, De, ReadError, Shape, Values};
+use crate::error::{ConfigError, ReadFault, YamlError};
+use crate::value::Number;
+pub(super) use json::is_json;
+
+/// The alias ratio of `yaml.v3` (`allowedAliasRatio`): up to this many decodes a document may take 99% of them from alias
+/// expansion; from the upper bound on, 10%. Plain nodes need no budget: the size of the input bounds them.
+const ALIAS_RATIO_LOW: usize = 400_000;
+const ALIAS_RATIO_HIGH: usize = 4_000_000;
+/// The alias-driven decodes and the decodes below which `yaml.v3` does not check the ratio.
+const ALIAS_MIN_COUNT: usize = 100;
+const ALIAS_MIN_DECODES: usize = 1_000;
+/// The deepest nesting the Go reader walks.
+const MAX_DEPTH: usize = 200;
+/// Which scalars a mapping takes for a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keys {
+    /// Strings only: a struct, or a map inside a free-form value.
+    Strings,
+    /// A map with string keys: a bool, a number or a date is its written text; in the bootstrap file a tag of the
+    /// file's own too.
+    Scalars,
+    /// As `Scalars`, and a null key, whose entry the reader leaves out.
+    ScalarsOrNull,
+}
+
+const TOO_BIG: &str = "the document is too deep or too large";
+const NOT_YAML: &str = "the file is not valid YAML";
+const NOT_STRING: &str = "a key is not a string";
+
+/// The reason of a variation that `semaphore` refuses in its flag check, not in its decoder (the log names the flag).
+const UNSIGNED: &str = "a variation is an unsigned integer";
+const TIMESTAMP: &str = "a variation is a timestamp";
+/// The line `yaml.v3` reports for a scalar whose text does not fit its tag: the decoder works on a node of its own.
+const TAG_AT: (usize, usize) = (1, 1);
+const MISFIT: &str = "a variation does not fit its tag";
+/// How the reason of a date that does not read begins (`ScalarError::Date`); `semaphore` names the path for these.
+const DATE_EXPECTED: &str = "expected a timestamp:";
+
+/// The path of a marked error as `semaphore` writes it: keys joined by a dot, an index in brackets.
+fn path_text(steps: &[String]) -> String {
+    let mut text = String::new();
+    for step in steps.iter().rev() {
+        if !text.is_empty() && !step.starts_with('[') {
+            text.push('.');
+        }
+        text.push_str(step);
+    }
+    text
+}
+
+impl From<ReadError> for ConfigError {
+    fn from(error: ReadError) -> Self {
+        let crate::de::Marked {
+            error,
+            at,
+            path,
+            flag,
+        } = error.marked();
+        // a node of a JSON text has no line (`jsonTree` gives it none)
+        let line = at.map(|(line, _)| line).filter(|line| *line > 0);
+        match error {
+            ReadError::Reason(TOO_BIG) => Self::invalid("variations", TOO_BIG),
+            ReadError::Reason(UNSIGNED | TIMESTAMP) => Self::Read(ReadFault::Value { flag }),
+            ReadError::Decode(text) if text.starts_with(DATE_EXPECTED) => {
+                Self::Read(ReadFault::Date {
+                    path: path_text(&path),
+                    reason: text,
+                    line,
+                })
+            }
+            ReadError::Reason(_) | ReadError::Decode(_) | ReadError::Marked(_) => {
+                Self::Read(ReadFault::Decode { line })
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Scalar {
+    text: String,
+    style: ScalarStyle,
+    /// The tag as `yaml.v3` keeps it: `!!str` for a tag of the core schema, `!custom`, or none.
+    tag: Option<String>,
+}
+
+type Id = usize;
+
+/// A key, its value node, and whether the value is read through an alias.
+/// A key's text, its value node, whether the value is read through an alias, and the key node (for the path).
+type Entry<'a> = (&'a str, Id, bool, Id);
+
+#[derive(Debug)]
+enum Node {
+    /// A collection that is still open: only an alias inside it can name it.
+    Open,
+    Scalar(Scalar),
+    Seq(Vec<Id>, Option<String>),
+    Map(Vec<(Id, Id)>, Option<String>),
+    Alias(Id),
+}
+
+/// An event after the first document ended: whether to read on.
+fn after_close(
+    text: &str,
+    event: &Event,
+    loose_tail: bool,
+    second: &mut bool,
+) -> Result<bool, Stop> {
+    match *event {
+        Event::DocumentStart if !loose_tail => Err(Stop::Refused(SECOND_DOCUMENT)),
+        Event::DocumentStart => {
+            *second = true;
+            Ok(true)
+        }
+        Event::DocumentEnd(end) if *second => match read_ahead(text, end) {
+            Ok(()) => Err(Stop::Refused(SECOND_DOCUMENT)),
+            // `yaml.v3` can not read this one, so it does not count
+            Err(_) => Ok(false),
+        },
+        // an alias of no anchor cannot be read either
+        Event::Alias(0) if *second => Err(Stop::Refused(NOT_YAML)),
+        Event::Scalar(..)
+        | Event::Alias(_)
+        | Event::SequenceStart(..)
+        | Event::SequenceEnd
+        | Event::MappingStart(..)
+        | Event::MappingEnd
+        | Event::DocumentEnd(_)
+        | Event::StreamStart
+        | Event::StreamEnd => Ok(true),
+    }
+}
+
+/// The first document of a flag file.
+#[derive(Debug)]
+pub(super) struct Tree {
+    nodes: Vec<Node>,
+    /// The line and column each node starts at.
+    places: Vec<(usize, usize)>,
+    root: Option<Id>,
+    decodes: Cell<usize>,
+    aliased: Cell<usize>,
+    /// The nodes are walked, not decoded: nothing counts.
+    walking: Cell<bool>,
+    /// Set while a value is only looked at for its keys .
+    any_keys: Cell<bool>,
+    notes: RefCell<Notes>,
+    /// A mapping or list tagged `!!null` is read as what it holds, not as a null.
+    tagged_null_collections_kept: bool,
+    /// The bootstrap file is stricter than `yaml.v3`: semaphore's loader takes no merge key, no empty list entry and no
+    /// fraction for an integer, and a null is not the zero of a number or a flag.
+    bootstrap: bool,
+}
+
+/// One step of the path from the root to the node being read.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Key(Id),
+    Index(usize),
+}
+
+/// The path of the node being read, and what is kept of the keys no typed struct knows (never their values).
+#[derive(Debug, Default)]
+struct Notes {
+    stack: Vec<Step>,
+    /// The first paths in the order of the walker, [`MAX_UNKNOWN_PATHS`] at most.
+    first: Vec<Vec<Step>>,
+    count: usize,
+}
+
+/// A step of an unknown key's path by name. The name is borrowed: a long name above many unknown keys must not be
+/// copied once per key.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Named<'a> {
+    Key(&'a str),
+    Index(usize),
+}
+
+/// How many paths of unknown keys one document keeps, and how long a path is (semaphore:
+/// `flagruntime.MaxUnknownFieldPaths`, `MaxUnknownFieldPathBytes`).
+const MAX_UNKNOWN_PATHS: usize = 10;
+const MAX_UNKNOWN_PATH_BYTES: usize = 128;
+
+/// The keys of a document that no field knows: how many, and the first paths of them. Never a value.
+///
+/// Returned by [`Flags::from_yaml_noting`](super::Flags::from_yaml_noting), which has an example.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnknownKeys {
+    count: usize,
+    paths: Vec<String>,
+}
+
+impl UnknownKeys {
+    /// The number of unknown keys, those without a kept path included.
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        self.count
+    }
+
+    /// The first ten paths as `flag.rule[0].key`, in the order of semaphore's reader (the keys of each mapping sorted,
+    /// a list in order). A path is at most 128 bytes, and its control characters are spaces.
+    #[must_use]
+    pub fn paths(&self) -> &[String] {
+        &self.paths
+    }
+}
+
+/// Add `piece` to a path, control characters as spaces (`sanitizeUnknownFieldPath`). `false` when the path is full: it
+/// is cut at a character boundary.
+fn push_capped(path: &mut String, piece: &str) -> bool {
+    for c in piece.chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if path.len().saturating_add(c.len_utf8()) > MAX_UNKNOWN_PATH_BYTES {
+            return false;
+        }
+        path.push(c);
+    }
+    true
+}
+
+/// The tag as `yaml.v3` shortens it.
+fn tag_text(tag: &str) -> String {
+    tag.strip_prefix("tag:yaml.org,2002:")
+        .map_or_else(|| tag.to_owned(), |core| format!("!!{core}"))
+}
+
+const SECOND_DOCUMENT: &str = "only one YAML document is allowed";
+
+/// Why the events give no tree.
+enum Stop {
+    Refused(&'static str),
+    Syntax(&'static str, Option<(usize, usize)>),
+}
+
+impl From<Fault> for Stop {
+    fn from(fault: Fault) -> Self {
+        match fault {
+            Fault::Syntax(problem, at) => Self::Syntax(problem, at),
+            Fault::TooDeep => Self::Refused(TOO_BIG),
+        }
+    }
+}
+
+enum Frame {
+    Seq(Id, Vec<Id>, Option<String>),
+    Map(Id, Vec<(Id, Id)>, Option<Id>, Option<String>),
+}
+
+impl Tree {
+    fn fill(&mut self, id: Id, node: Node) {
+        if let Some(slot) = self.nodes.get_mut(id) {
+            *slot = node;
+        }
+    }
+
+    fn add(&mut self, node: Node, at: (usize, usize)) -> Id {
+        self.nodes.push(node);
+        self.places.push(at);
+        self.nodes.len().saturating_sub(1)
+    }
+
+    /// Read the first document of `text`; a second document, a syntax error and a size over the bounds are refused.
+    ///
+    /// # Errors
+    /// The reason the file is refused.
+    pub(super) fn parse(text: &str) -> Result<Self, ConfigError> {
+        Self::parse_as(text, false)
+    }
+
+    /// As [`Tree::parse`]; with `loose_tail` the text is read as semaphore reads a flag set file: a second document is
+    /// refused only if it can be read to its end, and a fault behind the first one is looked at only as far as
+    /// `yaml.v3` reads ahead ([`read_ahead`]).
+    fn parse_as(text: &str, loose_tail: bool) -> Result<Self, ConfigError> {
+        Self::build(text, loose_tail).map_err(|stop| match stop {
+            Stop::Refused(reason) => ConfigError::invalid("variations", reason),
+            Stop::Syntax(problem, at) => ConfigError::Yaml(YamlError::new(problem, at)),
+        })
+    }
+
+    fn build(text: &str, loose_tail: bool) -> Result<Self, Stop> {
+        let mut tree = Self::empty();
+        let mut anchors: BTreeMap<usize, Id> = BTreeMap::new();
+        let mut stack: Vec<Frame> = Vec::new();
+        // where the first document ended
+        let mut closed = None;
+        let mut second = false;
+        let read = Events::new(text).for_each(|event, at| {
+            if closed.is_some() {
+                return after_close(text, &event, loose_tail, &mut second);
+            }
+            let done = match event {
+                Event::Scalar(text, style, anchor, tag) => {
+                    let id = tree.add(
+                        Node::Scalar(Scalar {
+                            text,
+                            style,
+                            tag: tag.as_deref().map(tag_text),
+                        }),
+                        at,
+                    );
+                    note_anchor(&mut anchors, anchor, id);
+                    Some(id)
+                }
+                Event::Alias(anchor) => {
+                    let target = *anchors
+                        .get(&anchor)
+                        .ok_or(Stop::Refused("an alias names no anchor"))?;
+                    Some(tree.add(Node::Alias(target), at))
+                }
+                Event::SequenceStart(anchor, tag) => {
+                    let id = tree.add(Node::Open, at);
+                    note_anchor(&mut anchors, anchor, id);
+                    stack.push(Frame::Seq(id, Vec::new(), tag.as_deref().map(tag_text)));
+                    None
+                }
+                Event::MappingStart(anchor, tag) => {
+                    let id = tree.add(Node::Open, at);
+                    note_anchor(&mut anchors, anchor, id);
+                    stack.push(Frame::Map(
+                        id,
+                        Vec::new(),
+                        None,
+                        tag.as_deref().map(tag_text),
+                    ));
+                    None
+                }
+                Event::SequenceEnd | Event::MappingEnd => match stack.pop() {
+                    Some(Frame::Seq(id, items, tag)) => {
+                        tree.fill(id, Node::Seq(items, tag));
+                        Some(id)
+                    }
+                    Some(Frame::Map(id, pairs, _, tag)) => {
+                        tree.fill(id, Node::Map(pairs, tag));
+                        Some(id)
+                    }
+                    None => return Err(Stop::Refused(NOT_YAML)),
+                },
+                Event::DocumentEnd(end) => {
+                    closed = Some(end);
+                    None
+                }
+                Event::StreamStart | Event::StreamEnd | Event::DocumentStart => None,
+            };
+            let Some(id) = done else {
+                return Ok(true);
+            };
+            match stack.last_mut() {
+                None => tree.root = Some(id),
+                Some(Frame::Seq(_, items, _)) => items.push(id),
+                Some(Frame::Map(_, pairs, pending, _)) => match pending.take() {
+                    Some(key) => pairs.push((key, id)),
+                    None => *pending = Some(id),
+                },
+            }
+            Ok(true)
+        });
+        match closed {
+            // something stands behind the first document; a second one that was read whole stays refused
+            Some(end)
+                if loose_tail
+                    && (second || read.is_err())
+                    && !matches!(read, Err(Stop::Refused(SECOND_DOCUMENT))) =>
+            {
+                read_ahead(text, end)?;
+                Ok(tree)
+            }
+            Some(_) | None => read.map(|()| tree),
+        }
+    }
+
+    fn empty() -> Self {
+        Self {
+            nodes: Vec::new(),
+            places: Vec::new(),
+            root: None,
+            decodes: Cell::new(0),
+            aliased: Cell::new(0),
+            walking: Cell::new(false),
+            any_keys: Cell::new(false),
+            notes: RefCell::default(),
+            tagged_null_collections_kept: false,
+            bootstrap: false,
+        }
+    }
+
+    fn enter(&self, step: Step) {
+        self.notes.borrow_mut().stack.push(step);
+    }
+
+    fn leave(&self) {
+        self.notes.borrow_mut().stack.pop();
+    }
+
+    /// The key being read is one no typed struct has: count it, and keep its path if it is among the first.
+    fn note_unknown(&self) {
+        let mut notes = self.notes.borrow_mut();
+        let Notes {
+            stack,
+            first,
+            count,
+        } = &mut *notes;
+        *count = count.saturating_add(1);
+        let at = first.partition_point(|kept| self.path_order(kept, stack).is_le());
+        if at < MAX_UNKNOWN_PATHS {
+            first.truncate(MAX_UNKNOWN_PATHS - 1);
+            first.insert(at, stack.clone());
+        }
+    }
+
+    fn path_order(&self, left: &[Step], right: &[Step]) -> Ordering {
+        left.iter()
+            .zip(right)
+            .map(|(left, right)| match (left, right) {
+                // the same key node: its name, however long, is not compared with itself
+                (Step::Key(left), Step::Key(right)) if left == right => Ordering::Equal,
+                _ => self.named(*left).cmp(&self.named(*right)),
+            })
+            .find(|order| order.is_ne())
+            .unwrap_or_else(|| left.len().cmp(&right.len()))
+    }
+
+    fn named(&self, step: Step) -> Named<'_> {
+        match step {
+            Step::Index(index) => Named::Index(index),
+            Step::Key(id) => match self.nodes.get(self.target(id)) {
+                Some(Node::Scalar(key)) => Named::Key(&key.text),
+                Some(Node::Open | Node::Seq(..) | Node::Map(..) | Node::Alias(_)) | None => {
+                    Named::Key("")
+                }
+            },
+        }
+    }
+
+    fn path_text(&self, path: &[Step]) -> String {
+        let mut text = String::new();
+        for step in path {
+            let whole = match self.named(*step) {
+                Named::Index(index) => push_capped(&mut text, &format!("[{index}]")),
+                Named::Key(key) => {
+                    (text.is_empty() || push_capped(&mut text, ".")) && push_capped(&mut text, key)
+                }
+            };
+            if !whole {
+                break;
+            }
+        }
+        text
+    }
+
+    /// The unknown keys met while reading.
+    pub(super) fn unknown_keys(&self) -> UnknownKeys {
+        let notes = self.notes.borrow();
+        UnknownKeys {
+            count: notes.count,
+            paths: notes
+                .first
+                .iter()
+                .map(|path| self.path_text(path))
+                .collect(),
+        }
+    }
+
+    /// The reader of the root, or `None` for a file without a document.
+    pub(super) fn deserializer(&self) -> Option<Reader<'_>> {
+        self.root.map(|id| Reader {
+            tree: self,
+            id,
+            depth: 0,
+            top: Values::Plain,
+            aliased: false,
+        })
+    }
+
+    pub(super) const fn keep_tagged_null_collections(&mut self) {
+        self.tagged_null_collections_kept = true;
+    }
+
+    /// Put `mark` back where the text that was parsed had `stand_in` in its place.
+    pub(super) fn restore(&mut self, stand_in: &str, mark: &str) {
+        for node in &mut self.nodes {
+            if let Node::Scalar(scalar) = node {
+                if scalar.text.contains(stand_in) {
+                    scalar.text = scalar.text.replace(stand_in, mark);
+                }
+            }
+        }
+    }
+
+    /// The texts of the scalars `keys` of the root mapping as written, merge keys expanded (`headerOf`). semaphore
+    /// walks the nodes for them and decodes nothing, so this walk is not held to the alias ratio: call it only after
+    /// the typed read, which has bounded what the root expands to.
+    pub(super) fn written_at_root<const N: usize>(&self, keys: [&str; N]) -> [Option<String>; N] {
+        let Some(root) = self.root else {
+            return keys.map(|_| None);
+        };
+        self.walking.set(true);
+        let entries = self
+            .entries(root, Keys::Strings, 0, false)
+            .unwrap_or_default();
+        self.walking.set(false);
+        keys.map(|key| {
+            let (_, value, ..) = entries.iter().find(|entry| entry.0 == key)?;
+            match self.nodes.get(self.target(*value)) {
+                Some(Node::Scalar(scalar)) => Some(scalar.text.clone()),
+                Some(Node::Open | Node::Seq(..) | Node::Map(..) | Node::Alias(_)) | None => None,
+            }
+        })
+    }
+
+    fn place(&self, id: Id) -> (usize, usize) {
+        self.places.get(id).copied().unwrap_or(TAG_AT)
+    }
+
+    /// The node an alias names, the node itself otherwise.
+    fn target(&self, mut id: Id) -> Id {
+        while let Some(Node::Alias(next)) = self.nodes.get(id) {
+            id = *next;
+        }
+        id
+    }
+
+    /// One decode of a node, as `decoder.unmarshal` of `yaml.v3` counts it: a node reached through an alias (or a merge)
+    /// also counts as alias-driven, and a document whose alias-driven share is too large is refused.
+    fn step(&self, aliased: bool) -> Result<(), ReadError> {
+        if self.walking.get() {
+            return Ok(());
+        }
+        let decodes = self.decodes.get().saturating_add(1);
+        self.decodes.set(decodes);
+        if !aliased {
+            return Ok(());
+        }
+        let through = self.aliased.get().saturating_add(1);
+        self.aliased.set(through);
+        if through > ALIAS_MIN_COUNT
+            && decodes > ALIAS_MIN_DECODES
+            && through.saturating_mul(1_000_000)
+                > allowed_alias_ratio(decodes).saturating_mul(decodes)
+        {
+            return Err(ReadError::Reason(TOO_BIG));
+        }
+        Ok(())
+    }
+
+    /// The entries of the map `id`, merge keys expanded as the walker of semaphore does it (`walker.entries`). Each
+    /// entry says whether it is read through an alias, so that its descendants count against the alias ratio.
+    fn entries(
+        &self,
+        id: Id,
+        keys: Keys,
+        merging: usize,
+        aliased: bool,
+    ) -> Result<Vec<Entry<'_>>, ReadError> {
+        if merging > MAX_DEPTH {
+            return Err(ReadError::Reason(TOO_BIG));
+        }
+        let Some(Node::Map(pairs, _)) = self.nodes.get(self.target(id)) else {
+            return Err(ReadError::Reason("a merge key needs a mapping"));
+        };
+        let mut explicit: BTreeSet<&str> = BTreeSet::new();
+        // the decoder of yaml.v3 refuses a mapping with two keys of one text, a merge key included
+        let mut written: BTreeSet<&str> = BTreeSet::new();
+        let mut list: Vec<Entry<'_>> = Vec::with_capacity(pairs.len());
+        let mut merged: Vec<Entry<'_>> = Vec::new();
+        for (key_id, value) in pairs {
+            // a key that is an alias is two decodes, the second one alias-driven, as any alias
+            self.step(aliased)?;
+            if matches!(self.nodes.get(*key_id), Some(Node::Alias(_))) {
+                self.step(true)?;
+            }
+            let key_at = self.place(*key_id);
+            let Some(Node::Scalar(key)) = self.nodes.get(self.target(*key_id)) else {
+                return Err(ReadError::Reason(NOT_STRING).at(key_at));
+            };
+            if !written.insert(key.text.as_str()) {
+                return Err(ReadError::Reason("a key is repeated").at(key_at));
+            }
+            let tag = node_tag(key);
+            if is_merge_key(key, &tag) {
+                if self.bootstrap {
+                    return Err(
+                        ReadError::Decode("merge keys are not supported".to_owned()).at(key_at)
+                    );
+                }
+                let brought = self
+                    .merged(*value, keys, merging, aliased)
+                    .map_err(|error| error.at(self.place(*value)))?;
+                merged.extend(brought);
+                continue;
+            }
+            let taken = match (tag.as_str(), keys) {
+                ("!!str", _) => true,
+                (_, Keys::Strings) => false,
+                _ if self.any_keys.get() => true,
+                ("!!bool" | "!!int" | "!!float" | "!!timestamp", _) => true,
+                ("!!null", _) => keys == Keys::ScalarsOrNull,
+                ("!!binary", _) => false,
+                _ => self.bootstrap,
+            };
+            if !taken {
+                return Err(ReadError::Reason(NOT_STRING).at(key_at));
+            }
+            explicit.insert(key.text.as_str());
+            list.push((key.text.as_str(), *value, aliased, *key_id));
+        }
+        for entry in merged {
+            if explicit.insert(entry.0) {
+                list.push(entry);
+            }
+        }
+        Ok(list)
+    }
+
+    /// The entries a merge key brings in: a map, or a list of maps (`walker.mergeEntries`; the decoder of yaml.v3
+    /// takes no list inside the list, nor an alias that names anything but a map). Only what is reached through an
+    /// alias counts as alias-driven, as in `yaml.v3`.
+    fn merged(
+        &self,
+        value: Id,
+        keys: Keys,
+        merging: usize,
+        aliased: bool,
+    ) -> Result<Vec<Entry<'_>>, ReadError> {
+        let target = self.target(value);
+        let through = aliased || matches!(self.nodes.get(value), Some(Node::Alias(_)));
+        match self.nodes.get(target) {
+            Some(Node::Map(..)) => self.merged_map(target, keys, merging, through),
+            // `failWantMap` of yaml.v3 has no node, so its line is the first
+            Some(Node::Seq(..)) if value != target => {
+                Err(ReadError::Reason("a merge key needs a mapping").at(TAG_AT))
+            }
+            Some(Node::Seq(items, _)) => {
+                let mut all = Vec::new();
+                for item in items {
+                    let item_through =
+                        through || matches!(self.nodes.get(*item), Some(Node::Alias(_)));
+                    let item = self.target(*item);
+                    if !matches!(self.nodes.get(item), Some(Node::Map(..))) {
+                        return Err(ReadError::Reason("a merge key needs a mapping"));
+                    }
+                    all.extend(self.merged_map(item, keys, merging, item_through)?);
+                }
+                Ok(all)
+            }
+            Some(Node::Open | Node::Scalar(_) | Node::Alias(_)) | None => {
+                Err(ReadError::Reason("a merge key needs a mapping"))
+            }
+        }
+    }
+
+    fn merged_map(
+        &self,
+        id: Id,
+        keys: Keys,
+        merging: usize,
+        aliased: bool,
+    ) -> Result<Vec<Entry<'_>>, ReadError> {
+        self.step(aliased)?;
+        self.entries(id, keys, merging.saturating_add(1), aliased)
+    }
+
+    fn is_null(&self, id: Id) -> bool {
+        match self.nodes.get(id) {
+            Some(Node::Scalar(scalar)) => matches!(scalar_value(scalar), Ok(Resolved::Null)),
+            Some(Node::Seq(_, Some(tag)) | Node::Map(_, Some(tag))) => {
+                !self.tagged_null_collections_kept && tag == "!!null"
+            }
+            Some(Node::Open | Node::Seq(_, None) | Node::Map(_, None) | Node::Alias(_)) | None => {
+                false
+            }
+        }
+    }
+}
+
+/// `allowedAliasRatio` of `yaml.v3`, in millionths.
+const fn allowed_alias_ratio(decodes: usize) -> usize {
+    if decodes <= ALIAS_RATIO_LOW {
+        return 990_000;
+    }
+    if decodes >= ALIAS_RATIO_HIGH {
+        return 100_000;
+    }
+    let past = decodes.saturating_sub(ALIAS_RATIO_LOW);
+    990_000_usize
+        .saturating_sub(past.saturating_mul(890_000) / (ALIAS_RATIO_HIGH - ALIAS_RATIO_LOW))
+}
+
+fn note_anchor(anchors: &mut BTreeMap<usize, Id>, anchor: usize, id: Id) {
+    if anchor != 0 {
+        anchors.insert(anchor, id);
+    }
+}
+
+fn is_merge_key(key: &Scalar, tag: &str) -> bool {
+    tag == "!!merge" || (key.tag.is_none() && key.style == ScalarStyle::Plain && key.text == "<<")
+}
+
+/// The deserializer of one node of the tree.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Reader<'a> {
+    tree: &'a Tree,
+    id: Id,
+    depth: usize,
+    /// The node is the value of a variation: a timestamp or an unsigned integer is refused as a whole value.
+    top: Values,
+    /// The node lies below an alias, so each decode of it counts against the alias ratio.
+    aliased: bool,
+}
+
+impl<'a> Reader<'a> {
+    fn child(&self, id: Id, top: Values) -> Self {
+        Reader {
+            tree: self.tree,
+            id,
+            depth: self.depth.saturating_add(1),
+            top,
+            aliased: self.aliased || matches!(self.tree.nodes.get(self.id), Some(Node::Alias(_))),
+        }
+    }
+
+    /// The node after aliases, counted against the bounds.
+    fn node(&self) -> Result<(Id, &'a Node), ReadError> {
+        // `yaml.v3` decodes the alias itself and then the node it names; only the second is alias-driven
+        let alias = matches!(self.tree.nodes.get(self.id), Some(Node::Alias(_)));
+        if alias {
+            self.tree.step(self.aliased)?;
+        }
+        self.tree.step(self.aliased || alias)?;
+        if self.depth > MAX_DEPTH {
+            return Err(ReadError::Reason(TOO_BIG));
+        }
+        let id = self.tree.target(self.id);
+        let node = self.tree.nodes.get(id).ok_or(ReadError::Reason(NOT_YAML))?;
+        Ok((id, node))
+    }
+}
+
+impl<'a> De for Reader<'a> {
+    type Map = Vec<Entry<'a>>;
+
+    fn any(self) -> Result<Any<Self::Map>, ReadError> {
+        let (id, node) = self.node()?;
+        if self.tree.is_null(id) {
+            return Ok(Any::Null);
+        }
+        match node {
+            // a fraction stays a float for the bootstrap file, which takes no `3.0` for an integer
+            Node::Scalar(scalar) if self.tree.bootstrap && fraction_of(scalar).is_some() => {
+                Ok(Any::Float(fraction_of(scalar).unwrap_or_default()))
+            }
+            // semaphore takes a date of the bootstrap file for nothing, not for its text
+            Node::Scalar(scalar)
+                if self.tree.bootstrap && matches!(scalar_value(scalar), Ok(Resolved::Time(_))) =>
+            {
+                Ok(Any::Time)
+            }
+            Node::Scalar(scalar) => scalar_to_any(scalar, self.top).map_err(|reason| {
+                let error = ReadError::Reason(reason);
+                if reason == MISFIT {
+                    error.at(TAG_AT)
+                } else {
+                    error
+                }
+            }),
+            Node::Seq(..) => Ok(Any::Seq),
+            Node::Map(..) => {
+                let keys = if self.tree.any_keys.get() {
+                    Keys::Scalars
+                } else {
+                    Keys::Strings
+                };
+                Ok(Any::Map(self.map_entries(id, keys)?))
+            }
+            Node::Open | Node::Alias(_) => Err(ReadError::Reason(NOT_YAML)),
+        }
+    }
+
+    fn items(self, item: &mut dyn FnMut(Self) -> Result<(), ReadError>) -> Result<(), ReadError> {
+        let Some(Node::Seq(ids, _)) = self.tree.nodes.get(self.tree.target(self.id)) else {
+            // a null list is an empty one
+            return Ok(());
+        };
+        for (index, id) in ids.iter().enumerate() {
+            if self.tree.bootstrap && self.tree.is_null(self.tree.target(*id)) {
+                return Err(ReadError::text("empty list entry")
+                    .at(self.tree.place(*id))
+                    .through(format!("[{index}]")));
+            }
+            self.tree.enter(Step::Index(index));
+            let read = item(self.child(*id, Values::Plain));
+            self.tree.leave();
+            read.map_err(|error| error.at(self.tree.place(*id)).through(format!("[{index}]")))?;
+        }
+        Ok(())
+    }
+
+    fn each<K>(
+        self,
+        map: Self::Map,
+        values: Values,
+        mut key: impl FnMut(&str) -> Result<K, ReadError>,
+        mut value: impl FnMut(K, &str, Self) -> Result<(), ReadError>,
+    ) -> Result<(), ReadError> {
+        for (name, id, aliased, key_id) in map {
+            let mut child = self.child(id, values);
+            child.aliased |= aliased;
+            let left_out =
+                values == Values::Enrichment && self.tree.is_null(self.tree.target(key_id));
+            let known = if left_out {
+                None
+            } else {
+                Some(key(name).map_err(|error| error.at(self.tree.place(key_id)))?)
+            };
+            self.tree.enter(Step::Key(key_id));
+            let read = match known {
+                Some(known) => value(known, name, child),
+                // semaphore checks the value of a null key all the same
+                None => crate::de::value(child).map(drop),
+            };
+            self.tree.leave();
+            read.map_err(|error| {
+                let error = error.at(self.tree.place(id)).through(name.to_owned());
+                if self.depth == 0 {
+                    error.in_flag(name)
+                } else {
+                    error
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    fn option(self) -> Result<Option<Self>, ReadError> {
+        // `yaml.v3` decodes into a pointer in one step: a value that is there is counted by what reads it
+        if self.tree.is_null(self.tree.target(self.id)) {
+            self.node()?;
+            return Ok(None);
+        }
+        Ok(Some(self))
+    }
+
+    fn string(self) -> Result<String, ReadError> {
+        let (_, node) = self.node()?;
+        match node {
+            // a string of the bootstrap file is a node semaphore resolves to a string (`tagMatches`)
+            Node::Scalar(scalar) if self.tree.bootstrap && node_tag(scalar) != "!!str" => {
+                Err(ReadError::text("expected a string"))
+            }
+            Node::Scalar(scalar) => text_of(scalar),
+            Node::Open | Node::Seq(..) | Node::Map(..) | Node::Alias(_) => {
+                Err(ReadError::expected("a string"))
+            }
+        }
+    }
+
+    fn boolean(self) -> Result<bool, ReadError> {
+        if self.null_is_zero()? {
+            return Ok(false);
+        }
+        match self.any()? {
+            Any::Bool(b) => Ok(b),
+            _ => Err(ReadError::expected("a boolean")),
+        }
+    }
+
+    fn float(self) -> Result<f64, ReadError> {
+        if self.null_is_zero()? {
+            return Ok(0.0);
+        }
+        match self.any()? {
+            Any::Float(f) => Ok(f),
+            Any::Int(n) => Ok(float_of(n)),
+            Any::Uint(n) => Ok(Number::from(n).as_f64()),
+            _ => Err(ReadError::expected("f64")),
+        }
+    }
+
+    /// An integer field takes a scalar that `yaml.v3` resolves to an integer: not `1.0` or `1e3`.
+    fn int(self) -> Result<i64, ReadError> {
+        let (_, node) = self.node()?;
+        match node {
+            Node::Scalar(scalar) => match scalar_value(scalar) {
+                Ok(Resolved::Int(n)) => Ok(n),
+                Ok(
+                    Resolved::Null
+                    | Resolved::Bool(_)
+                    | Resolved::Str(_)
+                    | Resolved::Unsigned(_)
+                    | Resolved::Float(_)
+                    | Resolved::Time(_)
+                    | Resolved::Merge,
+                )
+                | Err(()) => Err(ReadError::text("expected an integer")),
+            },
+            Node::Open | Node::Seq(..) | Node::Map(..) | Node::Alias(_) => {
+                Err(ReadError::text("expected an integer"))
+            }
+        }
+    }
+
+    fn seq(self) -> Result<(), ReadError> {
+        let (id, node) = self.node()?;
+        match node {
+            Node::Seq(..) => Ok(()),
+            Node::Open | Node::Scalar(_) | Node::Map(..) | Node::Alias(_)
+                if self.tree.is_null(id) =>
+            {
+                Ok(())
+            }
+            Node::Open | Node::Scalar(_) | Node::Map(..) | Node::Alias(_) => {
+                Err(ReadError::expected("a sequence"))
+            }
+        }
+    }
+
+    fn map(self, values: Values) -> Result<Self::Map, ReadError> {
+        let keys = match values {
+            Values::Plain | Values::Variation | Values::Metadata => Keys::Scalars,
+            Values::Enrichment => Keys::ScalarsOrNull,
+        };
+        self.map_or_null(keys, "a map")
+    }
+
+    fn fields(self, name: &str) -> Result<Shape<Self::Map>, ReadError> {
+        self.map_or_null(Keys::Strings, &format!("struct {name}"))
+            .map(Shape::Map)
+    }
+
+    fn variant(self, name: &str) -> Result<String, ReadError> {
+        let (_, node) = self.node()?;
+        match node {
+            Node::Scalar(scalar) => text_of(scalar),
+            Node::Open | Node::Seq(..) | Node::Map(..) | Node::Alias(_) => {
+                Err(ReadError::expected(&format!("enum {name}")))
+            }
+        }
+    }
+
+    fn member(self) -> Result<String, ReadError> {
+        let node = self.tree.nodes.get(self.tree.target(self.id));
+        if !matches!(node, Some(Node::Scalar(scalar)) if node_tag(scalar) == "!!str") {
+            return Err(ReadError::text("expected a string"));
+        }
+        self.string()
+    }
+
+    fn ignored(self) {
+        self.tree.note_unknown();
+    }
+
+    // `yaml.v3` decodes a list or a definition tagged `!!null`, but not the block of a pointer field
+    fn block(self) -> Result<(), ReadError> {
+        let (_, node) = self.node()?;
+        if matches!(node, Node::Map(_, Some(tag)) if tag == "!!null") {
+            return Err(ReadError::text("a block tagged !!null"));
+        }
+        Ok(())
+    }
+}
+
+/// The value of a scalar that `yaml.v3` resolves to a float.
+fn fraction_of(scalar: &Scalar) -> Option<f64> {
+    match scalar_value(scalar) {
+        Ok(Resolved::Float(f)) => Some(f),
+        Ok(
+            Resolved::Null
+            | Resolved::Bool(_)
+            | Resolved::Str(_)
+            | Resolved::Int(_)
+            | Resolved::Unsigned(_)
+            | Resolved::Time(_)
+            | Resolved::Merge,
+        )
+        | Err(()) => None,
+    }
+}
+
+/// The text a scalar gives a string or enum field, as `yaml.v3` decodes it: a tag the text does not fit is refused, a
+/// `!!binary` is decoded from base64, any other scalar keeps its written text.
+fn text_of(scalar: &Scalar) -> Result<String, ReadError> {
+    if scalar.tag.as_deref() == Some("!!binary") {
+        let compact: String = scalar.text.chars().filter(|c| !c.is_whitespace()).collect();
+        let bytes = Encoding::Standard.decode(&compact).map_err(|_| {
+            ReadError::Decode("a !!binary value is not base64".to_owned()).at(TAG_AT)
+        })?;
+        return String::from_utf8(bytes)
+            .map_err(|_| ReadError::Decode("a !!binary value is not text".to_owned()).at(TAG_AT));
+    }
+    scalar_value(scalar)
+        .map_err(|()| ReadError::Decode("a value does not fit its tag".to_owned()).at(TAG_AT))?;
+    Ok(scalar.text.clone())
+}
+
+impl<'a> Reader<'a> {
+    /// A bool or a float field: a null is the zero value, as `yaml.v3` sets it; any other node goes the way of any value.
+    fn null_is_zero(&self) -> Result<bool, ReadError> {
+        // as in `option`: the node is counted once, by whichever of the two reads it
+        if self.tree.is_null(self.tree.target(self.id)) && !self.tree.bootstrap {
+            self.node()?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn map_entries(&self, id: Id, keys: Keys) -> Result<Vec<Entry<'a>>, ReadError> {
+        // the keys of a map named by an alias are alias-driven, as its values are
+        let through = self.aliased || matches!(self.tree.nodes.get(self.id), Some(Node::Alias(_)));
+        self.tree.entries(id, keys, 0, through)
+    }
+
+    /// A map or a struct; a null is an empty one, as yaml.v3 decodes it.
+    fn map_or_null(&self, keys: Keys, expected: &str) -> Result<Vec<Entry<'a>>, ReadError> {
+        let (id, node) = self.node()?;
+        match node {
+            Node::Map(..) if !self.tree.is_null(id) => self.map_entries(id, keys),
+            Node::Open | Node::Scalar(_) | Node::Seq(..) | Node::Map(..) | Node::Alias(_)
+                if self.tree.is_null(id) =>
+            {
+                Ok(Vec::new())
+            }
+            Node::Open | Node::Scalar(_) | Node::Seq(..) | Node::Map(..) | Node::Alias(_) => {
+                Err(ReadError::expected(expected))
+            }
+        }
+    }
+
+    /// Read any free value, from here, with the keys of any scalar type.
+    pub(crate) fn with_any_keys<T>(
+        self,
+        read: impl FnOnce(Self) -> Result<T, ReadError>,
+    ) -> Result<T, ReadError> {
+        let before = self.tree.any_keys.replace(true);
+        let out = read(self);
+        self.tree.any_keys.set(before);
+        out
+    }
+}
+
+/// Read `T` from the first document, as the walker and the decoder of the Go reader do.
+///
+/// # Errors
+/// [`ConfigError::Invalid`] for a reason of the Go reader, [`ConfigError::Yaml`] for a text that does not fit.
+pub(super) fn read<T>(
+    tree: &Tree,
+    typed: impl FnOnce(Reader<'_>) -> Result<T, ReadError>,
+) -> Result<Option<T>, ConfigError> {
+    tree.deserializer()
+        .map(|reader| {
+            let at = tree.place(reader.id);
+            typed(reader).map_err(|error| ConfigError::from(error.at(at)))
+        })
+        .transpose()
+}
+
+impl ConfigError {
+    /// Read `T` from the bootstrap file through the same tree, with the loader's extra rules.
+    pub(crate) fn read_bootstrap<T>(
+        text: &str,
+        typed: impl FnOnce(Reader<'_>) -> Result<T, ReadError>,
+    ) -> Result<Option<T>, Self> {
+        Self::read_config(text, true, false, typed)
+    }
+
+    /// Read `T` from a flag set file or document; `None` for a text without a document.
+    pub(crate) fn read_yaml<T>(
+        text: &str,
+        typed: impl FnOnce(Reader<'_>) -> Result<T, ReadError>,
+    ) -> Result<Option<T>, Self> {
+        Self::read_config(text, false, false, typed)
+    }
+
+    /// As [`ConfigError::read_yaml`] for a flag set file, which semaphore reads one document of.
+    pub(crate) fn read_set_file<T>(
+        text: &str,
+        typed: impl FnOnce(Reader<'_>) -> Result<T, ReadError>,
+    ) -> Result<Option<T>, Self> {
+        Self::read_config(text, false, true, typed)
+    }
+
+    /// Every refusal is a reading error with its reason, the path to the node and its
+    /// place, never a value.
+    fn read_config<T>(
+        text: &str,
+        bootstrap: bool,
+        loose_tail: bool,
+        typed: impl FnOnce(Reader<'_>) -> Result<T, ReadError>,
+    ) -> Result<Option<T>, Self> {
+        let mut tree = Tree::parse_as(text, loose_tail).map_err(|error| match error {
+            // the reasons of the tree are no fault of a flag variation here
+            Self::Invalid { reason, .. } => Self::Yaml(YamlError::new(&reason, None)),
+            other @ (Self::Yaml(_) | Self::Read(_) | Self::NotSupported { .. } | Self::Many(_)) => {
+                other
+            }
+        })?;
+        tree.bootstrap = bootstrap;
+        tree.deserializer()
+            .map(|reader| {
+                let at = tree.place(reader.id);
+                typed(reader).map_err(|error| {
+                    let marked = error.at(at).marked();
+                    let mut message = path_text(&marked.path);
+                    if !message.is_empty() {
+                        message.push_str(": ");
+                    }
+                    message.push_str(&YamlError::without_value(&marked.error.to_string()));
+                    Self::Yaml(YamlError::new(&message, marked.at))
+                })
+            })
+            .transpose()
+    }
+}
+
+/// What a scalar resolves to.
+#[derive(Debug, PartialEq)]
+enum Resolved {
+    Null,
+    Bool(bool),
+    Str(String),
+    Int(i64),
+    /// Above `i64::MAX`: an unsigned integer, which a variation does not accept.
+    Unsigned(u64),
+    Float(f64),
+    Time(Stamp),
+    Merge,
+}
+
+/// A timestamp as `yaml.v3` reads it, served as Go formats a `time.Time` in JSON.
+#[derive(Debug, PartialEq)]
+struct Stamp(String);
+
+/// The tag of a scalar as `yaml.v3` keeps it in the node: the tag written, else `!!str` for a quoted or block scalar,
+/// else what its text resolves to.
+fn node_tag(scalar: &Scalar) -> String {
+    match scalar.tag.as_deref() {
+        Some(tag) if tag != "!" => tag.to_owned(),
+        _ if scalar.style != ScalarStyle::Plain => "!!str".to_owned(),
+        _ => resolve("", &scalar.text).map_or_else(|()| "!!str".to_owned(), |(tag, _)| tag),
+    }
+}
+
+/// The value of a scalar: a string for a tag `!!str`, a quoted or block scalar without a tag, else `resolve`.
+fn scalar_value(scalar: &Scalar) -> Result<Resolved, ()> {
+    let tag = node_tag(scalar);
+    let indicated = tag == "!!str";
+    if indicated {
+        return Ok(Resolved::Str(scalar.text.clone()));
+    }
+    resolve(&tag, &scalar.text).map(|(_, resolved)| resolved)
+}
+
+fn is_resolvable(tag: &str) -> bool {
+    matches!(
+        tag,
+        "" | "!!str" | "!!bool" | "!!int" | "!!float" | "!!null" | "!!timestamp"
+    )
+}
+
+/// `resolve` of yaml.v3: the tag the text resolves to and its value; an error where yaml.v3 fails to decode.
+fn resolve(tag: &str, text: &str) -> Result<(String, Resolved), ()> {
+    if !is_resolvable(tag) {
+        return Ok((tag.to_owned(), Resolved::Str(text.to_owned())));
+    }
+    let (rtag, value) = resolve_text(tag, text);
+    match (tag, rtag) {
+        ("" | "!!str", _) => Ok((rtag.to_owned(), value)),
+        (want, got) if want == got => Ok((rtag.to_owned(), value)),
+        ("!!float", "!!int") => match value {
+            Resolved::Int(n) => Ok(("!!float".to_owned(), Resolved::Float(float_of(n)))),
+            Resolved::Null
+            | Resolved::Bool(_)
+            | Resolved::Str(_)
+            | Resolved::Unsigned(_)
+            | Resolved::Float(_)
+            | Resolved::Time(_)
+            | Resolved::Merge => Err(()),
+        },
+        _ => Err(()),
+    }
+}
+
+/// `float64(n)`: the nearest float, ties to even, which the decimal parse gives too.
+fn float_of(n: i64) -> f64 {
+    n.to_string().parse().unwrap_or(f64::NAN)
+}
+
+fn resolve_text(tag: &str, text: &str) -> (&'static str, Resolved) {
+    let first = text.as_bytes().first().copied();
+    let hint = match first {
+        None => b'N',
+        Some(b'+' | b'-') => b'S',
+        Some(b'0'..=b'9') => b'D',
+        Some(b'y' | b'Y' | b'n' | b'N' | b't' | b'T' | b'f' | b'F' | b'o' | b'O' | b'~' | b'<') => {
+            b'M'
+        }
+        Some(b'.') => b'.',
+        Some(_) => 0,
+    };
+    if hint == 0 || tag == "!!str" {
+        return ("!!str", Resolved::Str(text.to_owned()));
+    }
+    if let Some(item) = resolve_map(text) {
+        return item;
+    }
+    match hint {
+        b'.' => {
+            if let Some(f) = text.parse::<f64>().ok().filter(|f| f.is_finite()) {
+                return ("!!float", Resolved::Float(f));
+            }
+        }
+        b'D' | b'S' => {
+            if let Some(found) = resolve_number(tag, text) {
+                return found;
+            }
+        }
+        _ => {}
+    }
+    ("!!str", Resolved::Str(text.to_owned()))
+}
+
+fn resolve_map(text: &str) -> Option<(&'static str, Resolved)> {
+    Some(match text {
+        "true" | "True" | "TRUE" => ("!!bool", Resolved::Bool(true)),
+        "false" | "False" | "FALSE" => ("!!bool", Resolved::Bool(false)),
+        "" | "~" | "null" | "Null" | "NULL" => ("!!null", Resolved::Null),
+        ".nan" | ".NaN" | ".NAN" => ("!!float", Resolved::Float(f64::NAN)),
+        ".inf" | ".Inf" | ".INF" | "+.inf" | "+.Inf" | "+.INF" => {
+            ("!!float", Resolved::Float(f64::INFINITY))
+        }
+        "-.inf" | "-.Inf" | "-.INF" => ("!!float", Resolved::Float(f64::NEG_INFINITY)),
+        "<<" => ("!!merge", Resolved::Merge),
+        _ => return None,
+    })
+}
+
+fn resolve_number(tag: &str, text: &str) -> Option<(&'static str, Resolved)> {
+    let stamped = (tag.is_empty() || tag == "!!timestamp")
+        .then(|| parse_timestamp(text))
+        .flatten();
+    if let Some(stamp) = stamped {
+        return Some(("!!timestamp", Resolved::Time(Stamp(stamp))));
+    }
+    let plain: String = text.chars().filter(|c| *c != '_').collect();
+    match parse_int(&plain) {
+        Some(Int::Fits(n)) => return Some(("!!int", Resolved::Int(n))),
+        Some(Int::Unsigned(n)) => return Some(("!!int", Resolved::Unsigned(n))),
+        None => {}
+    }
+    let float = is_yaml_float(&plain)
+        .then(|| plain.parse::<f64>().ok())
+        .flatten();
+    if let Some(f) = float.filter(|f| f.is_finite()) {
+        return Some(("!!float", Resolved::Float(f)));
+    }
+    None
+}
+
+enum Int {
+    Fits(i64),
+    Unsigned(u64),
+}
+
+/// `strconv.ParseInt(s, 0, 64)` and then `ParseUint(s, 0, 64)`.
+fn parse_int(plain: &str) -> Option<Int> {
+    let (negative, body) = match plain.as_bytes().first()? {
+        b'-' => (true, plain.get(1..)?),
+        b'+' => (false, plain.get(1..)?),
+        _ => (false, plain),
+    };
+    let (radix, digits) = match body.as_bytes() {
+        [b'0', b'x' | b'X', ..] => (16, body.get(2..)?),
+        [b'0', b'b' | b'B', ..] => (2, body.get(2..)?),
+        [b'0', b'o' | b'O', ..] => (8, body.get(2..)?),
+        [b'0', _, ..] => (8, body.get(1..)?),
+        _ => (10, body),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let magnitude = u128::from_str_radix(digits, radix).ok()?;
+    if negative {
+        let n = i128::try_from(magnitude).ok()?.checked_neg()?;
+        return i64::try_from(n).ok().map(Int::Fits);
+    }
+    if let Ok(n) = i64::try_from(magnitude) {
+        return Some(Int::Fits(n));
+    }
+    // `ParseUint` takes no sign, so a signed text above `i64::MAX` is a float
+    if plain.starts_with('+') {
+        return None;
+    }
+    u64::try_from(magnitude).ok().map(Int::Unsigned)
+}
+
+/// `^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$`
+fn is_yaml_float(s: &str) -> bool {
+    let s = s.strip_prefix(['-', '+']).unwrap_or(s);
+    let (mantissa, exponent) = s
+        .split_once(['e', 'E'])
+        .map_or((s, None), |(mantissa, exponent)| (mantissa, Some(exponent)));
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let mantissa_ok = match mantissa.split_once('.') {
+        None => digits(mantissa),
+        Some(("", fraction)) => digits(fraction),
+        Some((whole, fraction)) => digits(whole) && (fraction.is_empty() || digits(fraction)),
+    };
+    let exponent_ok = exponent.is_none_or(|e| digits(e.strip_prefix(['-', '+']).unwrap_or(e)));
+    mantissa_ok && exponent_ok
+}
+
+/// The value of a scalar as the walker of semaphore lets it into a free-form position: a tag outside the core scalars,
+/// NaN and infinity are refused; a timestamp and an unsigned integer are refused as the whole value of a variation.
+fn scalar_to_any<M>(scalar: &Scalar, top: Values) -> Result<Any<M>, &'static str> {
+    let tag = node_tag(scalar);
+    if !matches!(
+        tag.as_str(),
+        "!!str" | "!!bool" | "!!timestamp" | "!!int" | "!!null" | "!!float"
+    ) {
+        return Err("a variation has a type that is not a flag value");
+    }
+    let resolved = scalar_value(scalar).map_err(|()| MISFIT)?;
+    Ok(match resolved {
+        Resolved::Null => Any::Null,
+        Resolved::Bool(b) => Any::Bool(b),
+        Resolved::Int(n) => Any::Int(n),
+        Resolved::Unsigned(_) if top == Values::Variation => {
+            return Err(UNSIGNED);
+        }
+        Resolved::Unsigned(n) => Any::Uint(n),
+        Resolved::Float(f) if !f.is_finite() => return Err("a number is not finite"),
+        Resolved::Float(f) => float_value(f),
+        Resolved::Time(_) if top == Values::Variation => return Err(TIMESTAMP),
+        Resolved::Time(Stamp(text)) if top == Values::Metadata => Any::Stamp(text),
+        Resolved::Str(text) | Resolved::Time(Stamp(text)) => Any::Str(text),
+        Resolved::Merge => return Err("a merge indicator is not a value"),
+    })
+}
+
+/// semaphore serves a float that has no fraction without one (`1000`); a whole float is kept as an integer so the
+/// served text is the same. Negative zero stays a float: Go writes it as `-0`, an integer has no sign for it.
+fn float_value<M>(f: f64) -> Any<M> {
+    let negative_zero = f == 0.0 && f.is_sign_negative();
+    let whole = (f.fract() == 0.0 && f.abs() < 9e15 && !negative_zero)
+        .then(|| format!("{f}").parse::<i64>().ok())
+        .flatten();
+    whole.map_or(Any::Float(f), Any::Int)
+}
+
+/// `parseTimestamp` of yaml.v3 and the JSON text of the `time.Time` it gives.
+fn parse_timestamp(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let lead = b.iter().take_while(|c| c.is_ascii_digit()).count();
+    if lead != 4 || lead == b.len() || b.get(4) != Some(&b'-') {
+        return None;
+    }
+    let mut cur = Cursor { rest: b };
+    cur.timestamp()
+}
+
+struct Cursor<'a> {
+    rest: &'a [u8],
+}
+
+fn digit_value(n: u32, digit: u8) -> u32 {
+    n.saturating_mul(10)
+        .saturating_add(u32::from(digit.saturating_sub(b'0')))
+}
+
+impl Cursor<'_> {
+    const fn peek(&self) -> Option<u8> {
+        self.rest.first().copied()
+    }
+
+    fn bump(&mut self) {
+        self.rest = self.rest.get(1..).unwrap_or_default();
+    }
+
+    fn eat(&mut self, c: u8) -> bool {
+        let hit = self.peek() == Some(c);
+        if hit {
+            self.bump();
+        }
+        hit
+    }
+
+    /// One or two digits (Go `getnum` without a fixed width), within `lo..=hi`.
+    fn num(&mut self, lo: u32, hi: u32) -> Option<u32> {
+        let mut n = 0u32;
+        let mut width = 0u8;
+        while width < 2 {
+            let Some(d) = self.peek().filter(u8::is_ascii_digit) else {
+                break;
+            };
+            n = digit_value(n, d);
+            self.bump();
+            width = width.saturating_add(1);
+        }
+        (width > 0 && (lo..=hi).contains(&n)).then_some(n)
+    }
+
+    fn fixed(&mut self, width: usize) -> Option<u32> {
+        let (digits, rest) = self.rest.split_at_checked(width)?;
+        if !digits.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        self.rest = rest;
+        Some(digits.iter().fold(0, |n, d| digit_value(n, *d)))
+    }
+
+    fn timestamp(&mut self) -> Option<String> {
+        let year = self.fixed(4)?;
+        if !self.eat(b'-') {
+            return None;
+        }
+        let month = self.num(1, 12)?;
+        if !self.eat(b'-') {
+            return None;
+        }
+        let leap =
+            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let days = match month {
+            2 if leap => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        let day = self.num(1, days)?;
+        let mut text = format!("{year:04}-{month:02}-{day:02}");
+        match self.peek() {
+            None => text.push_str("T00:00:00Z"),
+            Some(b'T' | b't') => {
+                self.bump();
+                let clock = self.clock()?;
+                let zone = self.zone()?;
+                self.peek().is_none().then_some(())?;
+                write!(text, "T{clock}{zone}").ok()?;
+            }
+            Some(b' ') => {
+                self.bump();
+                let clock = self.clock()?;
+                self.peek().is_none().then_some(())?;
+                write!(text, "T{clock}Z").ok()?;
+            }
+            Some(_) => return None,
+        }
+        Some(text)
+    }
+
+    /// `hh:mm:ss` and the fraction without its trailing zeros, as `RFC3339Nano` writes it.
+    fn clock(&mut self) -> Option<String> {
+        let hour = self.num(0, 23)?;
+        if !self.eat(b':') {
+            return None;
+        }
+        let minute = self.num(0, 59)?;
+        if !self.eat(b':') {
+            return None;
+        }
+        let second = self.num(0, 59)?;
+        let mut text = format!("{hour:02}:{minute:02}:{second:02}");
+        let fraction = matches!(self.peek(), Some(b'.' | b','))
+            && self.rest.get(1).is_some_and(u8::is_ascii_digit);
+        if fraction {
+            self.bump();
+            let mut digits = String::new();
+            while let Some(d) = self.peek().filter(u8::is_ascii_digit) {
+                digits.push(char::from(d));
+                self.bump();
+            }
+            digits.truncate(9);
+            let trimmed = digits.trim_end_matches('0');
+            if !trimmed.is_empty() {
+                text.push('.');
+                text.push_str(trimmed);
+            }
+        }
+        Some(text)
+    }
+
+    fn zone(&mut self) -> Option<String> {
+        if self.eat(b'Z') {
+            return Some("Z".to_owned());
+        }
+        let sign = if self.eat(b'+') {
+            '+'
+        } else if self.eat(b'-') {
+            '-'
+        } else {
+            return None;
+        };
+        let hours = self.fixed(2)?;
+        if !self.eat(b':') {
+            return None;
+        }
+        let minutes = self.fixed(2)?;
+        (hours <= 24 && minutes <= 60).then_some(())?;
+        if hours == 0 && minutes == 0 {
+            return Some("Z".to_owned());
+        }
+        Some(format!("{sign}{hours:02}:{minutes:02}"))
+    }
+}

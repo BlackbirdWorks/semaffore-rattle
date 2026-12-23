@@ -2,6 +2,31 @@
 
 use std::str::FromStr;
 
+use crate::date::UtcTime;
+use crate::de::{strict_string, De, ReadError};
+
+/// A text read with `FromStr`, whose refusal is its reading error.
+fn parsed<T: FromStr<Err = ScalarError>>(text: &str) -> Result<T, ReadError> {
+    text.parse()
+        .map_err(|error: ScalarError| ReadError::text(error.to_string()))
+}
+
+pub(crate) fn duration<D: De>(node: D) -> Result<Duration, ReadError> {
+    parsed(&node.string()?)
+}
+
+pub(crate) fn delay_or_zero<D: De>(node: D) -> Result<DelayOrZero, ReadError> {
+    parsed(&strict_string(node)?)
+}
+
+pub(crate) fn date<D: De>(node: D) -> Result<UtcTime, ReadError> {
+    // a list or a map where a date belongs is refused with the reason of a date that does not read, as semaphore does
+    let text = node
+        .string()
+        .map_err(|_| ReadError::text(ScalarError::Date.to_string()))?;
+    parsed(&text)
+}
+
 /// Why a scalar text is refused.
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]

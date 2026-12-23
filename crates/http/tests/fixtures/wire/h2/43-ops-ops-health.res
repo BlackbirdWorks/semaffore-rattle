@@ -1,0 +1,9 @@
+HTTP/2 200 
+content-type: application/json
+content-length: 21
+x-content-type-options: nosniff
+x-semaphore-version: v0.1.0
+x-gofeatureflag-version: v0.1.0
+date: <date>
+
+{"initialized":true}

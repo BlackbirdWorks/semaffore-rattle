@@ -146,7 +146,7 @@ fn members_of_more_than_four_mebibytes_are_refused() {
             .map(|n| format!("m{n:0>4095}"))
             .collect::<Vec<_>>()
             .join(",");
-        format!("segments: [{{name: a, members: [{members}]}}]")
+        format!("apiVersion: semaphore/v1\nkind: Segments\nsegments: [{{name: a, members: [{members}]}}]")
     };
     let cases = [
         Case {

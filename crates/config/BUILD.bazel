@@ -476,6 +476,32 @@ rattle_test(
 )
 
 rattle_library(
+    name = "config_overrides_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/overrides.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/overrides.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "overrides_test",
+    crate = ":config_overrides_it",
+)
+
+rattle_library(
     name = "config_retry_mode_it",
     srcs = glob(
         ["tests/**"],

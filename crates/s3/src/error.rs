@@ -22,6 +22,13 @@ pub enum S3BuildError {
     Credentials(String),
     /// A setting that this relay does not apply.
     CaBundle(String),
+    /// The default chain would read credentials from the shared profile, which this relay does not do.
+    Profile {
+        /// Connection name.
+        connection: String,
+        /// The setting of the profile that gives them.
+        setting: &'static str,
+    },
     /// `retry.maxAttempts` is outside what the client takes.
     Attempts(String),
     /// The endpoint, or the address made from the region and the bucket, is no URL.
@@ -36,6 +43,16 @@ impl fmt::Display for S3BuildError {
                 return write!(
                     f,
                     "S3 connection `{connection}`: credentials.{key}: the secret cannot be resolved"
+                )
+            }
+            Self::Profile {
+                connection,
+                setting,
+            } => {
+                return write!(
+                    f,
+                    "S3 connection `{connection}`: the shared profile gives credentials by `{setting}`, which is not \
+                     supported"
                 )
             }
             Self::Secret(name) => (name, "a secret cannot be read"),

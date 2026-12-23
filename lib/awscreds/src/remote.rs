@@ -2,8 +2,8 @@
 
 use std::fmt;
 use std::net::IpAddr;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use sr_http1::HeaderMap;
 use sr_httpclient::{HttpRequest, HttpResponse, Method, Url};
@@ -15,6 +15,7 @@ use sr_xml::Element;
 
 use crate::cache::Chain;
 use crate::error::CredsError;
+use crate::profile::Profile;
 use crate::provider::{Context, Credentials, Provide, ProvideFuture};
 
 const MAX_ANSWER: u64 = 64 * 1024;
@@ -26,14 +27,16 @@ const IMDS_ATTEMPTS: u32 = 4;
 const MAX_BACKOFF_SECONDS: u64 = 20;
 const DEFAULT_SESSION: &str = "semaffore";
 
-/// The AWS SDK's default order of the sources this crate has: environment, web identity, container, instance.
+/// The AWS SDK's default order of the sources: environment, shared profile (refused when it gives credentials), web
+/// identity, container, instance.
 #[must_use]
 pub fn default_chain(context: &Context) -> Chain {
     Chain::new(vec![
         Box::new(Env(context.clone())),
+        Box::new(Profile(context.clone())),
         Box::new(WebIdentity::from_environment(context.clone())),
         Box::new(Container(context.clone())),
-        Box::new(Imds(context.clone())),
+        Box::new(Imds::new(context.clone())),
     ])
 }
 
@@ -442,12 +445,68 @@ impl Provide for Container {
 }
 
 /// The role of the instance, through `IMDSv2`.
-#[derive(Debug, Clone)]
-pub struct Imds(pub Context);
+#[derive(Debug)]
+pub struct Imds {
+    context: Context,
+    /// The session token and when it is no longer used.
+    token: Mutex<Option<(String, Instant)>>,
+}
+
+/// How long the service is asked to keep a token, and how long before that end it is asked for a new one
+/// (`imds/client/token.rs`).
+const TOKEN_TTL: u64 = 21_600;
+const TOKEN_BUFFER: u64 = 120;
 
 impl Imds {
+    /// The instance metadata service; the token it gives is kept.
+    #[must_use]
+    pub fn new(context: Context) -> Self {
+        Self {
+            context,
+            token: Mutex::new(None),
+        }
+    }
+
+    async fn token(&self, base: &str) -> Result<String, CredsError> {
+        let context = &self.context;
+        let now = context.timer.now();
+        if let Some((token, until)) = self
+            .token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            if now < *until {
+                return Ok(token.clone());
+            }
+        }
+        let mut put = HttpRequest::new(
+            Method::Put,
+            url(&format!("{base}/latest/api/token"))?,
+            MAX_ANSWER,
+        );
+        header(
+            &mut put.headers,
+            "x-aws-ec2-metadata-token-ttl-seconds",
+            &TOKEN_TTL.to_string(),
+        )?;
+        let answer = fetch(context, &put, IMDS_ATTEMPTS, IMDS_TIMEOUT).await?;
+        let ttl = answer
+            .headers
+            .get("x-aws-ec2-metadata-token-ttl-seconds")
+            .and_then(|ttl| std::str::from_utf8(ttl).ok())
+            .and_then(|ttl| ttl.parse().ok())
+            .unwrap_or(TOKEN_TTL);
+        let token = String::from_utf8(answer.body).map_err(|_| CredsError::Answer)?;
+        let until = now
+            .checked_add(Duration::from_secs(ttl.saturating_sub(TOKEN_BUFFER)))
+            .unwrap_or(now);
+        *self.token.lock().unwrap_or_else(PoisonError::into_inner) = Some((token.clone(), until));
+        Ok(token)
+    }
+
     async fn ask(&self) -> Result<Credentials, CredsError> {
-        let context = &self.0;
+        let context = &self.context;
         let env = &context.env;
         if env
             .var("AWS_EC2_METADATA_DISABLED")
@@ -469,18 +528,19 @@ impl Imds {
                 format!("http://{host}")
             });
         let base = base.trim_end_matches('/');
-        let mut put = HttpRequest::new(
-            Method::Put,
-            url(&format!("{base}/latest/api/token"))?,
-            MAX_ANSWER,
-        );
-        header(
-            &mut put.headers,
-            "x-aws-ec2-metadata-token-ttl-seconds",
-            "21600",
-        )?;
-        let token = fetch(context, &put, IMDS_ATTEMPTS, IMDS_TIMEOUT).await?;
-        let token = String::from_utf8(token.body).map_err(|_| CredsError::Answer)?;
+        match self.keys(base).await {
+            // the service no longer takes the token: once more with a new one
+            Err(CredsError::Refused(401, _)) => {
+                *self.token.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                self.keys(base).await
+            }
+            other => other,
+        }
+    }
+
+    async fn keys(&self, base: &str) -> Result<Credentials, CredsError> {
+        let context = &self.context;
+        let token = self.token(base).await?;
         let get = |path: &str| -> Result<HttpRequest, CredsError> {
             let mut request =
                 HttpRequest::new(Method::Get, url(&format!("{base}{path}"))?, MAX_ANSWER);

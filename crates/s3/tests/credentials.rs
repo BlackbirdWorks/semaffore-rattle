@@ -503,3 +503,54 @@ fn an_unusable_connection_is_refused_when_it_is_built() {
         assert_eq!(got, Err(want.to_owned()), "{name}");
     }
 }
+
+/// The default chain reads the shared profile, which this relay does not: said when the source is built.
+#[test]
+fn a_profile_that_gives_credentials_is_refused_at_start() {
+    let file = std::env::temp_dir().join(format!("sr-s3-profile-{}", std::process::id()));
+    std::fs::write(&file, "[default]\ncredential_process = x\n").expect("profile");
+    let variables = BTreeMap::from([(
+        "AWS_CONFIG_FILE".to_owned(),
+        file.to_str().expect("path").to_owned(),
+    )]);
+    for (name, block, refused) in [
+        ("no block", "", true),
+        ("the chain", "    credentials: {type: chain}\n", true),
+        (
+            "an assumed role, whose source is the chain",
+            "    credentials:\n      type: assumeRole\n      roleArn: r\n",
+            true,
+        ),
+        (
+            "static keys",
+            "    credentials:\n      type: static\n      accessKeyId: {fromEnv: ID}\n      \
+             secretAccessKey: {fromEnv: SIGNING}\n",
+            false,
+        ),
+    ] {
+        let world = World::new();
+        let settings = connection(DEAD, block);
+        let mut context = world.context(&settings);
+        context.env = Arc::new(Vars(variables.clone()));
+        let handle = world.rt.handle();
+        let got = world
+            .rt
+            .block_on(S3Source::connect(
+                "store", &settings, &var, &handle, context,
+            ))
+            .map(drop)
+            .map_err(|e| e.to_string());
+        let want = "S3 connection `store`: the shared profile gives credentials by \
+                    `credential_process`, which is not supported";
+        assert_eq!(
+            got,
+            if refused {
+                Err(want.to_owned())
+            } else {
+                Ok(())
+            },
+            "{name}"
+        );
+    }
+    std::fs::remove_file(file).expect("remove");
+}

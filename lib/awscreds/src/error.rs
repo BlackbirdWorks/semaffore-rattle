@@ -8,6 +8,8 @@ use sr_httpclient::Cause;
 pub enum CredsError {
     /// The source is not set up here: a chain goes on to the next one.
     NotConfigured,
+    /// The shared profile gives credentials by this setting, which is not supported.
+    Profile(&'static str),
     /// The token file cannot be read.
     TokenFile,
     /// The endpoint of the container credentials is not one that may be asked.
@@ -28,6 +30,10 @@ impl fmt::Display for CredsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotConfigured => f.write_str("no credentials are configured"),
+            Self::Profile(setting) => write!(
+                f,
+                "the shared profile gives credentials by `{setting}`, which is not supported"
+            ),
             Self::TokenFile => f.write_str("the token file cannot be read"),
             Self::Endpoint => f.write_str("the credentials endpoint is not allowed"),
             Self::Request => f.write_str("the credentials request cannot be built"),

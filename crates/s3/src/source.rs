@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use sr_awscreds::{
-    default_chain, AssumeRole, Cached, Context, Credentials, Provide, Static, WebIdentity,
+    default_chain, unsupported_profile, AssumeRole, Cached, Context, Credentials, Provide, Static,
+    WebIdentity,
 };
 use sr_config::{ChecksumMode, CredentialsKind, S3Connection, Secret};
 use sr_core::ratelimit::Limit;
@@ -146,6 +147,19 @@ async fn provider(
             context.clone(),
         ))
     };
+    // said at start: the chain would fail every request at a profile it cannot use
+    let kind = connection.credentials.as_ref().and_then(|block| block.kind);
+    if matches!(
+        kind,
+        None | Some(CredentialsKind::Chain | CredentialsKind::AssumeRole)
+    ) {
+        if let Some(setting) = unsupported_profile(context).await {
+            return Err(S3BuildError::Profile {
+                connection: secrets.name.to_owned(),
+                setting,
+            });
+        }
+    }
     let Some(block) = connection.credentials.as_ref() else {
         return Ok(chain());
     };

@@ -9,24 +9,28 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 const SHARDS: u64 = 16;
 
 pub(crate) struct ShardMap<V> {
-    shards: Vec<Mutex<HashMap<String, V>>>,
+    shards: Vec<Mutex<HashMap<String, V, RandomState>>>,
     hasher: RandomState,
 }
 
-fn lock<V>(shard: &Mutex<HashMap<String, V>>) -> MutexGuard<'_, HashMap<String, V>> {
+fn lock<V>(
+    shard: &Mutex<HashMap<String, V, RandomState>>,
+) -> MutexGuard<'_, HashMap<String, V, RandomState>> {
     shard.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl<V: Default> ShardMap<V> {
     pub(crate) fn new() -> Self {
         Self {
-            shards: (0..SHARDS).map(|_| Mutex::default()).collect(),
+            shards: (0..SHARDS)
+                .map(|_| Mutex::new(sr_hashseed::map()))
+                .collect(),
             // seeded at random: the keys come from requests
             hasher: RandomState::new(),
         }
     }
 
-    fn shard(&self, key: &str) -> Option<&Mutex<HashMap<String, V>>> {
+    fn shard(&self, key: &str) -> Option<&Mutex<HashMap<String, V, RandomState>>> {
         let at = self.hasher.hash_one(key).checked_rem(SHARDS)?;
         self.shards.get(usize::try_from(at).ok()?)
     }

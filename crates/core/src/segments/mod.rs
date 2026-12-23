@@ -383,7 +383,7 @@ impl Drop for Permit<'_> {
 
 /// The whole set of a lookup segment, read at `read_at` (clock offset): it answers while younger than the ttl.
 struct HeldSet {
-    members: HashSet<String>,
+    members: HashSet<String, RandomState>,
     read_at: Duration,
 }
 
@@ -434,7 +434,7 @@ pub struct SnapshotSpec {
 
 struct SnapshotSegment {
     spec: SnapshotSpec,
-    members: Swap<Option<HashSet<String>>>,
+    members: Swap<Option<HashSet<String, RandomState>>>,
     seen_version: Mutex<Option<String>>,
     loaded: AtomicBool,
     /// The last refresh failed (`snap.failing`): the set answers STALE.
@@ -451,18 +451,18 @@ struct SnapshotSegment {
 
 /// Every segment of the relay.
 pub struct Segments {
-    statics: HashMap<String, HashSet<String>>,
+    statics: HashMap<String, HashSet<String, RandomState>, RandomState>,
     // dynamic definitions whose connection serves no segments, with the connection
     rejected: BTreeMap<String, String>,
-    lookups: HashMap<String, LookupSegment>,
-    snapshots: HashMap<String, SnapshotSegment>,
-    stores: HashMap<String, Arc<dyn Store>>,
+    lookups: HashMap<String, LookupSegment, RandomState>,
+    snapshots: HashMap<String, SnapshotSegment, RandomState>,
+    stores: HashMap<String, Arc<dyn Store>, RandomState>,
     clock: Arc<dyn Ticker>,
     stats: Stats,
     max_id: usize,
     meta: Mutex<MetaTable>,
     /// What the binding of these segments on each connection keeps between two ticks of the watcher.
-    watch: Mutex<HashMap<String, meta::Watch>>,
+    watch: Mutex<HashMap<String, meta::Watch, RandomState>>,
     /// The state of each connection, shared with every other flag set that uses it.
     states: ConnStates,
     /// The bound of one lookup call.
@@ -471,7 +471,7 @@ pub struct Segments {
     /// segments that no file made, which check each connection for themselves.
     checks: Vec<StoreCheck>,
     /// The check of each connection of segments that no file made; only the watcher reads it.
-    probes: Mutex<HashMap<String, Arc<Mutex<Probe>>>>,
+    probes: Mutex<HashMap<String, Arc<Mutex<Probe>>, RandomState>>,
 }
 
 /// The class of the failure of the refresh of one snapshot segment (semaphore `snapshot.Class`).
@@ -603,10 +603,10 @@ struct Probe {
 /// What was read of the metadata of the segment writer, per segment.
 #[derive(Default)]
 struct MetaTable {
-    seen: HashMap<String, SdkMeta>,
+    seen: HashMap<String, SdkMeta, RandomState>,
     /// Segments whose read of the last pass failed: `seen` is the last good read.
-    failed: HashSet<String>,
-    bad: HashSet<String>,
+    failed: HashSet<String, RandomState>,
+    bad: HashSet<String, RandomState>,
 }
 
 /// The metadata of a segment as the relay last read it, with `stale` set while the last read failed.
@@ -627,8 +627,15 @@ pub struct Prefetched {
 
 /// Answers by id, then by segment name, so a lookup borrows both and an id, which comes from the request, is held once
 /// however many segments are asked about it.
-#[derive(Debug, Default)]
-struct Answers(HashMap<String, HashMap<String, SegmentAnswer>, RandomState>);
+#[derive(Debug)]
+struct Answers(HashMap<String, HashMap<String, SegmentAnswer, RandomState>, RandomState>);
+
+impl Default for Answers {
+    fn default() -> Self {
+        // one for every evaluation: the seed of the process is taken rather than a new one drawn
+        Self(sr_hashseed::map())
+    }
+}
 
 impl Answers {
     fn get(&self, segment: &str, id: &str) -> Option<&SegmentAnswer> {
@@ -639,14 +646,18 @@ impl Answers {
         if let Some(segments) = self.0.get_mut(id) {
             segments.insert(segment.to_owned(), answer);
         } else {
-            let segments = HashMap::from([(segment.to_owned(), answer)]);
+            let mut segments = sr_hashseed::map();
+            segments.insert(segment.to_owned(), answer);
             self.0.insert(id.to_owned(), segments);
         }
     }
 
     fn extend(&mut self, other: Self) {
         for (id, segments) in other.0 {
-            self.0.entry(id).or_default().extend(segments);
+            self.0
+                .entry(id)
+                .or_insert_with(sr_hashseed::map)
+                .extend(segments);
         }
     }
 
@@ -831,19 +842,19 @@ impl Segments {
     #[must_use]
     pub fn new(clock: Arc<dyn Ticker>, max_id: usize, call: CallBound) -> Self {
         Self {
-            statics: HashMap::new(),
+            statics: sr_hashseed::map(),
             rejected: BTreeMap::new(),
-            lookups: HashMap::new(),
-            snapshots: HashMap::new(),
-            stores: HashMap::new(),
+            lookups: sr_hashseed::map(),
+            snapshots: sr_hashseed::map(),
+            stores: sr_hashseed::map(),
             clock,
             stats: Stats::default(),
             meta: Mutex::new(MetaTable::default()),
-            watch: Mutex::new(HashMap::new()),
+            watch: Mutex::new(sr_hashseed::map()),
             states: ConnStates::default(),
             call,
             checks: Vec::new(),
-            probes: Mutex::new(HashMap::new()),
+            probes: Mutex::new(sr_hashseed::map()),
             max_id: if max_id == 0 {
                 DEFAULT_MAX_ID_BYTES
             } else {
@@ -860,8 +871,9 @@ impl Segments {
 
     /// Define a static segment.
     pub fn add_static(&mut self, name: &str, members: impl IntoIterator<Item = String>) {
-        self.statics
-            .insert(name.to_owned(), members.into_iter().collect());
+        let mut set = sr_hashseed::set();
+        set.extend(members);
+        self.statics.insert(name.to_owned(), set);
     }
 
     /// Share the state of the connections (the denial of the metadata read, its wait) with the other flag sets.
@@ -901,8 +913,8 @@ impl Segments {
     }
 
     /// The commands the segments here need, for each connection.
-    fn plans(&self) -> HashMap<&str, ProbePlan> {
-        let mut by_connection: HashMap<&str, Vec<ProbeSegment>> = HashMap::new();
+    fn plans(&self) -> HashMap<&str, ProbePlan, RandomState> {
+        let mut by_connection: HashMap<&str, Vec<ProbeSegment>, RandomState> = sr_hashseed::map();
         for (name, lookup) in &self.lookups {
             by_connection
                 .entry(lookup.spec.connection.as_str())
@@ -1231,8 +1243,8 @@ impl Segments {
         trace: &Trace,
     ) -> Prefetched {
         // many flags name the same term, and many segments the same attribute: each attribute is read once
-        let mut seen: HashSet<&SegmentTerm> = HashSet::new();
-        let mut subjects = HashMap::new();
+        let mut seen: HashSet<&SegmentTerm, RandomState> = sr_hashseed::set();
+        let mut subjects = sr_hashseed::map();
         let mut named = Vec::new();
         for term in terms {
             if seen.insert(term) && self.defines(&term.name) {
@@ -1243,7 +1255,7 @@ impl Segments {
             }
         }
         // two attributes may name one id: the store is asked about the pair once, and the id is not copied for it
-        let mut asked = HashSet::new();
+        let mut asked = sr_hashseed::set();
         let mut wanted: Vec<(&str, &str)> = Vec::new();
         for term in named {
             if let Some(Some(id)) = subjects.get(&term.path) {
@@ -1361,7 +1373,7 @@ impl Segments {
         // a missing set is held as empty when it means notMember, and not held (every answer Unknown) otherwise
         let held = match (set, snap.spec.missing) {
             (Some(set), _) => Some(set),
-            (None, MissingKey::NotMember) => Some(HashSet::new()),
+            (None, MissingKey::NotMember) => Some(sr_hashseed::set()),
             (None, MissingKey::Unknown) => None,
         };
         snap.missing.store(missing, Ordering::Release);
@@ -1479,7 +1491,7 @@ impl Segments {
         out: &mut Prefetched,
         trace: &Trace,
     ) -> Vec<Miss<'w>> {
-        let mut by_connection: HashMap<&str, Vec<Miss<'w>>> = HashMap::new();
+        let mut by_connection: HashMap<&str, Vec<Miss<'w>>, RandomState> = sr_hashseed::map();
         let mut joined = Vec::new();
         for mut miss in misses {
             let Some(seg) = self.lookups.get(&miss.segment) else {
@@ -1681,14 +1693,17 @@ impl Segments {
     }
 
     /// The set when it exists (or its absence means an empty set) and fits; `None` when it is not to be held now.
-    async fn read_whole(&self, seg: &LookupSegment) -> Result<Option<HashSet<String>>, StoreError> {
+    async fn read_whole(
+        &self,
+        seg: &LookupSegment,
+    ) -> Result<Option<HashSet<String, RandomState>>, StoreError> {
         let Some(store) = self.stores.get(&seg.spec.connection) else {
             return Err(StoreError::Unavailable);
         };
         let Some(size) = store.size(&seg.spec.key).await? else {
             return Ok(None);
         };
-        let empty = || (seg.spec.missing == MissingKey::NotMember).then(HashSet::new);
+        let empty = || (seg.spec.missing == MissingKey::NotMember).then(sr_hashseed::set);
         if size > seg.spec.max_entries {
             return Ok(None);
         }

@@ -8,6 +8,7 @@
 //! any more is exported and then dropped. Nothing is kept on disk and nothing is shared between replicas: the sink adds
 //! the records up.
 
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -128,7 +129,7 @@ impl Slot {
 #[derive(Debug)]
 pub struct SetCounters {
     flag_set: String,
-    index: HashMap<String, Arc<Slot>>,
+    index: HashMap<String, Arc<Slot>, RandomState>,
     /// The answers that held every flag of the set: a drain adds them to the counter of each flag, so that counting a
     /// whole flag set does not depend on its size.
     all: AtomicI64,
@@ -294,7 +295,8 @@ impl UsageLedger {
     ) -> Arc<SetCounters> {
         let mut book = self.book();
         let held_flags = book.slots.entry(flag_set.to_owned()).or_default();
-        let mut index = HashMap::with_capacity(flags.size_hint().0);
+        let mut index =
+            HashMap::with_capacity_and_hasher(flags.size_hint().0, sr_hashseed::state());
         for flag in flags {
             index.entry(flag.to_owned()).or_insert_with(|| {
                 let held = held_flags.entry(flag.to_owned()).or_default();

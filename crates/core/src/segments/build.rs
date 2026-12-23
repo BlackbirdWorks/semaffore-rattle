@@ -1,5 +1,6 @@
 //! Segments made from the definitions of the segments files (port of semaphore's segment bindings).
 
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
@@ -154,7 +155,7 @@ impl Segments {
         setup: &SegmentSetup,
         files: &[(FileId, Arc<SegmentsDocument>)],
     ) -> Self {
-        let mut checked: HashSet<&FileId> = HashSet::new();
+        let mut checked: HashSet<&FileId, RandomState> = sr_hashseed::set();
         for (id, file) in files {
             for def in &file.segments {
                 if let Some(snap) = self.snapshots.get_mut(&def.name) {

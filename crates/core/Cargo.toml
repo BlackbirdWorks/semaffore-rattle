@@ -12,6 +12,7 @@ workspace = true
 sr-config = { path = "../config" }
 sr-crypto = { path = "../../lib/crypto" }
 sr-eval = { path = "../eval" }
+sr-hashseed = { path = "../../lib/hashseed" }
 sr-json = { path = "../../lib/json" }
 sr-log = { path = "../../lib/log" }
 sr-lru = { path = "../../lib/lru" }

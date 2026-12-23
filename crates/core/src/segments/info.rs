@@ -1,5 +1,6 @@
 //! What `GET /info` says of the dynamic segments: plain reads of what is held, no call to a store.
 
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -90,8 +91,8 @@ pub struct HeldSets {
 /// ```
 #[derive(Debug, Default)]
 pub struct Bindings {
-    live: HashSet<(Option<FileId>, String)>,
-    counted: HashSet<(Option<FileId>, String)>,
+    live: HashSet<(Option<FileId>, String), RandomState>,
+    counted: HashSet<(Option<FileId>, String), RandomState>,
     snapshots: BTreeMap<String, HeldSets>,
 }
 

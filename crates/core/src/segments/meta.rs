@@ -6,6 +6,7 @@
 //! [`ConnState`] to every flag set that uses the connection. One read per connection covers the segments of all the
 //! flag sets ([`Segments::watch_pass`]).
 
+use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -212,7 +213,7 @@ impl ConnState {
 #[derive(Debug, Clone)]
 pub struct ConnStates {
     log: Logger,
-    conns: Arc<Mutex<HashMap<String, Arc<ConnState>>>>,
+    conns: Arc<Mutex<HashMap<String, Arc<ConnState>, RandomState>>>,
     /// The store checks of each segments file that is still held.
     files: Arc<Mutex<Vec<FileChecks>>>,
 }
@@ -283,9 +284,9 @@ impl ConnStates {
 /// What one read of the metadata of one connection found, for the segments of one flag set.
 #[derive(Default)]
 struct MetaPass {
-    seen: HashMap<String, SdkMeta>,
-    failed: HashSet<String>,
-    bad: HashSet<String>,
+    seen: HashMap<String, SdkMeta, RandomState>,
+    failed: HashSet<String, RandomState>,
+    bad: HashSet<String, RandomState>,
     denied: bool,
     /// At least one key was answered (a set hash, no hash, or a key of another kind), so the store did read it.
     answered: bool,
@@ -342,7 +343,7 @@ pub(super) struct Watch {
     /// When the first poll is due (the first tick plus the spread).
     first: Duration,
     /// `lastOK`: when each snapshot set was last refreshed (or first seen failing), for the overdue rule.
-    last_ok: HashMap<String, Duration>,
+    last_ok: HashMap<String, Duration, RandomState>,
     /// `snapNext`: when the snapshot segments are refreshed again.
     snap_next: Duration,
     /// `lookupNext`: when the lookup segments are read again.
@@ -353,7 +354,7 @@ pub(super) struct Watch {
     /// `metaErr`: the text of the metadata failure told last (`failureNote`).
     meta_text: Option<String>,
     /// `lastClass`: the class of the failure told last for each snapshot segment.
-    classes: HashMap<String, Class>,
+    classes: HashMap<String, Class, RandomState>,
 }
 
 /// What one tick decided for a snapshot segment.
@@ -396,7 +397,7 @@ struct MetaApply<'a> {
 
 /// Result of applying declared version reads for one watcher pass.
 struct VersionOutcome<'a> {
-    results: HashMap<&'a str, Result<Option<String>, StoreError>>,
+    results: HashMap<&'a str, Result<Option<String>, StoreError>, RandomState>,
     failed: usize,
     text: Option<String>,
 }
@@ -764,7 +765,8 @@ impl Segments {
     ) -> VersionOutcome<'a> {
         let mut version_text: Option<String> = None;
         let mut version_failed = 0_usize;
-        let mut results: HashMap<&str, Result<Option<String>, StoreError>> = HashMap::new();
+        let mut results: HashMap<&str, Result<Option<String>, StoreError>, RandomState> =
+            sr_hashseed::map();
         let (failure, mut reads) = match watched {
             Ok(Some(got)) => (None, got.versions.into_iter()),
             Ok(None) => (None, Vec::new().into_iter()),
@@ -902,7 +904,7 @@ impl Segments {
     async fn refresh_snapshots(
         &self,
         connection: &str,
-        results: &mut HashMap<&str, Result<Option<String>, StoreError>>,
+        results: &mut HashMap<&str, Result<Option<String>, StoreError>, RandomState>,
         outcomes: &mut Vec<(String, Option<Class>)>,
     ) -> usize {
         let mut failed = 0_usize;

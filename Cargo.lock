@@ -530,6 +530,7 @@ dependencies = [
  "sr-config",
  "sr-crypto",
  "sr-eval",
+ "sr-hashseed",
  "sr-json",
  "sr-log",
  "sr-lru",

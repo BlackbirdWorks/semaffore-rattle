@@ -6,6 +6,7 @@
 //! wait until the endpoint accepts writes), the retry settings of the exporter entry (`retry`, `onExhausted`: keep or
 //! drop) and the drain at shutdown (one last flush inside `drainTimeout`).
 
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -177,7 +178,7 @@ fn cut(records: Vec<UsageRecord>) -> Vec<Chunk> {
     let mut chunks = Vec::new();
     for (_, set) in sets {
         let flags: BTreeSet<&str> = set.iter().map(|r| r.flag.as_str()).collect();
-        let position: HashMap<String, usize> = flags
+        let position: HashMap<String, usize, RandomState> = flags
             .into_iter()
             .enumerate()
             .map(|(at, flag)| (flag.to_owned(), at))

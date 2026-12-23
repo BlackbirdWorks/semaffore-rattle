@@ -20,6 +20,7 @@ mod prefetch;
 
 use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer, SpanLink};
 use offload::Offload;
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -864,13 +865,13 @@ struct Rebuilt {
 }
 
 /// Saved flag sets that the lane of a flag set source has not listed yet, by record id.
-type Unlisted = HashMap<String, (Arc<SetRecord>, Rebuilt)>;
+type Unlisted = HashMap<String, (Arc<SetRecord>, Rebuilt), RandomState>;
 
 /// The saved flag sets built so far, by record id; none for one that does not load.
 pub(crate) struct RebuiltSets {
-    built: HashMap<String, Option<Rebuilt>>,
+    built: HashMap<String, Option<Rebuilt>, RandomState>,
     /// The restored segments documents: flag sets that saved the same file share one, and so one check of its store.
-    documents: HashMap<(ObjectId, ContentDigest), Arc<SegmentsDocument>>,
+    documents: HashMap<(ObjectId, ContentDigest), Arc<SegmentsDocument>, RandomState>,
     /// True once the restore is not to wait for a segment store any more.
     give_up: watch::Receiver<bool>,
 }
@@ -878,8 +879,8 @@ pub(crate) struct RebuiltSets {
 impl RebuiltSets {
     pub(crate) fn until(give_up: watch::Receiver<bool>) -> Self {
         Self {
-            built: HashMap::new(),
-            documents: HashMap::new(),
+            built: sr_hashseed::map(),
+            documents: sr_hashseed::map(),
             give_up,
         }
     }
@@ -1137,21 +1138,21 @@ pub struct Loader {
     sources: BTreeMap<String, Arc<dyn Source>>,
     registry: Arc<Registry>,
     status: Arc<Status>,
-    set_files: HashMap<ObjectId, CachedSetFile>,
+    set_files: HashMap<ObjectId, CachedSetFile, RandomState>,
     // the prefixes and keys that the last pass of every place named, each with its connection
     named_places: BTreeSet<(String, String)>,
     // how many loaders name each of them: lanes share the sources, so only the last one to leave a place forgets it
     namers: Namers,
     // what the last listing that worked named at each place: `set_files` holds nothing else
-    place_files: HashMap<usize, BTreeSet<ObjectId>>,
-    flag_files: HashMap<ObjectId, CachedFlags>,
+    place_files: HashMap<usize, BTreeSet<ObjectId>, RandomState>,
+    flag_files: HashMap<ObjectId, CachedFlags, RandomState>,
     // what each set source listed last time it could be listed
-    listed: HashMap<usize, Vec<SetDef>>,
+    listed: HashMap<usize, Vec<SetDef>, RandomState>,
     spec_read: Vec<bool>,
     // what each entry of a flag set listed last time, with the entry (connection, key, prefix) it was listed for: a
     // listing of another entry is not a stand-in when the listing of this one fails
-    entry_objects: HashMap<String, EntryLists>,
-    announced: HashMap<String, String>,
+    entry_objects: HashMap<String, EntryLists, RandomState>,
+    announced: HashMap<String, String, RandomState>,
     /// When each flag set last changed, for `/info`.
     modified: BTreeMap<String, Timestamp>,
     stats: LoaderStats,
@@ -1161,9 +1162,9 @@ pub struct Loader {
     flags_parsing: Parsing<Parsed>,
     segments_parsing: Parsing<SegmentsParsed>,
     segment_setup: Option<SegmentSetup>,
-    segment_files: HashMap<ObjectId, (Version, Arc<SegmentsDocument>)>,
+    segment_files: HashMap<ObjectId, (Version, Arc<SegmentsDocument>), RandomState>,
     // the checksum and size of the content of each of them, for `/info`
-    segment_digests: HashMap<ObjectId, ContentDigest>,
+    segment_digests: HashMap<ObjectId, ContentDigest, RandomState>,
     // what a lane published after its last good listing
     published: Option<LaneOut>,
     // the cache directory, until the run takes it
@@ -1175,17 +1176,17 @@ pub struct Loader {
     made: Made,
     // the flags the files of the flag set being built left out
     build_rejected: usize,
-    segment_bodies: HashMap<ObjectId, (Arc<[u8]>, Option<Timestamp>)>,
+    segment_bodies: HashMap<ObjectId, DatedBody, RandomState>,
     // the flag sets restored from the cache directory, by the identity of their flag set file
-    restored: HashMap<String, SetDef>,
+    restored: HashMap<String, SetDef, RandomState>,
     // the unknown fields of the content each object was last read valid with
-    unknown_fields: HashMap<ObjectId, UnknownFields>,
+    unknown_fields: HashMap<ObjectId, UnknownFields, RandomState>,
     // the version of a segments file whose content was refused (its reason is in `refusals`)
-    segment_refused: HashMap<ObjectId, Version>,
+    segment_refused: HashMap<ObjectId, Version, RandomState>,
     // the segments of each flag set with the versions of the files they were built from
-    built_segments: HashMap<String, (String, SegmentsHandle)>,
+    built_segments: HashMap<String, (String, SegmentsHandle), RandomState>,
     // the segments files each flag set used at its last complete listing: they stay known while a listing fails
-    segment_ids: HashMap<String, BTreeSet<ObjectId>>,
+    segment_ids: HashMap<String, BTreeSet<ObjectId>, RandomState>,
     // undefined segments that a warning was logged for: (flag set, flag, segment)
     warned_undefined: BTreeSet<(String, String, String)>,
     // flag set and connection that an error was logged for
@@ -1203,7 +1204,7 @@ pub struct Loader {
     // the objects that the pass named (the others are forgotten at its end: a file that leaves the flag sets leaves)
     touched: BTreeSet<ObjectId>,
     // refused content of an object that is still the object of the listing (a refusal is not read again)
-    refusals: HashMap<ObjectId, String>,
+    refusals: HashMap<ObjectId, String, RandomState>,
     // what a pass that the request limit cut keeps for the next one
     round: Round,
     folders: prefetch::Folders,
@@ -1223,7 +1224,7 @@ pub struct Loader {
     // whether the last pass listed the flag set files of the place
     listing: Listing,
     // what was restored for the flag sets, until their place says they are gone
-    restored_records: HashMap<String, Arc<SetRecord>>,
+    restored_records: HashMap<String, Arc<SetRecord>, RandomState>,
     // a connection has several places, and two of them may use one name: what was saved is a lane's own only once its
     // listing shows the flag set file
     unclaimed: Unlisted,
@@ -1233,20 +1234,20 @@ pub struct Loader {
     // set when the last flag set file read failed in the store (not: refused content, not: missing)
     set_read: SetRead,
     // the last state of each flag set that was served from files that read now
-    served: HashMap<String, FlagSetState>,
+    served: HashMap<String, FlagSetState, RandomState>,
     // the flag files that each served flag set was built from
-    served_files: HashMap<String, BTreeSet<ObjectId>>,
+    served_files: HashMap<String, BTreeSet<ObjectId>, RandomState>,
     // the flag sets taken over from a removed place that this lane has not built cleanly yet, with their flag set file
     // and the last good content of their flag files
-    taken: HashMap<String, (ObjectId, Vec<FileCopy>)>,
+    taken: HashMap<String, (ObjectId, Vec<FileCopy>), RandomState>,
     // the place that each served flag set came from: a state is held only for the definition of its own place
-    served_place: HashMap<String, (usize, Option<ObjectId>)>,
+    served_place: HashMap<String, (usize, Option<ObjectId>), RandomState>,
     // the content that each flag set served last; a build that is not served adds nothing here
-    good: HashMap<String, Good>,
+    good: HashMap<String, Good, RandomState>,
     // the files of the served provider whose commands the stores were told, by flag set
-    declared: HashMap<String, String>,
+    declared: HashMap<String, String, RandomState>,
     /// The files what a flag set served last was built from, as `/info` lists them.
-    served_objects: HashMap<String, Vec<ServedObject>>,
+    served_objects: HashMap<String, Vec<ServedObject>, RandomState>,
     // the failures of the last pass, by place
     place_failures: Vec<usize>,
     /// Failures of this pass that were a refused file: told, but not a source in trouble.
@@ -1327,15 +1328,15 @@ impl Loader {
             sources,
             registry,
             status,
-            set_files: HashMap::new(),
-            place_files: HashMap::new(),
+            set_files: sr_hashseed::map(),
+            place_files: sr_hashseed::map(),
             named_places: BTreeSet::new(),
             namers: Namers::default(),
-            flag_files: HashMap::new(),
-            listed: HashMap::new(),
+            flag_files: sr_hashseed::map(),
+            listed: sr_hashseed::map(),
             spec_read: vec![false; count],
-            entry_objects: HashMap::new(),
-            announced: HashMap::new(),
+            entry_objects: sr_hashseed::map(),
+            announced: sr_hashseed::map(),
             modified: BTreeMap::new(),
             stats: LoaderStats::default(),
             tracer: None,
@@ -1345,24 +1346,24 @@ impl Loader {
             segment_setup: None,
             max_objects: DEFAULT_MAX_OBJECTS,
             refused_span_headers: Arc::from([]),
-            segment_files: HashMap::new(),
-            segment_digests: HashMap::new(),
+            segment_files: sr_hashseed::map(),
+            segment_digests: sr_hashseed::map(),
             published: None,
             cache: None,
             recording: false,
             build_records: Vec::new(),
             made: Made::default(),
             build_rejected: 0,
-            segment_bodies: HashMap::new(),
-            restored: HashMap::new(),
-            restored_records: HashMap::new(),
-            unclaimed: HashMap::new(),
+            segment_bodies: sr_hashseed::map(),
+            restored: sr_hashseed::map(),
+            restored_records: sr_hashseed::map(),
+            unclaimed: sr_hashseed::map(),
             listing: Listing::Read,
             found_set_files: None,
-            unknown_fields: HashMap::new(),
-            segment_refused: HashMap::new(),
-            built_segments: HashMap::new(),
-            segment_ids: HashMap::new(),
+            unknown_fields: sr_hashseed::map(),
+            segment_refused: sr_hashseed::map(),
+            built_segments: sr_hashseed::map(),
+            segment_ids: sr_hashseed::map(),
             warned_undefined: BTreeSet::new(),
             told_unusable: BTreeSet::new(),
             pass_problems: BTreeMap::new(),
@@ -1372,7 +1373,7 @@ impl Loader {
             lacks: Lacks::default(),
             build_partial: false,
             touched: BTreeSet::new(),
-            refusals: HashMap::new(),
+            refusals: sr_hashseed::map(),
             round: Round::default(),
             folders: prefetch::Folders::default(),
             incomplete: false,
@@ -1384,13 +1385,13 @@ impl Loader {
             clock: None,
             told_listing: Vec::new(),
             set_read: SetRead::Fine,
-            served: HashMap::new(),
-            served_files: HashMap::new(),
-            taken: HashMap::new(),
-            served_place: HashMap::new(),
-            served_objects: HashMap::new(),
-            good: HashMap::new(),
-            declared: HashMap::new(),
+            served: sr_hashseed::map(),
+            served_files: sr_hashseed::map(),
+            taken: sr_hashseed::map(),
+            served_place: sr_hashseed::map(),
+            served_objects: sr_hashseed::map(),
+            good: sr_hashseed::map(),
+            declared: sr_hashseed::map(),
             place_failures: Vec::new(),
             refusal_failures: 0,
             build_modified: None,
@@ -4495,7 +4496,8 @@ impl Loader {
             .flat_map(|good| good.flags.values_mut());
         // one file is held by the read cache and by each flag set that served it: each content is advanced once and
         // its holders go on sharing it. The old content is kept, so that its address names no other one meanwhile
-        let mut advanced: HashMap<usize, (Arc<FlagMap>, Arc<FlagMap>)> = HashMap::new();
+        let mut advanced: HashMap<usize, (Arc<FlagMap>, Arc<FlagMap>), RandomState> =
+            sr_hashseed::map();
         for cached in self.flag_files.values_mut().chain(served) {
             let address = Arc::as_ptr(&cached.flags).addr();
             if let Some((_, ready)) = advanced.get(&address) {

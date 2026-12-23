@@ -17,7 +17,7 @@ struct Table {
     /// the answer of another.
     generation: u64,
     /// The flags that are never pre-taggable.
-    never: HashSet<String>,
+    never: HashSet<String, RandomState>,
 }
 
 /// The table of a flag set, made by the first bulk evaluation. A clone starts empty (it may be changed before it is

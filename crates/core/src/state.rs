@@ -201,7 +201,7 @@ impl FlagSetState {
     /// What a bulk over every flag asks: collected once at load, not walked flag by flag on each request.
     pub(crate) fn whole_terms(&self) -> &[(SegmentsHandle, Box<[SegmentTerm]>)] {
         self.whole_terms.0.get_or_init(|| {
-            type Distinct<'a> = (Vec<&'a SegmentTerm>, HashSet<&'a SegmentTerm>);
+            type Distinct<'a> = (Vec<&'a SegmentTerm>, HashSet<&'a SegmentTerm, RandomState>);
             let mut groups: Vec<(&Arc<Segments>, Distinct<'_>)> = Vec::new();
             for (flag, terms) in self.terms.iter() {
                 let Some(segments) = self.segments_of(flag) else {
@@ -291,7 +291,7 @@ impl FlagSetState {
 pub struct Snapshot {
     sets: BTreeMap<String, Arc<FlagSetState>>,
     /// Keyed by a randomly seeded hash of the key; the match inside a bucket is constant time (semaphore `keyindex`).
-    by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>>,
+    by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>, RandomState>,
     /// The bytes of the longest key of `by_key`: a longer one is refused without being hashed, as in Go.
     longest_key: usize,
     hasher: RandomState,
@@ -325,7 +325,8 @@ impl Snapshot {
     pub fn after(previous: &Self, sets: Vec<FlagSetState>) -> Self {
         let mut named = BTreeMap::new();
         let hasher = RandomState::new();
-        let mut by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>> = HashMap::new();
+        let mut by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>, RandomState> =
+            sr_hashseed::map();
         let mut keyless: Vec<Arc<FlagSetState>> = Vec::new();
         let mut longest_key = 0_usize;
         // the public flag set tells its failures into the log of the flag sets it is made of
@@ -569,7 +570,7 @@ pub(crate) struct Parsed {
 /// `flagruntime/refcache.go`): the same content in two objects, or an object written again unchanged, is parsed once.
 /// Every lane shares the one of the relay; it is read when an object is loaded, never by a request.
 #[derive(Debug, Default)]
-pub(crate) struct Parses(Mutex<HashMap<ContentDigest, Weak<Parse>>>);
+pub(crate) struct Parses(Mutex<HashMap<ContentDigest, Weak<Parse>, RandomState>>);
 
 impl Parses {
     /// The parse of this content, when an object refers to one.

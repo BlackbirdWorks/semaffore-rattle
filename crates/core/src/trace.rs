@@ -4,6 +4,7 @@
 //! attributes) and the server span of the `huma-middleware` tracing package. The adapter crate
 //! implements [`Tracer`]; with no tracer configured nobody holds a [`Tracer`] and nothing here is called.
 
+use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
@@ -408,7 +409,7 @@ impl fmt::Debug for PassTrace {
 
 /// The open root spans of each task, the oldest first: a connection pass of the segments has two at once, and its one
 /// pipelined call is told under the first.
-type OpenPasses = HashMap<Option<u64>, Vec<(u64, Component, Trace)>>;
+type OpenPasses = HashMap<Option<u64>, Vec<(u64, Component, Trace)>, RandomState>;
 
 impl PassTrace {
     /// A pass trace that tells tasks apart by `task`.

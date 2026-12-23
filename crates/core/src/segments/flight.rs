@@ -54,7 +54,7 @@ struct Flight {
 impl Default for Flights {
     fn default() -> Self {
         Self {
-            open: Sharded::new(DEFAULT_SHARDS, |_| HashMap::default()),
+            open: Sharded::new(DEFAULT_SHARDS, |_| sr_hashseed::map()),
             next: AtomicU64::new(0),
         }
     }

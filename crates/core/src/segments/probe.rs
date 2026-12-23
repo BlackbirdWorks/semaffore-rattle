@@ -1,6 +1,7 @@
 //! What the start check of a connection asks of the store: the commands that the segments of the connection need (port
 //! of semaphore `redisproto.ProbeKeys`, `SnapshotProbes` and `PlanProbes`).
 
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashSet};
 
 use sr_config::{Layout, MissingKey};
@@ -82,7 +83,7 @@ impl ProbePlan {
         }
         let ordered: Vec<&ProbeSegment> = by_name.values().copied().collect();
         let (sets, keys) = namespaces(&ordered);
-        let rules: HashSet<bool> = ordered
+        let rules: HashSet<bool, RandomState> = ordered
             .iter()
             .filter(|s| s.layout != Layout::Keys)
             .map(|s| s.missing == MissingKey::Unknown)
@@ -98,7 +99,7 @@ impl ProbePlan {
             .into_iter()
             .take(room.saturating_sub(sets.len()))
             .collect();
-        let checked: HashSet<&str> = ordered
+        let checked: HashSet<&str, RandomState> = ordered
             .iter()
             .filter(|s| s.layout == Layout::Set && s.missing == MissingKey::Unknown)
             .map(|s| s.key.as_str())
@@ -128,7 +129,7 @@ impl ProbePlan {
 fn namespaces(ordered: &[&ProbeSegment]) -> (Vec<String>, Vec<String>) {
     let mut sets: Vec<String> = Vec::new();
     let mut members: Vec<String> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<String, RandomState> = sr_hashseed::set();
     for pass in [true, false] {
         for segment in ordered {
             let (namespace, probe, class) = probe_of(segment);

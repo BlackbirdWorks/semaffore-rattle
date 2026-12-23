@@ -698,9 +698,7 @@ fn json_of(value: &sr_config::Value) -> sr_json::Value {
     match value {
         Value::Null => sr_json::Value::Null,
         Value::Bool(flag) => sr_json::Value::Bool(*flag),
-        Value::Number(number) if number.as_f64().is_finite() => {
-            sr_json::Value::Number(*number)
-        }
+        Value::Number(number) if number.as_f64().is_finite() => sr_json::Value::Number(*number),
         Value::Number(_) => sr_json::Value::Null,
         Value::String(text) => sr_json::Value::String(text.clone()),
         Value::Sequence(items) => sr_json::Value::Array(items.iter().map(json_of).collect()),

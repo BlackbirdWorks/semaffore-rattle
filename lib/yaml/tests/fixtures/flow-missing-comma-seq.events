@@ -1,0 +1,12 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+SequenceStart { anchor: None, tag: None, style: Flow } @0:0:0 1:0:1
+Scalar { anchor: None, tag: None, value: "a", style: DoubleQuoted } @1:0:1 4:0:4
+error Syntax { problem: "did not find expected ',' or ']'", mark: Some(Mark { index: 5, line: 0, column: 5 }) }
+token Other @0:0:0
+token Other @0:0:0
+token Other @1:0:1
+token Other @5:0:5
+token Other @8:0:8
+token StreamEnd @9:1:0
+context "while parsing a flow sequence" @0:0:0

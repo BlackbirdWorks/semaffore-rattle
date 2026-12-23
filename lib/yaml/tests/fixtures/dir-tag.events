@@ -1,0 +1,20 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 38:2:3
+SequenceStart { anchor: None, tag: None, style: Flow } @39:2:4 40:2:5
+Scalar { anchor: None, tag: Some("!local-a"), value: "b", style: Plain } @40:2:5 44:2:9
+Scalar { anchor: None, tag: Some("tag:x,2000:c"), value: "d", style: Plain } @46:2:11 51:2:16
+SequenceEnd @51:2:16 52:2:17
+DocumentEnd @53:3:0 53:3:0
+StreamEnd @53:3:0 53:3:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @15:1:0
+token Other @35:2:0
+token Other @39:2:4
+token Other @40:2:5
+token Other @43:2:8
+token Other @44:2:9
+token Other @46:2:11
+token Other @50:2:15
+token Other @51:2:16
+token StreamEnd @53:3:0

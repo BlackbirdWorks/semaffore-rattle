@@ -1,0 +1,11 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+MappingStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "a", style: Plain } @0:0:0 1:0:1
+error Syntax { problem: "mapping keys are not allowed in this context", mark: Some(Mark { index: 3, line: 0, column: 3 }) }
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @1:0:1
+TokenFault { problem: "mapping keys are not allowed in this context", start: Some(Mark { index: 3, line: 0, column: 3 }) }

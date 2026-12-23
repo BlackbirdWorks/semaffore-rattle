@@ -1,0 +1,5 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "found unexpected document indicator", mark: Some(Mark { index: 3, line: 1, column: 0 }) }
+token Other @0:0:0
+TokenFault { problem: "found unexpected document indicator", start: Some(Mark { index: 0, line: 0, column: 0 }) }
+context "while scanning a quoted scalar" @0:0:0

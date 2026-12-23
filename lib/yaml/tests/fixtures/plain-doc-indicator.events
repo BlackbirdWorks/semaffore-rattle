@@ -1,0 +1,13 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "a", style: Plain } @0:0:0 1:0:1
+DocumentEnd @2:1:0 2:1:0
+DocumentStart { version: None } @2:1:0 5:1:3
+Scalar { anchor: None, tag: None, value: "b", style: Plain } @6:1:4 7:1:5
+DocumentEnd @8:2:0 8:2:0
+StreamEnd @8:2:0 8:2:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @2:1:0
+token Other @6:1:4
+token StreamEnd @8:2:0

@@ -1,0 +1,13 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+SequenceStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "x", style: Plain } @2:0:2 3:0:3
+SequenceEnd @4:1:0 4:1:0
+DocumentEnd @4:1:0 4:1:0
+StreamEnd @4:1:0 4:1:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @2:0:2
+token BlockEnd @4:1:0
+token StreamEnd @4:1:0

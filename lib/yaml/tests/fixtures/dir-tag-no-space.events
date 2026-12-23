@@ -1,0 +1,5 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "did not find expected whitespace", mark: Some(Mark { index: 8, line: 0, column: 8 }) }
+token Other @0:0:0
+TokenFault { problem: "did not find expected whitespace", start: Some(Mark { index: 0, line: 0, column: 0 }) }
+context "while scanning a %TAG directive" @0:0:0

@@ -1,0 +1,7 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "found incompatible YAML document", mark: Some(Mark { index: 0, line: 0, column: 0 }) }
+token Other @0:0:0
+token Other @0:0:0
+token Other @10:1:0
+token Other @14:1:4
+token StreamEnd @16:2:0

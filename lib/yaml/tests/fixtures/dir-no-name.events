@@ -1,0 +1,5 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "could not find expected directive name", mark: Some(Mark { index: 1, line: 0, column: 1 }) }
+token Other @0:0:0
+TokenFault { problem: "could not find expected directive name", start: Some(Mark { index: 0, line: 0, column: 0 }) }
+context "while scanning a directive" @0:0:0

@@ -1,0 +1,5 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "did not find expected version number", mark: Some(Mark { index: 6, line: 0, column: 6 }) }
+token Other @0:0:0
+TokenFault { problem: "did not find expected version number", start: Some(Mark { index: 0, line: 0, column: 0 }) }
+context "while scanning a %YAML directive" @0:0:0

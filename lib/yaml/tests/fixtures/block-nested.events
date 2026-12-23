@@ -1,0 +1,62 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+MappingStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "a", style: Plain } @0:0:0 1:0:1
+MappingStart { anchor: None, tag: None, style: Block } @5:1:2 5:1:2
+Scalar { anchor: None, tag: None, value: "b", style: Plain } @5:1:2 6:1:3
+SequenceStart { anchor: None, tag: None, style: Block } @12:2:4 12:2:4
+Scalar { anchor: None, tag: None, value: "c", style: Plain } @14:2:6 15:2:7
+MappingStart { anchor: None, tag: None, style: Block } @22:3:6 22:3:6
+Scalar { anchor: None, tag: None, value: "d", style: Plain } @22:3:6 23:3:7
+Scalar { anchor: None, tag: None, value: "e", style: Plain } @25:3:9 26:3:10
+Scalar { anchor: None, tag: None, value: "f", style: Plain } @33:4:6 34:4:7
+Scalar { anchor: None, tag: None, value: "g", style: Plain } @36:4:9 37:4:10
+MappingEnd @40:5:2 40:5:2
+SequenceEnd @40:5:2 40:5:2
+Scalar { anchor: None, tag: None, value: "h", style: Plain } @40:5:2 41:5:3
+SequenceStart { anchor: None, tag: None, style: Flow } @43:5:5 44:5:6
+SequenceEnd @44:5:6 45:5:7
+MappingEnd @46:6:0 46:6:0
+Scalar { anchor: None, tag: None, value: "k", style: Plain } @46:6:0 47:6:1
+MappingStart { anchor: None, tag: None, style: Flow } @49:6:3 50:6:4
+MappingEnd @50:6:4 51:6:5
+MappingEnd @52:7:0 52:7:0
+DocumentEnd @52:7:0 52:7:0
+StreamEnd @52:7:0 52:7:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @1:0:1
+token Other @5:1:2
+token Other @5:1:2
+token Other @5:1:2
+token Other @6:1:3
+token Other @12:2:4
+token Other @12:2:4
+token Other @14:2:6
+token Other @20:3:4
+token Other @22:3:6
+token Other @22:3:6
+token Other @22:3:6
+token Other @23:3:7
+token Other @25:3:9
+token Other @33:4:6
+token Other @33:4:6
+token Other @34:4:7
+token Other @36:4:9
+token BlockEnd @40:5:2
+token BlockEnd @40:5:2
+token Other @40:5:2
+token Other @40:5:2
+token Other @41:5:3
+token Other @43:5:5
+token Other @44:5:6
+token BlockEnd @46:6:0
+token Other @46:6:0
+token Other @46:6:0
+token Other @47:6:1
+token Other @49:6:3
+token Other @50:6:4
+token BlockEnd @52:7:0
+token StreamEnd @52:7:0

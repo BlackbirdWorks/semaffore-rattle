@@ -1,0 +1,17 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+MappingStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "a", style: Plain } @0:0:0 1:0:1
+Scalar { anchor: None, tag: None, value: "1", style: Plain } @3:0:3 4:0:4
+error Syntax { problem: "did not find expected key", mark: Some(Mark { index: 5, line: 1, column: 0 }) }
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @1:0:1
+token Other @3:0:3
+token Other @5:1:0
+token Other @7:1:2
+token BlockEnd @9:2:0
+token StreamEnd @9:2:0
+context "while parsing a block mapping" @0:0:0

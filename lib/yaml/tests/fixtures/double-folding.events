@@ -1,0 +1,8 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "a bc \nd  ", style: DoubleQuoted } @0:0:0 22:4:6
+DocumentEnd @23:5:0 23:5:0
+StreamEnd @23:5:0 23:5:0
+token Other @0:0:0
+token Other @0:0:0
+token StreamEnd @23:5:0

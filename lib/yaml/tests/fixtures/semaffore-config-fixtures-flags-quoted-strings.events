@@ -1,0 +1,76 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+MappingStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "quoted", style: Plain } @0:0:0 6:0:6
+MappingStart { anchor: None, tag: None, style: Block } @10:1:2 10:1:2
+Scalar { anchor: None, tag: None, value: "variations", style: Plain } @10:1:2 20:1:12
+MappingStart { anchor: None, tag: None, style: Block } @26:2:4 26:2:4
+Scalar { anchor: None, tag: None, value: "a", style: Plain } @26:2:4 27:2:5
+Scalar { anchor: None, tag: None, value: "yes", style: DoubleQuoted } @29:2:7 34:2:12
+Scalar { anchor: None, tag: None, value: "b", style: Plain } @39:3:4 40:3:5
+Scalar { anchor: None, tag: None, value: "no", style: DoubleQuoted } @42:3:7 46:3:11
+Scalar { anchor: None, tag: None, value: "c", style: Plain } @51:4:4 52:4:5
+Scalar { anchor: None, tag: None, value: "007", style: DoubleQuoted } @54:4:7 59:4:12
+Scalar { anchor: None, tag: None, value: "d", style: Plain } @64:5:4 65:5:5
+Scalar { anchor: None, tag: None, value: "1e3", style: DoubleQuoted } @67:5:7 72:5:12
+Scalar { anchor: None, tag: None, value: "e", style: Plain } @77:6:4 78:6:5
+Scalar { anchor: None, tag: None, value: "2026-01-01", style: DoubleQuoted } @80:6:7 92:6:19
+Scalar { anchor: None, tag: None, value: "f", style: Plain } @97:7:4 98:7:5
+Scalar { anchor: None, tag: None, value: "null", style: DoubleQuoted } @100:7:7 106:7:13
+MappingEnd @109:8:2 109:8:2
+Scalar { anchor: None, tag: None, value: "defaultRule", style: Plain } @109:8:2 120:8:13
+MappingStart { anchor: None, tag: None, style: Block } @126:9:4 126:9:4
+Scalar { anchor: None, tag: None, value: "variation", style: Plain } @126:9:4 135:9:13
+Scalar { anchor: None, tag: None, value: "a", style: Plain } @137:9:15 138:9:16
+MappingEnd @139:10:0 139:10:0
+MappingEnd @139:10:0 139:10:0
+MappingEnd @139:10:0 139:10:0
+DocumentEnd @139:10:0 139:10:0
+StreamEnd @139:10:0 139:10:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @6:0:6
+token Other @10:1:2
+token Other @10:1:2
+token Other @10:1:2
+token Other @20:1:12
+token Other @26:2:4
+token Other @26:2:4
+token Other @26:2:4
+token Other @27:2:5
+token Other @29:2:7
+token Other @39:3:4
+token Other @39:3:4
+token Other @40:3:5
+token Other @42:3:7
+token Other @51:4:4
+token Other @51:4:4
+token Other @52:4:5
+token Other @54:4:7
+token Other @64:5:4
+token Other @64:5:4
+token Other @65:5:5
+token Other @67:5:7
+token Other @77:6:4
+token Other @77:6:4
+token Other @78:6:5
+token Other @80:6:7
+token Other @97:7:4
+token Other @97:7:4
+token Other @98:7:5
+token Other @100:7:7
+token BlockEnd @109:8:2
+token Other @109:8:2
+token Other @109:8:2
+token Other @120:8:13
+token Other @126:9:4
+token Other @126:9:4
+token Other @126:9:4
+token Other @135:9:13
+token Other @137:9:15
+token BlockEnd @139:10:0
+token BlockEnd @139:10:0
+token BlockEnd @139:10:0
+token StreamEnd @139:10:0

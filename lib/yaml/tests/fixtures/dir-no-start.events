@@ -1,0 +1,6 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "did not find expected <document start>", mark: Some(Mark { index: 10, line: 1, column: 0 }) }
+token Other @0:0:0
+token Other @0:0:0
+token Other @10:1:0
+token StreamEnd @12:2:0

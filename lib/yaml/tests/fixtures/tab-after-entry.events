@@ -1,0 +1,9 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+SequenceStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+error Syntax { problem: "found character that cannot start any token", mark: Some(Mark { index: 1, line: 0, column: 1 }) }
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+TokenFault { problem: "found character that cannot start any token", start: Some(Mark { index: 1, line: 0, column: 1 }) }
+context "while scanning for the next token" @1:0:1

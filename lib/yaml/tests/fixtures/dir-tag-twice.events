@@ -1,0 +1,8 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "found duplicate %TAG directive", mark: Some(Mark { index: 11, line: 1, column: 0 }) }
+token Other @0:0:0
+token Other @0:0:0
+token Other @11:1:0
+token Other @22:2:0
+token Other @26:2:4
+token StreamEnd @28:3:0

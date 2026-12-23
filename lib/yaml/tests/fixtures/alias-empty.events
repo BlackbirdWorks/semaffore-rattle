@@ -1,0 +1,5 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "did not find expected alphabetic or numeric character", mark: Some(Mark { index: 1, line: 0, column: 1 }) }
+token Other @0:0:0
+TokenFault { problem: "did not find expected alphabetic or numeric character", start: Some(Mark { index: 0, line: 0, column: 0 }) }
+context "while scanning an alias" @0:0:0

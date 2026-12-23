@@ -1,0 +1,2 @@
+error Syntax { problem: "control characters are not allowed", mark: None }
+TokenFault { problem: "control characters are not allowed", start: None }

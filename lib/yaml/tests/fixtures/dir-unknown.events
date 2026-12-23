@@ -1,0 +1,5 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "found unknown directive name", mark: Some(Mark { index: 4, line: 0, column: 4 }) }
+token Other @0:0:0
+TokenFault { problem: "found unknown directive name", start: Some(Mark { index: 0, line: 0, column: 0 }) }
+context "while scanning a directive" @0:0:0

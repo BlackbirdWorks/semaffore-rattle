@@ -1,0 +1,13 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "a %YAML 1.1", style: Plain } @0:0:0 11:1:9
+DocumentEnd @12:2:0 12:2:0
+DocumentStart { version: None } @12:2:0 15:2:3
+Scalar { anchor: None, tag: None, value: "b", style: Plain } @16:2:4 17:2:5
+DocumentEnd @18:3:0 18:3:0
+StreamEnd @18:3:0 18:3:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @12:2:0
+token Other @16:2:4
+token StreamEnd @18:3:0

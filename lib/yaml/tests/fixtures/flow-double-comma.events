@@ -1,0 +1,14 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+SequenceStart { anchor: None, tag: None, style: Flow } @0:0:0 1:0:1
+Scalar { anchor: None, tag: None, value: "a", style: Plain } @1:0:1 2:0:2
+error Syntax { problem: "did not find expected node content", mark: Some(Mark { index: 3, line: 0, column: 3 }) }
+token Other @0:0:0
+token Other @0:0:0
+token Other @1:0:1
+token Other @2:0:2
+token Other @3:0:3
+token Other @4:0:4
+token Other @5:0:5
+token StreamEnd @7:1:0
+context "while parsing a flow node" @3:0:3

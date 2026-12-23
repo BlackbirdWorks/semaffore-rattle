@@ -1,0 +1,4 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "incomplete UTF-8 octet sequence", mark: None }
+token Other @0:0:0
+TokenFault { problem: "incomplete UTF-8 octet sequence", start: None }

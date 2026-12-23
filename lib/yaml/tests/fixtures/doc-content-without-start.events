@@ -1,0 +1,21 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+MappingStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "a", style: Plain } @0:0:0 1:0:1
+Scalar { anchor: None, tag: None, value: "1", style: Plain } @3:0:3 4:0:4
+MappingEnd @5:1:0 5:1:0
+DocumentEnd @5:1:0 8:1:3
+error Syntax { problem: "did not find expected <document start>", mark: Some(Mark { index: 10, line: 2, column: 0 }) }
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @1:0:1
+token Other @3:0:3
+token BlockEnd @5:1:0
+token Other @5:1:0
+token Other @10:2:0
+token Other @10:2:0
+token Other @12:2:2
+token BlockEnd @14:3:0
+token StreamEnd @14:3:0

@@ -1,0 +1,7 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+error NotUtf8 { mark: Mark { index: 0, line: 0, column: 0 } }
+token Other @0:0:0
+token Other @0:0:0
+token Other @8:0:8
+token StreamEnd @10:1:0

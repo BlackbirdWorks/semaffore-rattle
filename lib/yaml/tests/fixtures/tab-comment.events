@@ -1,0 +1,14 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+MappingStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "a", style: Plain } @0:0:0 1:0:1
+Scalar { anchor: None, tag: None, value: "1", style: Plain } @3:0:3 4:0:4
+error Syntax { problem: "found character that cannot start any token", mark: Some(Mark { index: 9, line: 1, column: 0 }) }
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @1:0:1
+token Other @3:0:3
+TokenFault { problem: "found character that cannot start any token", start: Some(Mark { index: 9, line: 1, column: 0 }) }
+context "while scanning for the next token" @9:1:0

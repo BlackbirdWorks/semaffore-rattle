@@ -1,0 +1,45 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+MappingStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "name", style: Plain } @0:0:0 4:0:4
+Scalar { anchor: None, tag: None, value: "integration", style: Plain } @6:0:6 17:0:17
+Scalar { anchor: None, tag: None, value: "apiKeys", style: Plain } @18:1:0 25:1:7
+SequenceStart { anchor: None, tag: None, style: Flow } @27:1:9 28:1:10
+Scalar { anchor: None, tag: None, value: "__SCENARIO_API_KEY__", style: Plain } @28:1:10 48:1:30
+SequenceEnd @48:1:30 49:1:31
+Scalar { anchor: None, tag: None, value: "flags", style: Plain } @50:2:0 55:2:5
+SequenceStart { anchor: None, tag: None, style: Block } @59:3:2 59:3:2
+MappingStart { anchor: None, tag: None, style: Flow } @61:3:4 62:3:5
+Scalar { anchor: None, tag: None, value: "key", style: Plain } @62:3:5 65:3:8
+Scalar { anchor: None, tag: None, value: "flags/integration.yaml", style: Plain } @67:3:10 89:3:32
+MappingEnd @89:3:32 90:3:33
+SequenceEnd @91:4:0 91:4:0
+MappingEnd @91:4:0 91:4:0
+DocumentEnd @91:4:0 91:4:0
+StreamEnd @91:4:0 91:4:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @4:0:4
+token Other @6:0:6
+token Other @18:1:0
+token Other @18:1:0
+token Other @25:1:7
+token Other @27:1:9
+token Other @28:1:10
+token Other @48:1:30
+token Other @50:2:0
+token Other @50:2:0
+token Other @55:2:5
+token Other @59:3:2
+token Other @59:3:2
+token Other @61:3:4
+token Other @62:3:5
+token Other @62:3:5
+token Other @65:3:8
+token Other @67:3:10
+token Other @89:3:32
+token BlockEnd @91:4:0
+token BlockEnd @91:4:0
+token StreamEnd @91:4:0

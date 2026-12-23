@@ -1,0 +1,56 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+SequenceStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: Some("!"), value: "a", style: Plain } @2:0:2 5:0:5
+Scalar { anchor: None, tag: Some("!b"), value: "c", style: Plain } @8:1:2 12:1:6
+Scalar { anchor: None, tag: Some("tag:yaml.org,2002:str"), value: "d", style: Plain } @15:2:2 22:2:9
+Scalar { anchor: None, tag: Some("tag:e,1:f"), value: "g", style: Plain } @25:3:2 39:3:16
+Scalar { anchor: Some("h"), tag: Some("!i"), value: "j", style: Plain } @42:4:2 49:4:9
+Scalar { anchor: Some("l"), tag: Some("!k"), value: "m", style: Plain } @52:5:2 59:5:9
+SequenceStart { anchor: None, tag: Some("!"), style: Flow } @62:6:2 65:6:5
+Scalar { anchor: None, tag: None, value: "n", style: Plain } @65:6:5 66:6:6
+SequenceEnd @66:6:6 67:6:7
+MappingStart { anchor: None, tag: Some("tag:yaml.org,2002:map"), style: Flow } @70:7:2 77:7:9
+Scalar { anchor: None, tag: None, value: "o", style: Plain } @77:7:9 78:7:10
+Scalar { anchor: None, tag: None, value: "p", style: Plain } @80:7:12 81:7:13
+MappingEnd @81:7:13 82:7:14
+SequenceEnd @83:8:0 83:8:0
+DocumentEnd @83:8:0 83:8:0
+StreamEnd @83:8:0 83:8:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @2:0:2
+token Other @4:0:4
+token Other @6:1:0
+token Other @8:1:2
+token Other @11:1:5
+token Other @13:2:0
+token Other @15:2:2
+token Other @21:2:8
+token Other @23:3:0
+token Other @25:3:2
+token Other @38:3:15
+token Other @40:4:0
+token Other @42:4:2
+token Other @45:4:5
+token Other @48:4:8
+token Other @50:5:0
+token Other @52:5:2
+token Other @55:5:5
+token Other @58:5:8
+token Other @60:6:0
+token Other @62:6:2
+token Other @64:6:4
+token Other @65:6:5
+token Other @66:6:6
+token Other @68:7:0
+token Other @70:7:2
+token Other @76:7:8
+token Other @77:7:9
+token Other @77:7:9
+token Other @78:7:10
+token Other @80:7:12
+token Other @81:7:13
+token BlockEnd @83:8:0
+token StreamEnd @83:8:0

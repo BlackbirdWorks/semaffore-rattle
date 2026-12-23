@@ -1,0 +1,5 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "found unexpected non-alphabetical character", mark: Some(Mark { index: 5, line: 0, column: 5 }) }
+token Other @0:0:0
+TokenFault { problem: "found unexpected non-alphabetical character", start: Some(Mark { index: 0, line: 0, column: 0 }) }
+context "while scanning a directive" @0:0:0

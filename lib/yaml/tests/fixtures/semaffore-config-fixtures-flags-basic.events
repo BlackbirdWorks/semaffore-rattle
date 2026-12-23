@@ -1,0 +1,97 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+MappingStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "new-checkout", style: Plain } @0:0:0 12:0:12
+MappingStart { anchor: None, tag: None, style: Block } @16:1:2 16:1:2
+Scalar { anchor: None, tag: None, value: "variations", style: Plain } @16:1:2 26:1:12
+MappingStart { anchor: None, tag: None, style: Block } @32:2:4 32:2:4
+Scalar { anchor: None, tag: None, value: "off", style: DoubleQuoted } @32:2:4 37:2:9
+Scalar { anchor: None, tag: None, value: "false", style: Plain } @39:2:11 44:2:16
+Scalar { anchor: None, tag: None, value: "on", style: DoubleQuoted } @49:3:4 53:3:8
+Scalar { anchor: None, tag: None, value: "true", style: Plain } @55:3:10 59:3:14
+MappingEnd @62:4:2 62:4:2
+Scalar { anchor: None, tag: None, value: "targeting", style: Plain } @62:4:2 71:4:11
+SequenceStart { anchor: None, tag: None, style: Block } @77:5:4 77:5:4
+MappingStart { anchor: None, tag: None, style: Block } @79:5:6 79:5:6
+Scalar { anchor: None, tag: None, value: "name", style: Plain } @79:5:6 83:5:10
+Scalar { anchor: None, tag: None, value: "beta", style: Plain } @85:5:12 89:5:16
+Scalar { anchor: None, tag: None, value: "query", style: Plain } @96:6:6 101:6:11
+Scalar { anchor: None, tag: None, value: "beta eq true", style: Plain } @103:6:13 115:6:25
+Scalar { anchor: None, tag: None, value: "percentage", style: Plain } @122:7:6 132:7:16
+MappingStart { anchor: None, tag: None, style: Block } @142:8:8 142:8:8
+Scalar { anchor: None, tag: None, value: "off", style: DoubleQuoted } @142:8:8 147:8:13
+Scalar { anchor: None, tag: None, value: "0", style: Plain } @149:8:15 150:8:16
+Scalar { anchor: None, tag: None, value: "on", style: DoubleQuoted } @159:9:8 163:9:12
+Scalar { anchor: None, tag: None, value: "100", style: Plain } @165:9:14 168:9:17
+MappingEnd @171:10:2 171:10:2
+MappingEnd @171:10:2 171:10:2
+SequenceEnd @171:10:2 171:10:2
+Scalar { anchor: None, tag: None, value: "defaultRule", style: Plain } @171:10:2 182:10:13
+MappingStart { anchor: None, tag: None, style: Block } @188:11:4 188:11:4
+Scalar { anchor: None, tag: None, value: "variation", style: Plain } @188:11:4 197:11:13
+Scalar { anchor: None, tag: None, value: "off", style: DoubleQuoted } @199:11:15 204:11:20
+MappingEnd @205:12:0 205:12:0
+MappingEnd @205:12:0 205:12:0
+MappingEnd @205:12:0 205:12:0
+DocumentEnd @205:12:0 205:12:0
+StreamEnd @205:12:0 205:12:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @12:0:12
+token Other @16:1:2
+token Other @16:1:2
+token Other @16:1:2
+token Other @26:1:12
+token Other @32:2:4
+token Other @32:2:4
+token Other @32:2:4
+token Other @37:2:9
+token Other @39:2:11
+token Other @49:3:4
+token Other @49:3:4
+token Other @53:3:8
+token Other @55:3:10
+token BlockEnd @62:4:2
+token Other @62:4:2
+token Other @62:4:2
+token Other @71:4:11
+token Other @77:5:4
+token Other @77:5:4
+token Other @79:5:6
+token Other @79:5:6
+token Other @79:5:6
+token Other @83:5:10
+token Other @85:5:12
+token Other @96:6:6
+token Other @96:6:6
+token Other @101:6:11
+token Other @103:6:13
+token Other @122:7:6
+token Other @122:7:6
+token Other @132:7:16
+token Other @142:8:8
+token Other @142:8:8
+token Other @142:8:8
+token Other @147:8:13
+token Other @149:8:15
+token Other @159:9:8
+token Other @159:9:8
+token Other @163:9:12
+token Other @165:9:14
+token BlockEnd @171:10:2
+token BlockEnd @171:10:2
+token BlockEnd @171:10:2
+token Other @171:10:2
+token Other @171:10:2
+token Other @182:10:13
+token Other @188:11:4
+token Other @188:11:4
+token Other @188:11:4
+token Other @197:11:13
+token Other @199:11:15
+token BlockEnd @205:12:0
+token BlockEnd @205:12:0
+token BlockEnd @205:12:0
+token StreamEnd @205:12:0

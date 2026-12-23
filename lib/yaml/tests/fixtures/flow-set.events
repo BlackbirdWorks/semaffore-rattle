@@ -1,0 +1,24 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+MappingStart { anchor: None, tag: None, style: Flow } @0:0:0 1:0:1
+Scalar { anchor: None, tag: None, value: "a", style: Plain } @1:0:1 2:0:2
+Scalar { anchor: None, tag: None, value: "", style: Plain } @2:0:2 2:0:2
+Scalar { anchor: None, tag: None, value: "b", style: Plain } @4:0:4 5:0:5
+Scalar { anchor: None, tag: None, value: "", style: Plain } @7:0:7 7:0:7
+error Syntax { problem: "did not find expected node content", mark: Some(Mark { index: 9, line: 0, column: 9 }) }
+token Other @0:0:0
+token Other @0:0:0
+token Other @1:0:1
+token Other @2:0:2
+token Other @4:0:4
+token Other @4:0:4
+token Other @5:0:5
+token Other @7:0:7
+token Other @9:0:9
+token Other @11:0:11
+token Other @12:0:12
+token Other @14:0:14
+token Other @16:0:16
+token Other @17:0:17
+token StreamEnd @19:1:0
+context "while parsing a flow node" @9:0:9

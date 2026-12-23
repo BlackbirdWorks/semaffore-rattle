@@ -1,0 +1,16 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+MappingStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "a", style: Plain } @0:0:0 1:0:1
+SequenceStart { anchor: None, tag: None, style: Flow } @3:0:3 4:0:4
+Scalar { anchor: None, tag: None, value: "1", style: Plain } @4:0:4 5:0:5
+error Syntax { problem: "did not find expected ',' or ']'", mark: Some(Mark { index: 5, line: 1, column: 0 }) }
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @1:0:1
+token Other @3:0:3
+token Other @4:0:4
+token StreamEnd @5:1:0
+context "while parsing a flow sequence" @3:0:3

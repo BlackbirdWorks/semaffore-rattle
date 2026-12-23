@@ -1,0 +1,48 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+MappingStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "flags", style: Plain } @0:0:0 5:0:5
+SequenceStart { anchor: None, tag: None, style: Block } @9:1:2 9:1:2
+MappingStart { anchor: None, tag: None, style: Block } @11:1:4 11:1:4
+Scalar { anchor: None, tag: None, value: "key", style: Plain } @11:1:4 14:1:7
+Scalar { anchor: None, tag: None, value: "flags/checkout.yaml", style: Plain } @16:1:9 35:1:28
+MappingEnd @36:2:0 36:2:0
+SequenceEnd @36:2:0 36:2:0
+Scalar { anchor: None, tag: None, value: "segments", style: Plain } @36:2:0 44:2:8
+SequenceStart { anchor: None, tag: None, style: Block } @48:3:2 48:3:2
+MappingStart { anchor: None, tag: None, style: Block } @50:3:4 50:3:4
+Scalar { anchor: None, tag: None, value: "key", style: Plain } @50:3:4 53:3:7
+Scalar { anchor: None, tag: None, value: "segments/audiences.yaml", style: Plain } @55:3:9 78:3:32
+MappingEnd @79:4:0 79:4:0
+SequenceEnd @79:4:0 79:4:0
+MappingEnd @79:4:0 79:4:0
+DocumentEnd @79:4:0 79:4:0
+StreamEnd @79:4:0 79:4:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @5:0:5
+token Other @9:1:2
+token Other @9:1:2
+token Other @11:1:4
+token Other @11:1:4
+token Other @11:1:4
+token Other @14:1:7
+token Other @16:1:9
+token BlockEnd @36:2:0
+token BlockEnd @36:2:0
+token Other @36:2:0
+token Other @36:2:0
+token Other @44:2:8
+token Other @48:3:2
+token Other @48:3:2
+token Other @50:3:4
+token Other @50:3:4
+token Other @50:3:4
+token Other @53:3:7
+token Other @55:3:9
+token BlockEnd @79:4:0
+token BlockEnd @79:4:0
+token BlockEnd @79:4:0
+token StreamEnd @79:4:0

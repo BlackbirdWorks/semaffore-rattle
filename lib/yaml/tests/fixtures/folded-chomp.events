@@ -1,0 +1,8 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "a b", style: Folded } @0:0:0 11:3:0
+DocumentEnd @11:3:0 11:3:0
+StreamEnd @11:3:0 11:3:0
+token Other @0:0:0
+token Other @0:0:0
+token StreamEnd @11:3:0

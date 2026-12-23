@@ -1,0 +1,10 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+SequenceStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "x", style: Plain } @2:0:2 3:0:3
+error Syntax { problem: "invalid leading UTF-8 octet", mark: None }
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @2:0:2
+TokenFault { problem: "invalid leading UTF-8 octet", start: None }

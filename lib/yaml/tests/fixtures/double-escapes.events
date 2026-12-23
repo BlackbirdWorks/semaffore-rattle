@@ -1,0 +1,8 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "\0\u{7}\u{8}\t\t\n\u{b}\u{c}\r\u{1b} \"/\\\u{85}\u{a0}\u{2028}\u{2029}Aé😀", style: DoubleQuoted } @0:0:0 58:0:58
+DocumentEnd @59:1:0 59:1:0
+StreamEnd @59:1:0 59:1:0
+token Other @0:0:0
+token Other @0:0:0
+token StreamEnd @59:1:0

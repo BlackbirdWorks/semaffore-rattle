@@ -1,0 +1,22 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+MappingStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "a", style: Plain } @0:0:0 1:0:1
+Scalar { anchor: None, tag: None, value: "b c\nd\n\ne", style: Plain } @3:0:3 19:6:3
+Scalar { anchor: None, tag: None, value: "f", style: Plain } @22:7:0 23:7:1
+Scalar { anchor: None, tag: None, value: "g h   i", style: Plain } @25:7:3 32:7:10
+MappingEnd @37:8:0 37:8:0
+DocumentEnd @37:8:0 37:8:0
+StreamEnd @37:8:0 37:8:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @1:0:1
+token Other @3:0:3
+token Other @22:7:0
+token Other @22:7:0
+token Other @23:7:1
+token Other @25:7:3
+token BlockEnd @37:8:0
+token StreamEnd @37:8:0

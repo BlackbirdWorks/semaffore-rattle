@@ -1,0 +1,22 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+SequenceStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "a'b", style: SingleQuoted } @2:0:2 8:0:8
+Scalar { anchor: None, tag: None, value: "c d\ne", style: SingleQuoted } @11:1:2 23:4:4
+Scalar { anchor: None, tag: None, value: "", style: SingleQuoted } @26:5:2 28:5:4
+Scalar { anchor: None, tag: None, value: "  f  ", style: SingleQuoted } @31:6:2 38:6:9
+SequenceEnd @39:7:0 39:7:0
+DocumentEnd @39:7:0 39:7:0
+StreamEnd @39:7:0 39:7:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @2:0:2
+token Other @9:1:0
+token Other @11:1:2
+token Other @24:5:0
+token Other @26:5:2
+token Other @29:6:0
+token Other @31:6:2
+token BlockEnd @39:7:0
+token StreamEnd @39:7:0

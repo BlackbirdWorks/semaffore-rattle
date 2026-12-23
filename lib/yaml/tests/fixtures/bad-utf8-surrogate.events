@@ -1,0 +1,2 @@
+error Syntax { problem: "invalid Unicode character", mark: None }
+TokenFault { problem: "invalid Unicode character", start: None }

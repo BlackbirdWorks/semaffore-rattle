@@ -1,0 +1,5 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "found extremely long version number", mark: Some(Mark { index: 15, line: 0, column: 15 }) }
+token Other @0:0:0
+TokenFault { problem: "found extremely long version number", start: Some(Mark { index: 0, line: 0, column: 0 }) }
+context "while scanning a %YAML directive" @0:0:0

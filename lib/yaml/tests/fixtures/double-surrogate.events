@@ -1,0 +1,5 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "found invalid Unicode character escape code", mark: Some(Mark { index: 3, line: 0, column: 3 }) }
+token Other @0:0:0
+TokenFault { problem: "found invalid Unicode character escape code", start: Some(Mark { index: 0, line: 0, column: 0 }) }
+context "while parsing a quoted scalar" @0:0:0

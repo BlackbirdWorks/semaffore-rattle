@@ -1,0 +1,40 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+SequenceStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+SequenceStart { anchor: None, tag: None, style: Block } @2:0:2 2:0:2
+SequenceStart { anchor: None, tag: None, style: Block } @4:0:4 4:0:4
+Scalar { anchor: None, tag: None, value: "a", style: Plain } @6:0:6 7:0:7
+Scalar { anchor: None, tag: None, value: "b", style: Plain } @14:1:6 15:1:7
+SequenceEnd @18:2:2 18:2:2
+Scalar { anchor: None, tag: None, value: "c", style: Plain } @20:2:4 21:2:5
+SequenceEnd @22:3:0 22:3:0
+MappingStart { anchor: None, tag: None, style: Block } @24:3:2 24:3:2
+Scalar { anchor: None, tag: None, value: "d", style: Plain } @26:3:4 27:3:5
+Scalar { anchor: None, tag: None, value: "e", style: Plain } @32:4:4 33:4:5
+MappingEnd @34:5:0 34:5:0
+SequenceEnd @34:5:0 34:5:0
+DocumentEnd @34:5:0 34:5:0
+StreamEnd @34:5:0 34:5:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @2:0:2
+token Other @2:0:2
+token Other @4:0:4
+token Other @4:0:4
+token Other @6:0:6
+token Other @12:1:4
+token Other @14:1:6
+token BlockEnd @18:2:2
+token Other @18:2:2
+token Other @20:2:4
+token BlockEnd @22:3:0
+token Other @22:3:0
+token Other @24:3:2
+token Other @24:3:2
+token Other @26:3:4
+token Other @30:4:2
+token Other @32:4:4
+token BlockEnd @34:5:0
+token BlockEnd @34:5:0
+token StreamEnd @34:5:0

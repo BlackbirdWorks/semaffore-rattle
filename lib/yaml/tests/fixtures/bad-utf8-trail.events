@@ -1,0 +1,2 @@
+error Syntax { problem: "invalid trailing UTF-8 octet", mark: None }
+TokenFault { problem: "invalid trailing UTF-8 octet", start: None }

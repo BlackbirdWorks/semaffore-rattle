@@ -1,0 +1,2 @@
+error Syntax { problem: "incomplete UTF-16 surrogate pair", mark: None }
+TokenFault { problem: "incomplete UTF-16 surrogate pair", start: None }

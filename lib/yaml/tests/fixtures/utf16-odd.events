@@ -1,0 +1,4 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "incomplete UTF-16 character", mark: None }
+token Other @0:0:0
+TokenFault { problem: "incomplete UTF-16 character", start: None }

@@ -1,0 +1,7 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "go test fuzz v1 []byte(\"apiVersion", style: Plain } @0:0:0 34:1:18
+error Syntax { problem: "mapping values are not allowed in this context", mark: Some(Mark { index: 34, line: 1, column: 18 }) }
+token Other @0:0:0
+token Other @0:0:0
+TokenFault { problem: "mapping values are not allowed in this context", start: Some(Mark { index: 34, line: 1, column: 18 }) }

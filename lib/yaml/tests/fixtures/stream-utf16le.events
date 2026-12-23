@@ -1,0 +1,16 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+MappingStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "a", style: Plain } @0:0:0 1:0:1
+Scalar { anchor: None, tag: None, value: "é😀", style: Plain } @3:0:3 9:0:5
+MappingEnd @10:1:0 10:1:0
+DocumentEnd @10:1:0 10:1:0
+StreamEnd @10:1:0 10:1:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @1:0:1
+token Other @3:0:3
+token BlockEnd @10:1:0
+token StreamEnd @10:1:0

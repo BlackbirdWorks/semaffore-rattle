@@ -1,0 +1,2 @@
+error Syntax { problem: "unexpected low surrogate area", mark: None }
+TokenFault { problem: "unexpected low surrogate area", start: None }

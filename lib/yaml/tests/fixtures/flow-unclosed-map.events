@@ -1,0 +1,20 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+MappingStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "a", style: Plain } @0:0:0 1:0:1
+MappingStart { anchor: None, tag: None, style: Flow } @3:0:3 4:0:4
+Scalar { anchor: None, tag: None, value: "b", style: Plain } @4:0:4 5:0:5
+Scalar { anchor: None, tag: None, value: "1", style: Plain } @7:0:7 8:0:8
+error Syntax { problem: "did not find expected ',' or '}'", mark: Some(Mark { index: 8, line: 1, column: 0 }) }
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @1:0:1
+token Other @3:0:3
+token Other @4:0:4
+token Other @4:0:4
+token Other @5:0:5
+token Other @7:0:7
+token StreamEnd @8:1:0
+context "while parsing a flow mapping" @3:0:3

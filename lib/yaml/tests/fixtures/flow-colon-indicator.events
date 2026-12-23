@@ -1,0 +1,5 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "found unexpected ':'", mark: Some(Mark { index: 2, line: 0, column: 2 }) }
+token Other @0:0:0
+TokenFault { problem: "found unexpected ':'", start: Some(Mark { index: 1, line: 0, column: 1 }) }
+context "while scanning a plain scalar" @1:0:1

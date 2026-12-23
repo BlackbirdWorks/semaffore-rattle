@@ -1,0 +1,2 @@
+error Syntax { problem: "invalid length of a UTF-8 sequence", mark: None }
+TokenFault { problem: "invalid length of a UTF-8 sequence", start: None }

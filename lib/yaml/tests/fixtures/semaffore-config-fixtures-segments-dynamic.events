@@ -1,0 +1,148 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+MappingStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "apiVersion", style: Plain } @0:0:0 10:0:10
+Scalar { anchor: None, tag: None, value: "semaphore/v1", style: Plain } @12:0:12 24:0:24
+Scalar { anchor: None, tag: None, value: "kind", style: Plain } @25:1:0 29:1:4
+Scalar { anchor: None, tag: None, value: "Segments", style: Plain } @31:1:6 39:1:14
+Scalar { anchor: None, tag: None, value: "segments", style: Plain } @40:2:0 48:2:8
+SequenceStart { anchor: None, tag: None, style: Block } @52:3:2 52:3:2
+MappingStart { anchor: None, tag: None, style: Block } @54:3:4 54:3:4
+Scalar { anchor: None, tag: None, value: "name", style: Plain } @54:3:4 58:3:8
+Scalar { anchor: None, tag: None, value: "churned", style: Plain } @60:3:10 67:3:17
+Scalar { anchor: None, tag: None, value: "connection", style: Plain } @72:4:4 82:4:14
+Scalar { anchor: None, tag: None, value: "audiences", style: Plain } @84:4:16 93:4:25
+Scalar { anchor: None, tag: None, value: "key", style: Plain } @98:5:4 101:5:7
+Scalar { anchor: None, tag: None, value: "semaphore:segment:{churned}", style: Plain } @103:5:9 130:5:36
+Scalar { anchor: None, tag: None, value: "version", style: Plain } @135:6:4 142:6:11
+MappingStart { anchor: None, tag: None, style: Block } @150:7:6 150:7:6
+Scalar { anchor: None, tag: None, value: "key", style: Plain } @150:7:6 153:7:9
+Scalar { anchor: None, tag: None, value: "semaphore:segment:churned:version", style: Plain } @155:7:11 188:7:44
+Scalar { anchor: None, tag: None, value: "interval", style: Plain } @195:8:6 203:8:14
+Scalar { anchor: None, tag: None, value: "5s", style: Plain } @205:8:16 207:8:18
+MappingEnd @210:9:2 210:9:2
+MappingEnd @210:9:2 210:9:2
+MappingStart { anchor: None, tag: None, style: Block } @212:9:4 212:9:4
+Scalar { anchor: None, tag: None, value: "name", style: Plain } @212:9:4 216:9:8
+Scalar { anchor: None, tag: None, value: "staff", style: Plain } @218:9:10 223:9:15
+Scalar { anchor: None, tag: None, value: "connection", style: Plain } @228:10:4 238:10:14
+Scalar { anchor: None, tag: None, value: "audiences", style: Plain } @240:10:16 249:10:25
+Scalar { anchor: None, tag: None, value: "mode", style: Plain } @254:11:4 258:11:8
+Scalar { anchor: None, tag: None, value: "lookup", style: Plain } @260:11:10 266:11:16
+Scalar { anchor: None, tag: None, value: "layout", style: Plain } @271:12:4 277:12:10
+Scalar { anchor: None, tag: None, value: "keys", style: Plain } @279:12:12 283:12:16
+Scalar { anchor: None, tag: None, value: "key", style: Plain } @288:13:4 291:13:7
+Scalar { anchor: None, tag: None, value: "staff:", style: DoubleQuoted } @293:13:9 301:13:17
+Scalar { anchor: None, tag: None, value: "missingKey", style: Plain } @306:14:4 316:14:14
+Scalar { anchor: None, tag: None, value: "unknown", style: Plain } @318:14:16 325:14:23
+Scalar { anchor: None, tag: None, value: "version", style: Plain } @330:15:4 337:15:11
+MappingStart { anchor: None, tag: None, style: Block } @345:16:6 345:16:6
+Scalar { anchor: None, tag: None, value: "value", style: Plain } @345:16:6 350:16:11
+Scalar { anchor: None, tag: None, value: "2026-11-27", style: DoubleQuoted } @352:16:13 364:16:25
+MappingEnd @369:17:4 369:17:4
+Scalar { anchor: None, tag: None, value: "lru", style: Plain } @369:17:4 372:17:7
+MappingStart { anchor: None, tag: None, style: Block } @380:18:6 380:18:6
+Scalar { anchor: None, tag: None, value: "maxEntries", style: Plain } @380:18:6 390:18:16
+Scalar { anchor: None, tag: None, value: "50000", style: Plain } @392:18:18 397:18:23
+Scalar { anchor: None, tag: None, value: "ttl", style: Plain } @404:19:6 407:19:9
+Scalar { anchor: None, tag: None, value: "30s", style: Plain } @409:19:11 412:19:14
+MappingEnd @413:20:0 413:20:0
+MappingEnd @413:20:0 413:20:0
+SequenceEnd @413:20:0 413:20:0
+MappingEnd @413:20:0 413:20:0
+DocumentEnd @413:20:0 413:20:0
+StreamEnd @413:20:0 413:20:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @10:0:10
+token Other @12:0:12
+token Other @25:1:0
+token Other @25:1:0
+token Other @29:1:4
+token Other @31:1:6
+token Other @40:2:0
+token Other @40:2:0
+token Other @48:2:8
+token Other @52:3:2
+token Other @52:3:2
+token Other @54:3:4
+token Other @54:3:4
+token Other @54:3:4
+token Other @58:3:8
+token Other @60:3:10
+token Other @72:4:4
+token Other @72:4:4
+token Other @82:4:14
+token Other @84:4:16
+token Other @98:5:4
+token Other @98:5:4
+token Other @101:5:7
+token Other @103:5:9
+token Other @135:6:4
+token Other @135:6:4
+token Other @142:6:11
+token Other @150:7:6
+token Other @150:7:6
+token Other @150:7:6
+token Other @153:7:9
+token Other @155:7:11
+token Other @195:8:6
+token Other @195:8:6
+token Other @203:8:14
+token Other @205:8:16
+token BlockEnd @210:9:2
+token BlockEnd @210:9:2
+token Other @210:9:2
+token Other @212:9:4
+token Other @212:9:4
+token Other @212:9:4
+token Other @216:9:8
+token Other @218:9:10
+token Other @228:10:4
+token Other @228:10:4
+token Other @238:10:14
+token Other @240:10:16
+token Other @254:11:4
+token Other @254:11:4
+token Other @258:11:8
+token Other @260:11:10
+token Other @271:12:4
+token Other @271:12:4
+token Other @277:12:10
+token Other @279:12:12
+token Other @288:13:4
+token Other @288:13:4
+token Other @291:13:7
+token Other @293:13:9
+token Other @306:14:4
+token Other @306:14:4
+token Other @316:14:14
+token Other @318:14:16
+token Other @330:15:4
+token Other @330:15:4
+token Other @337:15:11
+token Other @345:16:6
+token Other @345:16:6
+token Other @345:16:6
+token Other @350:16:11
+token Other @352:16:13
+token BlockEnd @369:17:4
+token Other @369:17:4
+token Other @369:17:4
+token Other @372:17:7
+token Other @380:18:6
+token Other @380:18:6
+token Other @380:18:6
+token Other @390:18:16
+token Other @392:18:18
+token Other @404:19:6
+token Other @404:19:6
+token Other @407:19:9
+token Other @409:19:11
+token BlockEnd @413:20:0
+token BlockEnd @413:20:0
+token BlockEnd @413:20:0
+token BlockEnd @413:20:0
+token StreamEnd @413:20:0

@@ -1,0 +1,9 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+Scalar { anchor: None, tag: Some("!a"), value: "c", style: Plain } @0:0:0 8:0:8
+DocumentEnd @9:1:0 9:1:0
+StreamEnd @9:1:0 9:1:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @7:0:7
+token StreamEnd @9:1:0

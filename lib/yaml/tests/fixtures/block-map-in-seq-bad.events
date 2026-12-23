@@ -1,0 +1,16 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+SequenceStart { anchor: None, tag: None, style: Block } @0:0:0 0:0:0
+Scalar { anchor: None, tag: None, value: "a", style: Plain } @2:0:2 3:0:3
+error Syntax { problem: "did not find expected '-' indicator", mark: Some(Mark { index: 4, line: 1, column: 0 }) }
+token Other @0:0:0
+token Other @0:0:0
+token Other @0:0:0
+token Other @2:0:2
+token Other @4:1:0
+token Other @4:1:0
+token Other @5:1:1
+token Other @7:1:3
+token BlockEnd @9:2:0
+token StreamEnd @9:2:0
+context "while parsing a block collection" @0:0:0

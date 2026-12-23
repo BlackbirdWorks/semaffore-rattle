@@ -1,0 +1,5 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "did not find URI escaped octet", mark: Some(Mark { index: 1, line: 0, column: 1 }) }
+token Other @0:0:0
+TokenFault { problem: "did not find URI escaped octet", start: Some(Mark { index: 0, line: 0, column: 0 }) }
+context "while parsing a tag" @0:0:0

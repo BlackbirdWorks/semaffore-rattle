@@ -1,0 +1,10 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 3:0:3
+Scalar { anchor: None, tag: None, value: "", style: Literal } @4:0:4 6:1:0
+DocumentEnd @6:1:0 6:1:0
+error Syntax { problem: "did not find expected <document start>", mark: Some(Mark { index: 6, line: 1, column: 0 }) }
+token Other @0:0:0
+token Other @0:0:0
+token Other @4:0:4
+token Other @6:1:0
+token StreamEnd @8:2:0

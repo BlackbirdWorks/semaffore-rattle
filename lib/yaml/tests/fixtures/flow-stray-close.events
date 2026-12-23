@@ -1,0 +1,7 @@
+StreamStart @0:0:0 0:0:0
+DocumentStart { version: None } @0:0:0 0:0:0
+error Syntax { problem: "did not find expected node content", mark: Some(Mark { index: 0, line: 0, column: 0 }) }
+token Other @0:0:0
+token Other @0:0:0
+token StreamEnd @2:1:0
+context "while parsing a block node" @0:0:0

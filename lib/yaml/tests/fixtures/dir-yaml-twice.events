@@ -1,0 +1,8 @@
+StreamStart @0:0:0 0:0:0
+error Syntax { problem: "found duplicate %YAML directive", mark: Some(Mark { index: 10, line: 1, column: 0 }) }
+token Other @0:0:0
+token Other @0:0:0
+token Other @10:1:0
+token Other @20:2:0
+token Other @24:2:4
+token StreamEnd @26:3:0

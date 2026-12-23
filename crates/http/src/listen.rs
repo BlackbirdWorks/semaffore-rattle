@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sr_core::poll::Waiter;
+use sr_core::source::BoxFuture;
 use sr_h2::frame::PREFACE;
 use sr_log::{Logger, Value};
 use sr_rt::net::{TcpListener, TcpStream};
@@ -225,10 +226,25 @@ pub struct Env {
     pub stats: Arc<Stats>,
 }
 
+/// Where a listener takes its connections from: the bound socket, or a script in a test.
+pub trait Accept: Send + Sync {
+    /// The next connection and its peer.
+    ///
+    /// # Errors
+    /// What the system refused; the listener asks again, after a pause unless the client gave up.
+    fn accept(&self) -> BoxFuture<'_, std::io::Result<(TcpStream, SocketAddr)>>;
+}
+
+impl Accept for TcpListener {
+    fn accept(&self) -> BoxFuture<'_, std::io::Result<(TcpStream, SocketAddr)>> {
+        Box::pin(TcpListener::accept(self))
+    }
+}
+
 /// One listener.
-pub struct Server {
+pub struct Server<A = TcpListener> {
     /// The bound socket.
-    pub socket: TcpListener,
+    pub socket: A,
     /// The routes.
     pub service: Arc<dyn crate::service::Service>,
     /// Serve TLS with this certificate; cleartext when none.
@@ -334,7 +350,11 @@ impl Handshakes {
 
 /// Serve until `shutdown` resolves, then let the requests in flight finish for at most `limits.drain` and close what is
 /// left. The certificate files of a TLS listener are looked at again while it runs.
-pub async fn serve(server: Server, env: Env, shutdown: impl Future<Output = ()> + Send) {
+pub async fn serve<A: Accept>(
+    server: Server<A>,
+    env: Env,
+    shutdown: impl Future<Output = ()> + Send,
+) {
     let env = Env {
         log: env.log.at("semaffore_http::listen"),
         ..env
@@ -385,8 +405,8 @@ async fn ended(connections: &mut JoinSet<()>) {
     connections.join_next().await;
 }
 
-async fn accept_loop(
-    socket: TcpListener,
+async fn accept_loop<A: Accept>(
+    socket: A,
     service: SharedService,
     limits: Limits,
     env: Env,

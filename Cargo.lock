@@ -44,6 +44,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sr-sigv4"
+version = "0.1.0"
+dependencies = [
+ "sr-crypto",
+ "sr-time",
+]
+
+[[package]]
 name = "sr-time"
 version = "0.0.0"
 

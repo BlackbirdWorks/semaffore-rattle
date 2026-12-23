@@ -30,7 +30,6 @@ impl Writer {
     /// A base-128 varint without a tag.
     pub fn varint(&mut self, mut value: u64) {
         while value >= 0x80 {
-            // the low seven bits and the continuation bit always fit a byte
             self.out.push(low_byte(value) | 0x80);
             value >>= 7;
         }
@@ -145,5 +144,5 @@ impl Writer {
 
 fn low_byte(value: u64) -> u8 {
     let [byte, ..] = value.to_le_bytes();
-    byte & 0x7f | if value < 0x80 { 0 } else { 0x80 }
+    byte
 }

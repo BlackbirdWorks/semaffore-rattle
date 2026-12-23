@@ -2,8 +2,10 @@
 //! no HTTP server: the adapter crates depend on this one, never the other way round.
 
 pub mod ratelimit;
+pub mod round;
 pub mod secret;
 pub mod segments;
 pub mod source;
 pub mod swap;
 pub mod text;
+pub mod trace;

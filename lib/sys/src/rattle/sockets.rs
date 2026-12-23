@@ -34,12 +34,21 @@ fn encode(address: SocketAddr) -> (u16, Vec<u8>) {
 
 pub fn connect(address: SocketAddr) -> io::Result<TcpStream> {
     let (family, bytes) = encode(address);
-    let stream = TcpStream::from(owned(linux::socket(u32::from(family), STREAM, 0))?);
-    let answer = linux::connect(
-        stream.as_raw_fd() as u32,
-        Some(bytes.as_slice()),
-        bytes.len() as u32,
-    );
+    // The families and lengths are literals, which the contracts of the calls ask for.
+    let descriptor = if family == AF_INET {
+        linux::socket(2, STREAM, 0)
+    } else {
+        linux::socket(10, STREAM, 0)
+    };
+    let stream = TcpStream::from(owned(descriptor)?);
+    let fd = stream.as_raw_fd() as u32;
+    let answer = if bytes.len() == 16 {
+        linux::connect(fd, Some(bytes.as_slice()), 16)
+    } else if bytes.len() == 28 {
+        linux::connect(fd, Some(bytes.as_slice()), 28)
+    } else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
     match checked(answer) {
         Err(error) if error.raw_os_error() != Some(IN_PROGRESS) => Err(error),
         Ok(_) | Err(_) => Ok(stream),

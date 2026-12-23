@@ -23,6 +23,8 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new(name: &str) -> Self {
         let path = std::env::temp_dir().join(format!("sr-sys-{name}-{}", std::process::id()));
+        // A test that panics under Rattle aborts and leaves its directory, and a sandbox gives process ids again.
+        let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -294,7 +296,8 @@ fn a_path_is_terminated_for_the_kernel_and_one_with_a_nul_inside_is_refused() {
     for (name, path, want) in cases {
         let got = nul_terminated(Path::new(OsStr::from_bytes(path)));
         assert_eq!(
-            got.map_err(|e| e.kind()),
+            got.map(|path| path.as_bytes_with_nul().to_vec())
+                .map_err(|e| e.kind()),
             want.map(<[u8]>::to_vec),
             "{name}"
         );

@@ -1,0 +1,54 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sr_sys",
+    const_eval = True,
+    crate_edition = "2021",
+    deps = ["@rattle//library/std"],
+)
+
+rattle_library(
+    name = "sys_files_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/files.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    proofs = [],
+    root = "tests/files.rs",
+    deps = [
+        ":sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "files_test",
+    crate = ":sys_files_it",
+)
+
+# tests/signals.rs runs under cargo only: it sends itself a signal with std::process::Command, which Rattle's std lacks.
+
+rattle_library(
+    name = "sys_sys_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/sys.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    proofs = [],
+    root = "tests/sys.rs",
+    deps = [
+        ":sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "sys_test",
+    crate = ":sys_sys_it",
+)

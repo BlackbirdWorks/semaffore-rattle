@@ -15,12 +15,13 @@ pub use imp::{
     remove_file_at, rename_at, set_backlog, EventFd, Poller, Signals,
 };
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::io;
 use std::os::fd::BorrowedFd;
 use std::os::unix::ffi::OsStrExt;
 
-/// The `open` flags of x86-64 Linux, which `std` does not name.
+/// The `open` flags of x86-64 Linux, which `std` does not name. No caller may pass `O_ASYNC` or `O_DIRECT`: the Rattle
+/// build refuses them, and adds `O_NOCTTY`, because the contracts of its `open` calls ask for both.
 pub mod flags {
     /// `O_RDONLY`
     pub const READ_ONLY: u32 = 0;
@@ -144,18 +145,14 @@ fn record(records: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((name.get(..end)?, records.get(length..)?))
 }
 
-/// The bytes of `path` as the kernel takes them, up to a NUL at their end.
+/// `path` as the kernel takes it, up to a NUL at its end.
 ///
 /// # Errors
 ///
 /// `InvalidInput` for a path with a NUL inside, which the kernel would read as a shorter path.
-pub fn nul_terminated(path: &std::path::Path) -> io::Result<Vec<u8>> {
-    let path = path.as_os_str().as_bytes();
-    if path.contains(&0) {
-        return Err(io::ErrorKind::InvalidInput.into());
+pub fn nul_terminated(path: &std::path::Path) -> io::Result<CString> {
+    match CString::new(path.as_os_str().as_bytes()) {
+        Ok(terminated) => Ok(terminated),
+        Err(_) => Err(io::ErrorKind::InvalidInput.into()),
     }
-    let mut terminated = Vec::with_capacity(path.len().saturating_add(1));
-    terminated.extend_from_slice(path);
-    terminated.push(0);
-    Ok(terminated)
 }

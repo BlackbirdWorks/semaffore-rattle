@@ -1,0 +1,73 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.std.specs.System.CStrings use is_terminated
+from Rattle.std.specs.System.Linux use ends_at_first_zero, is_string
+from Rattle.sr_sys.crate.needs use
+    imp-files-open_beneath-openat2-requires-clause-string_2-goal, imp-files-open_at-openat-requires-clause-string_2-goal, imp-files-make_dir_at-mkdirat-requires-clause-string_2-goal, imp-files-rename_at-renameat-answer-requires-clause-string_2-goal, imp-files-rename_at-renameat-answer-requires-clause-string_4-goal, imp-files-remove_file_at-unlinkat-requires-clause-string_2-goal, imp-files-remove_dir_at-unlinkat-requires-clause-string_2-goal
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, [], length, refl, true, ℕ, ◌∷◌, ◌≡◌, ◌≤◌
+from std.Path use ap, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+-- A string that `CString` holds ends at its only zero, as Linux reads it.
+pub ends-at-zero : (bytes : List ℕ) → is_terminated bytes ≡ true → ends_at_first_zero bytes ≡ true
+ends-at-zero [] bad = bad
+ends-at-zero (zero ∷ []) _ = refl
+ends-at-zero (suc x ∷ []) bad = grind (bad)
+ends-at-zero (zero ∷ _ ∷ _) bad = grind (bad)
+ends-at-zero (suc x ∷ next ∷ rest) ok = ends-at-zero (next ∷ rest) (grind (ok))
+
+pub path-string : (bytes : List ℕ) → is_terminated bytes ≡ true → length bytes ≤ 4096 → is_string bytes ≡ true
+path-string bytes ok short = grind (ends-at-zero bytes ok)
+
+pub imp-files-open_beneath-openat2-requires-clause-string_2 {𝓁} : imp-files-open_beneath-openat2-requires-clause-string_2-goal {𝓁}
+imp-files-open_beneath-openat2-requires-clause-string_2 known =
+    path-string
+        known.terminated!as_bytes_with_nul.result.now
+        (ap is_terminated known.terminated!as_bytes_with_nul.ensures.same ∙ known.terminated!as_bytes_with_nul.ensures.is_terminated)
+        (grind (known.terminated!len.ensures.value, known.terminated!if-len-gt4096.is))
+
+pub imp-files-open_at-openat-requires-clause-string_2 {𝓁} : imp-files-open_at-openat-requires-clause-string_2-goal {𝓁}
+imp-files-open_at-openat-requires-clause-string_2 known =
+    path-string
+        known.terminated!as_bytes_with_nul.result.now
+        (ap is_terminated known.terminated!as_bytes_with_nul.ensures.same ∙ known.terminated!as_bytes_with_nul.ensures.is_terminated)
+        (grind (known.terminated!len.ensures.value, known.terminated!if-len-gt4096.is))
+
+pub imp-files-make_dir_at-mkdirat-requires-clause-string_2 {𝓁} : imp-files-make_dir_at-mkdirat-requires-clause-string_2-goal {𝓁}
+imp-files-make_dir_at-mkdirat-requires-clause-string_2 known =
+    path-string
+        known.terminated!as_bytes_with_nul.result.now
+        (ap is_terminated known.terminated!as_bytes_with_nul.ensures.same ∙ known.terminated!as_bytes_with_nul.ensures.is_terminated)
+        (grind (known.terminated!len.ensures.value, known.terminated!if-len-gt4096.is))
+
+pub imp-files-rename_at-renameat-answer-requires-clause-string_2 {𝓁} : imp-files-rename_at-renameat-answer-requires-clause-string_2-goal {𝓁}
+imp-files-rename_at-renameat-answer-requires-clause-string_2 known =
+    path-string
+        known.terminated!as_bytes_with_nul.result.now
+        (ap is_terminated known.terminated!as_bytes_with_nul.ensures.same ∙ known.terminated!as_bytes_with_nul.ensures.is_terminated)
+        (grind (known.terminated!len.ensures.value, known.terminated!if-len-gt4096.is))
+
+pub imp-files-rename_at-renameat-answer-requires-clause-string_4 {𝓁} : imp-files-rename_at-renameat-answer-requires-clause-string_4-goal {𝓁}
+imp-files-rename_at-renameat-answer-requires-clause-string_4 known =
+    path-string
+        known.terminated!as_bytes_with_nul-2.result.now
+        (ap is_terminated known.terminated!as_bytes_with_nul-2.ensures.same ∙ known.terminated!as_bytes_with_nul-2.ensures.is_terminated)
+        (grind (known.terminated!len-2.ensures.value, known.terminated!if-len-gt4096-2.is))
+
+pub imp-files-remove_file_at-unlinkat-requires-clause-string_2 {𝓁} : imp-files-remove_file_at-unlinkat-requires-clause-string_2-goal {𝓁}
+imp-files-remove_file_at-unlinkat-requires-clause-string_2 known =
+    path-string
+        known.terminated!as_bytes_with_nul.result.now
+        (ap is_terminated known.terminated!as_bytes_with_nul.ensures.same ∙ known.terminated!as_bytes_with_nul.ensures.is_terminated)
+        (grind (known.terminated!len.ensures.value, known.terminated!if-len-gt4096.is))
+
+pub imp-files-remove_dir_at-unlinkat-requires-clause-string_2 {𝓁} : imp-files-remove_dir_at-unlinkat-requires-clause-string_2-goal {𝓁}
+imp-files-remove_dir_at-unlinkat-requires-clause-string_2 known =
+    path-string
+        known.terminated!as_bytes_with_nul.result.now
+        (ap is_terminated known.terminated!as_bytes_with_nul.ensures.same ∙ known.terminated!as_bytes_with_nul.ensures.is_terminated)
+        (grind (known.terminated!len.ensures.value, known.terminated!if-len-gt4096.is))

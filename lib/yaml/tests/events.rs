@@ -252,3 +252,11 @@ fn each_error_has_its_text() {
         assert_eq!(error.to_string(), want, "{error:?}");
     }
 }
+
+#[test]
+fn a_reader_printed_for_debugging_never_shows_its_input() {
+    let parser = Parser::new(b"token: hidden").unwrap();
+    assert_eq!(format!("{parser:?}"), "Parser { done: false, .. }");
+    let tokens = Tokens::new(b"token: hidden").unwrap();
+    assert_eq!(format!("{tokens:?}"), "Tokens { done: false, .. }");
+}

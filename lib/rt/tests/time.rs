@@ -75,6 +75,8 @@ fn due_sleepers_wake_in_deadline_order() {
         })
         .collect();
     timer.wait_for_sleepers(3);
+    // a sleep is registered while its task still runs; the one worker takes this task only after those polls end
+    block_on(runtime.spawn(async {})).unwrap();
     timer.advance(10 * SECOND);
     let seen: Vec<_> = (0..3).map(|_| woke.recv().unwrap()).collect();
     assert_eq!(seen, [1, 2, 3]);

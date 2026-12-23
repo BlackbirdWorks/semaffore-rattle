@@ -561,6 +561,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sr-hashseed"
+version = "0.1.0"
+
+[[package]]
 name = "sr-http"
 version = "0.0.0"
 dependencies = [
@@ -604,6 +608,9 @@ dependencies = [
 [[package]]
 name = "sr-lru"
 version = "0.1.0"
+dependencies = [
+ "sr-hashseed",
+]
 
 [[package]]
 name = "sr-otlp"

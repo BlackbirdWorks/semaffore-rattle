@@ -53,7 +53,7 @@ impl<K: Hash + Eq + Clone, V> LruCache<K, V> {
 
     fn bounded_by(capacity: usize) -> Self {
         Self {
-            index: HashMap::with_hasher(RandomState::new()),
+            index: sr_hashseed::map(),
             slots: Vec::new(),
             free: Vec::new(),
             newest: None,

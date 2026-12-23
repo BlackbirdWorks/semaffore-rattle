@@ -14,4 +14,4 @@ pub use engine::{evaluate, Clock, Context, ErrorCode, EvalInputs, Outcome, Reaso
 pub use prepared::PreparedFlag;
 pub use queries::Queries;
 pub use sr_rules::SegmentStatus;
-pub use validate::{validate_flag_file, validate_flags, FindingKind, FlagFinding};
+pub use validate::{validate_flag_file, FindingKind, FlagFinding};

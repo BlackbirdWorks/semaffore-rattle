@@ -298,3 +298,77 @@ fn a_drain_closes_a_connection_with_a_partial_next_head() {
     assert_eq!(client.rest(), b"");
     server.joined();
 }
+
+#[test]
+fn the_ops_listener_has_no_write_limit_over_http1() {
+    let server = Running::start(Limits::ops(false, DEFAULT_DRAIN));
+    let mut client = server.client();
+    client.send(b"GET /stuck HTTP/1.1\r\n\r\n");
+    server.until(|stats| stats.requests() == 1);
+    server.timer.advance(secs(300));
+    assert_eq!(server.stats.requests(), 1);
+    drop(client);
+    server.until(|stats| stats.connections() == 0);
+    server.joined();
+}
+
+#[test]
+fn a_reader_that_is_slow_but_finishes_inside_the_write_time_gets_the_whole_body() {
+    let server = Running::start(api());
+    let mut client = server.client();
+    client.send(b"GET /big HTTP/1.1\r\n\r\n");
+    server.until(|stats| stats.requests() == 1);
+    server.timer.advance(secs(50));
+    assert_eq!(client.answer().1.len(), BIG);
+    drop(client);
+    server.joined();
+}
+
+#[test]
+fn a_second_request_after_a_long_idle_time_is_served() {
+    let server = Running::start(api());
+    let mut client = server.client();
+    client.send(b"GET / HTTP/1.1\r\n\r\n");
+    assert_eq!(client.answer().1, b"ok");
+    server.until(|stats| stats.requests() == 0);
+    server.timer.advance(secs(100));
+    client.send(b"GET / HTTP/1.1\r\n\r\n");
+    assert_eq!(client.answer().1, b"ok");
+    drop(client);
+    server.joined();
+}
+
+#[test]
+fn the_header_limits_are_those_of_semaphore() {
+    const LIMIT: usize = (1 << 20) + 4096;
+    let lines = |count: usize| {
+        let more = "a: v\r\n".repeat(count - 2);
+        format!("GET / HTTP/1.1\r\nhost: x\r\nconnection: close\r\n{more}\r\n")
+    };
+    let filled = |start: &str, length: usize, end: &str| {
+        let value = "a".repeat(length - start.len() - end.len());
+        format!("{start}{value}{end}")
+    };
+    let whole = "GET / HTTP/1.1\r\nconnection: close\r\nv: ";
+    let ok = "HTTP/1.1 200 OK";
+    let refused = "HTTP/1.1 431 Request Header Fields Too Large";
+    let cases = [
+        ("101 lines", lines(101), ok),
+        ("500 lines", lines(500), ok),
+        ("501 lines", lines(501), refused),
+        ("head at the limit", filled(whole, LIMIT, "\r\n\r\n"), ok),
+        (
+            "unfinished head at the limit",
+            filled("GET / HTTP/1.1\r\nv: ", LIMIT, ""),
+            refused,
+        ),
+    ];
+    let server = Running::start(api());
+    for (name, request, want) in cases {
+        let mut client = server.client();
+        client.send(request.as_bytes());
+        let rest = String::from_utf8(client.rest()).unwrap();
+        assert_eq!(rest.split("\r\n").next(), Some(want), "{name}");
+    }
+    server.joined();
+}

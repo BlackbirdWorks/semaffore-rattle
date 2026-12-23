@@ -366,3 +366,38 @@ fn curl_speaks_to_the_listeners() {
     tls.server.joined();
     plain.joined();
 }
+
+#[test]
+fn a_listener_without_h2_gives_an_h2_client_http1() {
+    let listener = start(|tls| tls);
+    let mut stream = Tls::connect(&listener, &[Protocol::H2, Protocol::Http11]);
+    assert_eq!(stream.session.alpn(), Some(Protocol::Http11));
+    stream.write_all(GET).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    drop(stream);
+    listener.server.joined();
+}
+
+#[test]
+fn an_open_h2_connection_keeps_its_certificate_across_a_reload_and_finishes_at_the_stop() {
+    let mut listener = listening(true, |tls| tls);
+    let stream = Tls::connect(&listener, &[Protocol::H2]);
+    let mut client = support::h2::H2::start(stream, &[]);
+    client.get(1, "/peer");
+    assert_eq!(client.answers(1)[&1].body, b"127.0.0.1 true");
+    client.request(3, "POST", "/echo", false);
+    listener.server.until(|stats| stats.requests() == 1);
+    listener.reload.wait_for_sleepers(1);
+    listener.dir.write(&certs());
+    listener.reload.advance(DEFAULT_INTERVAL);
+    listener.reload.wait_for_sleepers(1);
+    listener.server.stop();
+    assert_eq!(client.word().unwrap(), "GOAWAY(2147483647,0)");
+    client.data(3, b"slow", true);
+    assert_eq!(client.word().unwrap(), "PING");
+    assert_eq!(client.answers(1)[&3].body, b"slow");
+    drop(client);
+    listener.server.joined();
+}

@@ -155,6 +155,8 @@ fn an_answer_waits_for_the_window_and_goes_on_when_it_opens() {
         client.round_trip();
         assert_eq!(server.stats.requests(), usize::from(got < WORDS.len()));
         if got < WORDS.len() {
+            // a slow client, inside the write time
+            server.timer.advance(secs(4));
             client.window(1, 5);
         }
     }
@@ -531,6 +533,16 @@ fn the_window_of_an_unread_body_comes_back_to_the_connection() {
         assert_eq!(client.word().unwrap(), format!("HEADERS({stream},end)"));
         assert_eq!(client.word().unwrap(), format!("RST({stream},0)"));
     }
+    drop(client);
+    server.joined();
+}
+
+#[test]
+fn an_h2c_stream_is_told_its_peer_and_that_the_socket_sends_without_delay() {
+    let server = Running::start(api());
+    let mut client = server.h2();
+    client.get(1, "/peer");
+    assert_eq!(client.answers(1)[&1].body, b"127.0.0.1 true");
     drop(client);
     server.joined();
 }

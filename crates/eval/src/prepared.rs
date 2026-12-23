@@ -123,7 +123,7 @@ impl PreparedFlag {
 
     /// How many stages of scheduled dates are held.
     #[must_use]
-    pub const fn prepared_stages(&self) -> usize {
+    pub fn prepared_stages(&self) -> usize {
         self.stages.len()
     }
 

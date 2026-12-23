@@ -7,7 +7,7 @@ use sr_eval::Clock;
 use sr_json::{Map, Value};
 use sr_time::Timestamp;
 
-const NULL: Value = Value::Null;
+static NULL: Value = Value::Null;
 
 pub struct Fixed;
 

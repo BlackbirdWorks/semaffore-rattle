@@ -1,0 +1,163 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sr_eval",
+    const_eval = True,
+    crate_edition = "2021",
+    visibility = [
+        "//crates/core:__pkg__",
+        "//crates/file:__pkg__",
+        "//crates/http:__pkg__",
+        "//crates/otel:__pkg__",
+        "//crates/s3:__pkg__",
+        "//crates/semaffore:__pkg__",
+        "//crates/valkey:__pkg__",
+    ],
+    deps = [
+        "//crates/config:sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//crates/rules:sr_rules",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_library(
+    name = "eval_answers_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/answers.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/answers.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "answers_test",
+    crate = ":eval_answers_it",
+)
+
+rattle_library(
+    name = "eval_engine_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/engine.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/engine.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "engine_test",
+    crate = ":eval_engine_it",
+)
+
+# tests/flag_matrix.rs runs under cargo only: its data is a string of 64 KiB or more, which Rattle does not take yet.
+
+rattle_library(
+    name = "eval_fuzz_rollout_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/fuzz_rollout.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/fuzz_rollout.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "fuzz_rollout_test",
+    crate = ":eval_fuzz_rollout_it",
+)
+
+# tests/golden.rs runs under cargo only: its data is a string of 64 KiB or more, which Rattle does not take yet.
+
+rattle_library(
+    name = "eval_schedule_stages_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/schedule_stages.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/schedule_stages.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "schedule_stages_test",
+    crate = ":eval_schedule_stages_it",
+)
+
+rattle_library(
+    name = "eval_validation_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/validation.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/validation.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "validation_test",
+    crate = ":eval_validation_it",
+)

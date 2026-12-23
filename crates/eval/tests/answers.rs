@@ -214,7 +214,7 @@ f:
         ["b"]
     );
     assert_eq!(
-        stepped.default_rule.unwrap().variation.as_deref(),
+        stepped.default_rule.as_ref().unwrap().variation.as_deref(),
         Some("a")
     );
 }

@@ -73,6 +73,11 @@ pub fn run<F: Future<Output = ()>>(body: impl FnOnce(Handle) -> F) {
     let mut runtime = Runtime::new(2).unwrap();
     let handle = runtime.handle();
     runtime.block_on(body(handle));
+    // an aborted task is dropped by a worker, a moment after the abort
+    let began = Instant::now();
+    while runtime.alive_tasks() > 0 && began.elapsed() < BOUND {
+        std::thread::yield_now();
+    }
     assert_eq!(runtime.alive_tasks(), 0, "a task of the test is left");
     runtime.shutdown(Duration::from_secs(30));
 }

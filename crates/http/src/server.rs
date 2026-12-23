@@ -128,10 +128,10 @@ pub struct Settings {
 }
 
 /// The version this binary reports (`--version`, the version header). A release build sets `SEMAFFORE_VERSION` from the
-/// tag (without the `v`); every other build reports the workspace version of `Cargo.toml`.
+/// tag (without the `v`); every other build reports the workspace version of semaffore, which this is a port of.
 pub const VERSION: &str = match option_env!("SEMAFFORE_VERSION") {
     Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
+    None => "0.1.0",
 };
 
 impl Default for Settings {

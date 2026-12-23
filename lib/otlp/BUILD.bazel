@@ -1,0 +1,113 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sr_otlp",
+    const_eval = True,
+    crate_edition = "2021",
+    deps = ["@rattle//library/std"],
+)
+
+rattle_library(
+    name = "otlp_fuzz_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/fuzz.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/fuzz.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_otlp",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "fuzz_test",
+    crate = ":otlp_fuzz_it",
+)
+
+rattle_library(
+    name = "otlp_otlp_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/otlp.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/otlp.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_otlp",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "otlp_test",
+    crate = ":otlp_otlp_it",
+)
+
+rattle_library(
+    name = "otlp_pb_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/pb.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/pb.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_otlp",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "pb_test",
+    crate = ":otlp_pb_it",
+)
+
+rattle_library(
+    name = "otlp_propagation_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/propagation.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/propagation.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_otlp",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "propagation_test",
+    crate = ":otlp_propagation_it",
+)
+
+rattle_library(
+    name = "otlp_settings_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/settings.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/settings.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_otlp",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "settings_test",
+    crate = ":otlp_settings_it",
+)

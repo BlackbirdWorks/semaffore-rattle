@@ -1,0 +1,155 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sr_http1",
+    const_eval = True,
+    crate_edition = "2021",
+    deps = ["@rattle//library/std"],
+)
+
+rattle_library(
+    name = "http1_fuzz_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/fuzz.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/fuzz.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_http1",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "fuzz_test",
+    crate = ":http1_fuzz_it",
+)
+
+rattle_library(
+    name = "http1_limits_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/limits.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/limits.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_http1",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "limits_test",
+    crate = ":http1_limits_it",
+)
+
+rattle_library(
+    name = "http1_request_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/request.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/request.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_http1",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "request_test",
+    crate = ":http1_request_it",
+)
+
+rattle_library(
+    name = "http1_response_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/response.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/response.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_http1",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "response_test",
+    crate = ":http1_response_it",
+)
+
+rattle_library(
+    name = "http1_smuggling_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/smuggling.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/smuggling.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_http1",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "smuggling_test",
+    crate = ":http1_smuggling_it",
+)
+
+rattle_library(
+    name = "http1_text_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/text.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/text.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_http1",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "text_test",
+    crate = ":http1_text_it",
+)
+
+rattle_library(
+    name = "http1_write_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/write.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/write.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_http1",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "write_test",
+    crate = ":http1_write_it",
+)

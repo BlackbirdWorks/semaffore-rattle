@@ -3,11 +3,13 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod fixtures;
+
 use std::fmt::Write;
 
 use sr_yaml::{Mark, Parser, Tokens};
 
-const FIXTURES: &[(&str, &[u8], &str)] = include!("fixtures/list.rs");
+use fixtures::fixtures;
 
 fn at(mark: Mark) -> String {
     format!("{}:{}:{}", mark.index, mark.line, mark.column)
@@ -49,7 +51,8 @@ fn dump(input: &[u8]) -> String {
 
 #[test]
 fn every_fixture_reads_as_libyaml_reads_it() {
-    let wrong: Vec<&str> = FIXTURES
+    let fixtures = fixtures();
+    let wrong: Vec<&str> = fixtures
         .iter()
         .filter(|(_, input, want)| dump(input) != *want)
         .map(|(name, _, _)| *name)
@@ -58,6 +61,6 @@ fn every_fixture_reads_as_libyaml_reads_it() {
         wrong.is_empty(),
         "{} of {} fixtures differ: {wrong:?}",
         wrong.len(),
-        FIXTURES.len()
+        fixtures.len()
     );
 }

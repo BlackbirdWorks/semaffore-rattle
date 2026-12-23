@@ -1,0 +1,661 @@
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @13838:335:6 13842:335:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @13844:335:12 13850:335:18
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @13857:336:6 13867:336:16
+MappingStart { anchor: None, tag: None, style: Block } @13877:337:8 13877:337:8
+Scalar { anchor: None, tag: None, value: "errorCode", style: Plain } @13877:337:8 13886:337:17
+MappingStart { anchor: None, tag: None, style: Block } @13898:338:10 13898:338:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @13898:338:10 13902:338:14
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @13904:338:16 13910:338:22
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @13921:339:10 13932:339:21
+Scalar { anchor: None, tag: None, value: "An error code specific to the bulk evaluation error. See \nhttps://openfeature.dev/specification/types#error-code for error code definitions.\n", style: Literal } @13934:339:23 14101:342:0
+Scalar { anchor: None, tag: None, value: "example", style: Plain } @14111:342:10 14118:342:17
+Scalar { anchor: None, tag: None, value: "INVALID_CONTEXT", style: Plain } @14120:342:19 14135:342:34
+MappingEnd @14144:343:8 14144:343:8
+Scalar { anchor: None, tag: None, value: "errorDetails", style: Plain } @14144:343:8 14156:343:20
+MappingStart { anchor: None, tag: None, style: Block } @14168:344:10 14168:344:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @14168:344:10 14172:344:14
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @14174:344:16 14180:344:22
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @14191:345:10 14202:345:21
+Scalar { anchor: None, tag: None, value: "Optional error details description for logging or debugging purposes", style: Plain } @14204:345:23 14272:345:91
+Scalar { anchor: None, tag: None, value: "example", style: Plain } @14283:346:10 14290:346:17
+Scalar { anchor: None, tag: None, value: "Context property 'plan' must be a string", style: DoubleQuoted } @14292:346:19 14334:346:61
+MappingEnd @14341:347:6 14341:347:6
+MappingEnd @14341:347:6 14341:347:6
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @14341:347:6 14349:347:14
+SequenceStart { anchor: None, tag: None, style: Block } @14359:348:8 14359:348:8
+Scalar { anchor: None, tag: None, value: "errorCode", style: Plain } @14361:348:10 14370:348:19
+SequenceEnd @14375:349:4 14375:349:4
+MappingEnd @14375:349:4 14375:349:4
+Scalar { anchor: None, tag: None, value: "evaluationRequest", style: Plain } @14375:349:4 14392:349:21
+MappingStart { anchor: None, tag: None, style: Block } @14400:350:6 14400:350:6
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @14400:350:6 14411:350:17
+Scalar { anchor: None, tag: None, value: "Request body for single feature flag evaluation. Contains the evaluation context that will be \nused to evaluate the feature flag.\n", style: Literal } @14413:350:19 14561:353:0
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @14567:353:6 14571:353:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @14573:353:12 14579:353:18
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @14586:354:6 14594:354:14
+SequenceStart { anchor: None, tag: None, style: Block } @14604:355:8 14604:355:8
+Scalar { anchor: None, tag: None, value: "context", style: Plain } @14606:355:10 14613:355:17
+SequenceEnd @14620:356:6 14620:356:6
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @14620:356:6 14630:356:16
+MappingStart { anchor: None, tag: None, style: Block } @14640:357:8 14640:357:8
+Scalar { anchor: None, tag: None, value: "context", style: Plain } @14640:357:8 14647:357:15
+MappingStart { anchor: None, tag: None, style: Block } @14659:358:10 14659:358:10
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @14659:358:10 14663:358:14
+Scalar { anchor: None, tag: None, value: "#/components/schemas/context", style: DoubleQuoted } @14665:358:16 14695:358:46
+MappingEnd @14700:359:4 14700:359:4
+MappingEnd @14700:359:4 14700:359:4
+MappingEnd @14700:359:4 14700:359:4
+Scalar { anchor: None, tag: None, value: "serverEvaluationSuccess", style: Plain } @14700:359:4 14723:359:27
+MappingStart { anchor: None, tag: None, style: Block } @14731:360:6 14731:360:6
+Scalar { anchor: None, tag: None, value: "allOf", style: Plain } @14731:360:6 14736:360:11
+SequenceStart { anchor: None, tag: None, style: Block } @14746:361:8 14746:361:8
+MappingStart { anchor: None, tag: None, style: Block } @14748:361:10 14748:361:10
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @14748:361:10 14752:361:14
+Scalar { anchor: None, tag: None, value: "#/components/schemas/evaluationSuccess", style: DoubleQuoted } @14754:361:16 14794:361:56
+MappingEnd @14799:362:4 14799:362:4
+SequenceEnd @14799:362:4 14799:362:4
+MappingEnd @14799:362:4 14799:362:4
+Scalar { anchor: None, tag: None, value: "eventStream", style: Plain } @14799:362:4 14810:362:15
+MappingStart { anchor: None, tag: None, style: Block } @14818:363:6 14818:363:6
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @14818:363:6 14829:363:17
+Scalar { anchor: None, tag: None, value: "A real-time change notification connection endpoint. The `type` field\nidentifies the push mechanism; currently only `sse` is defined. Providers\nmust ignore entries with unknown types for forward compatibility.\nExactly one of `url` or `endpoint` must be provided.\n", style: Literal } @14831:363:19 15128:368:0
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @15134:368:6 15138:368:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @15140:368:12 15146:368:18
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @15153:369:6 15161:369:14
+SequenceStart { anchor: None, tag: None, style: Block } @15171:370:8 15171:370:8
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @15173:370:10 15177:370:14
+SequenceEnd @15184:371:6 15184:371:6
+Scalar { anchor: None, tag: None, value: "oneOf", style: Plain } @15184:371:6 15189:371:11
+SequenceStart { anchor: None, tag: None, style: Block } @15199:372:8 15199:372:8
+MappingStart { anchor: None, tag: None, style: Block } @15201:372:10 15201:372:10
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @15201:372:10 15209:372:18
+SequenceStart { anchor: None, tag: None, style: Block } @15223:373:12 15223:373:12
+Scalar { anchor: None, tag: None, value: "url", style: Plain } @15225:373:14 15228:373:17
+SequenceEnd @15239:374:10 15239:374:10
+Scalar { anchor: None, tag: None, value: "not", style: Plain } @15239:374:10 15242:374:13
+MappingStart { anchor: None, tag: None, style: Block } @15256:375:12 15256:375:12
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @15256:375:12 15264:375:20
+SequenceStart { anchor: None, tag: None, style: Block } @15280:376:14 15280:376:14
+Scalar { anchor: None, tag: None, value: "endpoint", style: Plain } @15282:376:16 15290:376:24
+SequenceEnd @15299:377:8 15299:377:8
+MappingEnd @15299:377:8 15299:377:8
+MappingEnd @15299:377:8 15299:377:8
+MappingStart { anchor: None, tag: None, style: Block } @15301:377:10 15301:377:10
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @15301:377:10 15309:377:18
+SequenceStart { anchor: None, tag: None, style: Block } @15323:378:12 15323:378:12
+Scalar { anchor: None, tag: None, value: "endpoint", style: Plain } @15325:378:14 15333:378:22
+SequenceEnd @15344:379:10 15344:379:10
+Scalar { anchor: None, tag: None, value: "not", style: Plain } @15344:379:10 15347:379:13
+MappingStart { anchor: None, tag: None, style: Block } @15361:380:12 15361:380:12
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @15361:380:12 15369:380:20
+SequenceStart { anchor: None, tag: None, style: Block } @15385:381:14 15385:381:14
+Scalar { anchor: None, tag: None, value: "url", style: Plain } @15387:381:16 15390:381:19
+SequenceEnd @15397:382:6 15397:382:6
+MappingEnd @15397:382:6 15397:382:6
+MappingEnd @15397:382:6 15397:382:6
+SequenceEnd @15397:382:6 15397:382:6
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @15397:382:6 15407:382:16
+MappingStart { anchor: None, tag: None, style: Block } @15417:383:8 15417:383:8
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @15417:383:8 15421:383:12
+MappingStart { anchor: None, tag: None, style: Block } @15433:384:10 15433:384:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @15433:384:10 15437:384:14
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @15439:384:16 15445:384:22
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @15456:385:10 15467:385:21
+Scalar { anchor: None, tag: None, value: "The connection type identifying the push mechanism to use.\nCurrently only `sse` is defined. Providers must ignore entries\nwith unknown types for forward compatibility.\n", style: Literal } @15469:385:23 15675:389:0
+Scalar { anchor: None, tag: None, value: "example", style: Plain } @15685:389:10 15692:389:17
+Scalar { anchor: None, tag: None, value: "sse", style: DoubleQuoted } @15694:389:19 15699:389:24
+MappingEnd @15708:390:8 15708:390:8
+Scalar { anchor: None, tag: None, value: "url", style: Plain } @15708:390:8 15711:390:11
+MappingStart { anchor: None, tag: None, style: Block } @15723:391:10 15723:391:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @15723:391:10 15727:391:14
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @15729:391:16 15735:391:22
+Scalar { anchor: None, tag: None, value: "format", style: Plain } @15746:392:10 15752:392:16
+Scalar { anchor: None, tag: None, value: "uri", style: Plain } @15754:392:18 15757:392:21
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @15768:393:10 15779:393:21
+Scalar { anchor: None, tag: None, value: "The endpoint URL the client should connect to for real-time\nflag change notifications. This is the default representation and\nis opaque to the provider. The URL may include authentication tokens,\nchannel identifiers, or other query parameters as needed by the\nvendor's infrastructure. Implementations must treat this value as\nsensitive and must not log or persist the full URL including its\nquery string.\n", style: Literal } @15781:393:23 16272:401:0
+Scalar { anchor: None, tag: None, value: "example", style: Plain } @16282:401:10 16289:401:17
+Scalar { anchor: None, tag: None, value: "https://sse.example.com/event-stream?channels=env_abc123_v1", style: DoubleQuoted } @16291:401:19 16352:401:80
+MappingEnd @16361:402:8 16361:402:8
+Scalar { anchor: None, tag: None, value: "endpoint", style: Plain } @16361:402:8 16369:402:16
+MappingStart { anchor: None, tag: None, style: Block } @16381:403:10 16381:403:10
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @16381:403:10 16385:403:14
+Scalar { anchor: None, tag: None, value: "#/components/schemas/eventStreamEndpoint", style: DoubleQuoted } @16387:403:16 16429:403:58
+MappingEnd @16438:404:8 16438:404:8
+Scalar { anchor: None, tag: None, value: "inactivityDelaySec", style: Plain } @16438:404:8 16456:404:26
+MappingStart { anchor: None, tag: None, style: Block } @16468:405:10 16468:405:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @16468:405:10 16472:405:14
+Scalar { anchor: None, tag: None, value: "integer", style: Plain } @16474:405:16 16481:405:23
+Scalar { anchor: None, tag: None, value: "minimum", style: Plain } @16492:406:10 16499:406:17
+Scalar { anchor: None, tag: None, value: "1", style: Plain } @16501:406:19 16502:406:20
+Scalar { anchor: None, tag: None, value: "default", style: Plain } @16513:407:10 16520:407:17
+Scalar { anchor: None, tag: None, value: "120", style: Plain } @16522:407:19 16525:407:22
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @16536:408:10 16547:408:21
+Scalar { anchor: None, tag: None, value: "Number of seconds of client inactivity (e.g., browser tab hidden,\nmobile app backgrounded) after which the connection should be closed\nto conserve resources. The client must reconnect and perform a full\nunconditional re-fetch when activity resumes. When determining the\neffective inactivity timeout, providers should use a client-side\noverride if configured; otherwise use this value when present;\notherwise default to 120 seconds.\n", style: Literal } @16549:408:23 17067:416:0
+Scalar { anchor: None, tag: None, value: "example", style: Plain } @17077:416:10 17084:416:17
+Scalar { anchor: None, tag: None, value: "120", style: Plain } @17086:416:19 17089:416:22
+MappingEnd @17094:417:4 17094:417:4
+MappingEnd @17094:417:4 17094:417:4
+MappingEnd @17094:417:4 17094:417:4
+Scalar { anchor: None, tag: None, value: "eventStreamEndpoint", style: Plain } @17094:417:4 17113:417:23
+MappingStart { anchor: None, tag: None, style: Block } @17121:418:6 17121:418:6
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @17121:418:6 17125:418:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @17127:418:12 17133:418:18
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @17140:419:6 17148:419:14
+SequenceStart { anchor: None, tag: None, style: Block } @17158:420:8 17158:420:8
+Scalar { anchor: None, tag: None, value: "requestUri", style: Plain } @17160:420:10 17170:420:20
+SequenceEnd @17177:421:6 17177:421:6
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @17177:421:6 17188:421:17
+Scalar { anchor: None, tag: None, value: "Structured endpoint components for deployments that need to override\nthe origin cleanly while preserving the request target. When present,\nproviders construct the connection URL as `origin + requestUri`. If\n`origin` is absent, providers should use their configured OFREP base\nURL origin.\n", style: Literal } @17190:421:19 17520:427:0
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @17526:427:6 17536:427:16
+MappingStart { anchor: None, tag: None, style: Block } @17546:428:8 17546:428:8
+Scalar { anchor: None, tag: None, value: "origin", style: Plain } @17546:428:8 17552:428:14
+MappingStart { anchor: None, tag: None, style: Block } @17564:429:10 17564:429:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @17564:429:10 17568:429:14
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @17570:429:16 17576:429:22
+Scalar { anchor: None, tag: None, value: "format", style: Plain } @17587:430:10 17593:430:16
+Scalar { anchor: None, tag: None, value: "uri", style: Plain } @17595:430:18 17598:430:21
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @17609:431:10 17620:431:21
+Scalar { anchor: None, tag: None, value: "The scheme + host + optional port portion of the endpoint URL.\nIf absent, providers should use their configured OFREP base URL origin.\n", style: Literal } @17622:431:23 17783:434:0
+Scalar { anchor: None, tag: None, value: "example", style: Plain } @17793:434:10 17800:434:17
+Scalar { anchor: None, tag: None, value: "https://sse.example.com", style: DoubleQuoted } @17802:434:19 17827:434:44
+MappingEnd @17836:435:8 17836:435:8
+Scalar { anchor: None, tag: None, value: "requestUri", style: Plain } @17836:435:8 17846:435:18
+MappingStart { anchor: None, tag: None, style: Block } @17858:436:10 17858:436:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @17858:436:10 17862:436:14
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @17864:436:16 17870:436:22
+Scalar { anchor: None, tag: None, value: "pattern", style: Plain } @17881:437:10 17888:437:17
+Scalar { anchor: None, tag: None, value: "^/", style: DoubleQuoted } @17890:437:19 17894:437:23
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @17905:438:10 17916:438:21
+Scalar { anchor: None, tag: None, value: "The path + query portion of the endpoint URL. Must start with `/`.\n", style: Literal } @17918:438:23 17999:440:0
+Scalar { anchor: None, tag: None, value: "example", style: Plain } @18009:440:10 18016:440:17
+Scalar { anchor: None, tag: None, value: "/event-stream?channels=env_abc123_v1", style: DoubleQuoted } @18018:440:19 18056:440:57
+MappingEnd @18061:441:4 18061:441:4
+MappingEnd @18061:441:4 18061:441:4
+MappingEnd @18061:441:4 18061:441:4
+Scalar { anchor: None, tag: None, value: "sseEvent", style: Plain } @18061:441:4 18069:441:12
+MappingStart { anchor: None, tag: None, style: Block } @18077:442:6 18077:442:6
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @18077:442:6 18088:442:17
+Scalar { anchor: None, tag: None, value: "Schema for a single Server-Sent Event in the flag configuration change\nnotification stream. The `data` field contains a JSON-encoded payload\nthat providers must parse to determine the event type and any metadata.\n", style: Literal } @18090:442:19 18329:446:0
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @18335:446:6 18339:446:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @18341:446:12 18347:446:18
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @18354:447:6 18362:447:14
+SequenceStart { anchor: None, tag: None, style: Block } @18372:448:8 18372:448:8
+Scalar { anchor: None, tag: None, value: "data", style: Plain } @18374:448:10 18378:448:14
+SequenceEnd @18385:449:6 18385:449:6
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @18385:449:6 18395:449:16
+MappingStart { anchor: None, tag: None, style: Block } @18405:450:8 18405:450:8
+Scalar { anchor: None, tag: None, value: "data", style: Plain } @18405:450:8 18409:450:12
+MappingStart { anchor: None, tag: None, style: Block } @18421:451:10 18421:451:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @18421:451:10 18425:451:14
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @18427:451:16 18433:451:22
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @18444:452:10 18455:452:21
+Scalar { anchor: None, tag: None, value: "JSON-encoded event payload. Providers must parse this string as JSON\nand inspect the `type` field to determine behavior.\n", style: Literal } @18457:452:23 18604:455:0
+Scalar { anchor: None, tag: None, value: "contentMediaType", style: Plain } @18614:455:10 18630:455:26
+Scalar { anchor: None, tag: None, value: "application/json", style: Plain } @18632:455:28 18648:455:44
+Scalar { anchor: None, tag: None, value: "contentSchema", style: Plain } @18659:456:10 18672:456:23
+MappingStart { anchor: None, tag: None, style: Block } @18686:457:12 18686:457:12
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @18686:457:12 18690:457:16
+Scalar { anchor: None, tag: None, value: "#/components/schemas/sseEventData", style: DoubleQuoted } @18692:457:18 18727:457:53
+MappingEnd @18736:458:8 18736:458:8
+MappingEnd @18736:458:8 18736:458:8
+Scalar { anchor: None, tag: None, value: "event", style: Plain } @18736:458:8 18741:458:13
+MappingStart { anchor: None, tag: None, style: Block } @18753:459:10 18753:459:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @18753:459:10 18757:459:14
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @18759:459:16 18765:459:22
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @18776:460:10 18787:460:21
+Scalar { anchor: None, tag: None, value: "The SSE event type. Always `message` for OFREP events. Providers\nmust inspect `data.type` rather than this field for event routing.\n", style: Literal } @18789:460:23 18947:463:0
+Scalar { anchor: None, tag: None, value: "example", style: Plain } @18957:463:10 18964:463:17
+Scalar { anchor: None, tag: None, value: "message", style: DoubleQuoted } @18966:463:19 18975:463:28
+MappingEnd @18984:464:8 18984:464:8
+Scalar { anchor: None, tag: None, value: "id", style: Plain } @18984:464:8 18986:464:10
+MappingStart { anchor: None, tag: None, style: Block } @18998:465:10 18998:465:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @18998:465:10 19002:465:14
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @19004:465:16 19010:465:22
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @19021:466:10 19032:466:21
+Scalar { anchor: None, tag: None, value: "Event identifier used by SSE clients for resume semantics via\n`Last-Event-ID`.\n", style: Literal } @19034:466:23 19139:469:0
+Scalar { anchor: None, tag: None, value: "example", style: Plain } @19149:469:10 19156:469:17
+Scalar { anchor: None, tag: None, value: "evt-1234", style: DoubleQuoted } @19158:469:19 19168:469:29
+MappingEnd @19177:470:8 19177:470:8
+Scalar { anchor: None, tag: None, value: "retry", style: Plain } @19177:470:8 19182:470:13
+MappingStart { anchor: None, tag: None, style: Block } @19194:471:10 19194:471:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @19194:471:10 19198:471:14
+Scalar { anchor: None, tag: None, value: "integer", style: Plain } @19200:471:16 19207:471:23
+Scalar { anchor: None, tag: None, value: "minimum", style: Plain } @19218:472:10 19225:472:17
+Scalar { anchor: None, tag: None, value: "0", style: Plain } @19227:472:19 19228:472:20
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @19239:473:10 19250:473:21
+Scalar { anchor: None, tag: None, value: "Reconnection time in milliseconds suggested by the server.\n", style: Literal } @19252:473:23 19325:475:0
+MappingEnd @19329:475:4 19329:475:4
+MappingEnd @19329:475:4 19329:475:4
+MappingEnd @19329:475:4 19329:475:4
+Scalar { anchor: None, tag: None, value: "sseEventData", style: Plain } @19329:475:4 19341:475:16
+MappingStart { anchor: None, tag: None, style: Block } @19349:476:6 19349:476:6
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @19349:476:6 19360:476:17
+Scalar { anchor: None, tag: None, value: "JSON payload inside the event `data` field. The `type` field determines\nthe event semantics. Providers must handle `refetchEvaluation` and\nignore unknown values for forward compatibility.\n", style: Literal } @19362:476:19 19576:480:0
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @19582:480:6 19586:480:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @19588:480:12 19594:480:18
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @19601:481:6 19609:481:14
+SequenceStart { anchor: None, tag: None, style: Block } @19619:482:8 19619:482:8
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @19621:482:10 19625:482:14
+SequenceEnd @19632:483:6 19632:483:6
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @19632:483:6 19642:483:16
+MappingStart { anchor: None, tag: None, style: Block } @19652:484:8 19652:484:8
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @19652:484:8 19656:484:12
+MappingStart { anchor: None, tag: None, style: Block } @19668:485:10 19668:485:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @19668:485:10 19672:485:14
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @19674:485:16 19680:485:22
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @19691:486:10 19702:486:21
+Scalar { anchor: None, tag: None, value: "The OFREP event type. Currently only `refetchEvaluation` is defined.\nProviders must ignore unknown values for forward compatibility.\n", style: Literal } @19704:486:23 19863:489:0
+Scalar { anchor: None, tag: None, value: "example", style: Plain } @19873:489:10 19880:489:17
+Scalar { anchor: None, tag: None, value: "refetchEvaluation", style: DoubleQuoted } @19882:489:19 19901:489:38
+MappingEnd @19910:490:8 19910:490:8
+Scalar { anchor: None, tag: None, value: "etag", style: Plain } @19910:490:8 19914:490:12
+MappingStart { anchor: None, tag: None, style: Block } @19926:491:10 19926:491:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @19926:491:10 19930:491:14
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @19932:491:16 19938:491:22
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @19949:492:10 19960:492:21
+Scalar { anchor: None, tag: None, value: "Latest flag configuration cache validation token. If present,\nproviders should include it as the `flagConfigEtag` query parameter\non the re-fetch request.\n", style: Literal } @19962:492:23 20155:496:0
+Scalar { anchor: None, tag: None, value: "example", style: Plain } @20165:496:10 20172:496:17
+Scalar { anchor: None, tag: None, value: "abc123", style: Plain } @20174:496:19 20180:496:25
+MappingEnd @20189:497:8 20189:497:8
+Scalar { anchor: None, tag: None, value: "lastModified", style: Plain } @20189:497:8 20201:497:20
+MappingStart { anchor: None, tag: None, style: Block } @20213:498:10 20213:498:10
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @20213:498:10 20224:498:21
+Scalar { anchor: None, tag: None, value: "Latest flag configuration timestamp. Supports Unix timestamp in\nseconds (recommended) or an ISO 8601 date-time string.\nIf present, providers should include it as the `flagConfigLastModified`\nquery parameter on the re-fetch request.\n", style: Literal } @20226:498:23 20508:503:0
+Scalar { anchor: None, tag: None, value: "oneOf", style: Plain } @20518:503:10 20523:503:15
+SequenceStart { anchor: None, tag: None, style: Block } @20537:504:12 20537:504:12
+MappingStart { anchor: None, tag: None, style: Block } @20539:504:14 20539:504:14
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @20539:504:14 20543:504:18
+Scalar { anchor: None, tag: None, value: "integer", style: Plain } @20545:504:20 20552:504:27
+Scalar { anchor: None, tag: None, value: "minimum", style: Plain } @20567:505:14 20574:505:21
+Scalar { anchor: None, tag: None, value: "0", style: Plain } @20576:505:23 20577:505:24
+MappingEnd @20590:506:12 20590:506:12
+MappingStart { anchor: None, tag: None, style: Block } @20592:506:14 20592:506:14
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @20592:506:14 20596:506:18
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @20598:506:20 20604:506:26
+Scalar { anchor: None, tag: None, value: "format", style: Plain } @20619:507:14 20625:507:20
+Scalar { anchor: None, tag: None, value: "date-time", style: Plain } @20627:507:22 20636:507:31
+MappingEnd @20647:508:10 20647:508:10
+SequenceEnd @20647:508:10 20647:508:10
+Scalar { anchor: None, tag: None, value: "example", style: Plain } @20647:508:10 20654:508:17
+Scalar { anchor: None, tag: None, value: "1771622898", style: Plain } @20656:508:19 20666:508:29
+MappingEnd @20671:509:4 20671:509:4
+MappingEnd @20671:509:4 20671:509:4
+MappingEnd @20671:509:4 20671:509:4
+Scalar { anchor: None, tag: None, value: "evaluationSuccess", style: Plain } @20671:509:4 20688:509:21
+MappingStart { anchor: None, tag: None, style: Block } @20696:510:6 20696:510:6
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @20696:510:6 20707:510:17
+Scalar { anchor: None, tag: None, value: "Successful feature flag evaluation response. The value property is present \nfor all flag types except `codeDefaultFlag`, which indicates the provider should use the \ncode default value.\n", style: Literal } @20709:510:19 20921:514:0
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @20927:514:6 20931:514:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @20933:514:12 20939:514:18
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @20946:515:6 20954:515:14
+SequenceStart { anchor: None, tag: None, style: Block } @20964:516:8 20964:516:8
+Scalar { anchor: None, tag: None, value: "key", style: Plain } @20966:516:10 20969:516:13
+Scalar { anchor: None, tag: None, value: "reason", style: Plain } @20980:517:10 20986:517:16
+SequenceEnd @20993:518:6 20993:518:6
+Scalar { anchor: None, tag: None, value: "allOf", style: Plain } @20993:518:6 20998:518:11
+SequenceStart { anchor: None, tag: None, style: Block } @21008:519:8 21008:519:8
+MappingStart { anchor: None, tag: None, style: Block } @21010:519:10 21010:519:10
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @21010:519:10 21020:519:20
+MappingStart { anchor: None, tag: None, style: Block } @21034:520:12 21034:520:12
+Scalar { anchor: None, tag: None, value: "key", style: Plain } @21034:520:12 21037:520:15
+MappingStart { anchor: None, tag: None, style: Block } @21053:521:14 21053:521:14
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @21053:521:14 21057:521:18
+Scalar { anchor: None, tag: None, value: "#/components/schemas/key", style: DoubleQuoted } @21059:521:20 21085:521:46
+MappingEnd @21098:522:12 21098:522:12
+Scalar { anchor: None, tag: None, value: "reason", style: Plain } @21098:522:12 21104:522:18
+MappingStart { anchor: None, tag: None, style: Block } @21120:523:14 21120:523:14
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @21120:523:14 21124:523:18
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @21126:523:20 21132:523:26
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @21147:524:14 21158:524:25
+Scalar { anchor: None, tag: None, value: "An OpenFeature reason code indicating why the flag was evaluated to this value. \nSee https://openfeature.dev/specification/types/#resolution-reason for reason code definitions.\n", style: Literal } @21160:524:27 21371:527:0
+Scalar { anchor: None, tag: None, value: "enum", style: Plain } @21385:527:14 21389:527:18
+SequenceStart { anchor: None, tag: None, style: Flow } @21391:527:20 21392:527:21
+Scalar { anchor: None, tag: None, value: "STATIC", style: Plain } @21392:527:21 21398:527:27
+Scalar { anchor: None, tag: None, value: "TARGETING_MATCH", style: Plain } @21400:527:29 21415:527:44
+Scalar { anchor: None, tag: None, value: "SPLIT", style: Plain } @21417:527:46 21422:527:51
+Scalar { anchor: None, tag: None, value: "DISABLED", style: Plain } @21424:527:53 21432:527:61
+Scalar { anchor: None, tag: None, value: "UNKNOWN", style: Plain } @21434:527:63 21441:527:70
+SequenceEnd @21441:527:70 21442:527:71
+MappingEnd @21455:528:12 21455:528:12
+Scalar { anchor: None, tag: None, value: "variant", style: Plain } @21455:528:12 21462:528:19
+MappingStart { anchor: None, tag: None, style: Block } @21478:529:14 21478:529:14
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @21478:529:14 21482:529:18
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @21484:529:20 21490:529:26
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @21505:530:14 21516:530:25
+Scalar { anchor: None, tag: None, value: "Variant identifier for the evaluated feature flag value. Represents a specific variation \nor configuration of the feature flag.\n", style: Literal } @21518:530:27 21680:533:0
+MappingEnd @21692:533:12 21692:533:12
+Scalar { anchor: None, tag: None, value: "metadata", style: Plain } @21692:533:12 21700:533:20
+MappingStart { anchor: None, tag: None, style: Block } @21716:534:14 21716:534:14
+Scalar { anchor: None, tag: None, value: "allOf", style: Plain } @21716:534:14 21721:534:19
+SequenceStart { anchor: None, tag: None, style: Block } @21739:535:16 21739:535:16
+MappingStart { anchor: None, tag: None, style: Block } @21741:535:18 21741:535:18
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @21741:535:18 21745:535:22
+Scalar { anchor: None, tag: None, value: "#/components/schemas/metadata", style: DoubleQuoted } @21747:535:24 21778:535:55
+MappingEnd @21795:536:16 21795:536:16
+MappingStart { anchor: None, tag: None, style: Block } @21797:536:18 21797:536:18
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @21797:536:18 21801:536:22
+Scalar { anchor: None, tag: None, value: "#/components/schemas/flagMetadataDescription", style: DoubleQuoted } @21803:536:24 21849:536:70
+MappingEnd @21866:537:16 21866:537:16
+MappingStart { anchor: None, tag: None, style: Block } @21868:537:18 21868:537:18
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @21868:537:18 21872:537:22
+Scalar { anchor: None, tag: None, value: "#/components/schemas/flagMetadataExamples", style: DoubleQuoted } @21874:537:24 21917:537:67
+MappingEnd @21926:538:8 21926:538:8
+SequenceEnd @21926:538:8 21926:538:8
+MappingEnd @21926:538:8 21926:538:8
+MappingEnd @21926:538:8 21926:538:8
+MappingEnd @21926:538:8 21926:538:8
+MappingStart { anchor: None, tag: None, style: Block } @21928:538:10 21928:538:10
+Scalar { anchor: None, tag: None, value: "oneOf", style: Plain } @21928:538:10 21933:538:15
+SequenceStart { anchor: None, tag: None, style: Block } @21947:539:12 21947:539:12
+MappingStart { anchor: None, tag: None, style: Block } @21949:539:14 21949:539:14
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @21949:539:14 21953:539:18
+Scalar { anchor: None, tag: None, value: "#/components/schemas/booleanFlag", style: DoubleQuoted } @21955:539:20 21989:539:54
+MappingEnd @22002:540:12 22002:540:12
+MappingStart { anchor: None, tag: None, style: Block } @22004:540:14 22004:540:14
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @22004:540:14 22008:540:18
+Scalar { anchor: None, tag: None, value: "#/components/schemas/stringFlag", style: DoubleQuoted } @22010:540:20 22043:540:53
+MappingEnd @22056:541:12 22056:541:12
+MappingStart { anchor: None, tag: None, style: Block } @22058:541:14 22058:541:14
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @22058:541:14 22062:541:18
+Scalar { anchor: None, tag: None, value: "#/components/schemas/integerFlag", style: DoubleQuoted } @22064:541:20 22098:541:54
+MappingEnd @22111:542:12 22111:542:12
+MappingStart { anchor: None, tag: None, style: Block } @22113:542:14 22113:542:14
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @22113:542:14 22117:542:18
+Scalar { anchor: None, tag: None, value: "#/components/schemas/floatFlag", style: DoubleQuoted } @22119:542:20 22151:542:52
+MappingEnd @22164:543:12 22164:543:12
+MappingStart { anchor: None, tag: None, style: Block } @22166:543:14 22166:543:14
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @22166:543:14 22170:543:18
+Scalar { anchor: None, tag: None, value: "#/components/schemas/objectFlag", style: DoubleQuoted } @22172:543:20 22205:543:53
+MappingEnd @22218:544:12 22218:544:12
+MappingStart { anchor: None, tag: None, style: Block } @22220:544:14 22220:544:14
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @22220:544:14 22224:544:18
+Scalar { anchor: None, tag: None, value: "#/components/schemas/codeDefaultFlag", style: DoubleQuoted } @22226:544:20 22264:544:58
+MappingEnd @22269:545:4 22269:545:4
+SequenceEnd @22269:545:4 22269:545:4
+MappingEnd @22269:545:4 22269:545:4
+SequenceEnd @22269:545:4 22269:545:4
+MappingEnd @22269:545:4 22269:545:4
+Scalar { anchor: None, tag: None, value: "evaluationFailure", style: Plain } @22269:545:4 22286:545:21
+MappingStart { anchor: None, tag: None, style: Block } @22294:546:6 22294:546:6
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @22294:546:6 22305:546:17
+Scalar { anchor: None, tag: None, value: "Feature flag evaluation failure response. Returned when a feature flag evaluation fails, such as when \nthe context is invalid, required targeting keys are missing, or parsing errors occur. \n", style: Literal } @22307:546:19 22515:549:0
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @22521:549:6 22525:549:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @22527:549:12 22533:549:18
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @22540:550:6 22550:550:16
+MappingStart { anchor: None, tag: None, style: Block } @22560:551:8 22560:551:8
+Scalar { anchor: None, tag: None, value: "key", style: Plain } @22560:551:8 22563:551:11
+MappingStart { anchor: None, tag: None, style: Block } @22575:552:10 22575:552:10
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @22575:552:10 22579:552:14
+Scalar { anchor: None, tag: None, value: "#/components/schemas/key", style: DoubleQuoted } @22581:552:16 22607:552:42
+MappingEnd @22616:553:8 22616:553:8
+Scalar { anchor: None, tag: None, value: "errorCode", style: Plain } @22616:553:8 22625:553:17
+MappingStart { anchor: None, tag: None, style: Block } @22637:554:10 22637:554:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @22637:554:10 22641:554:14
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @22643:554:16 22649:554:22
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @22660:555:10 22671:555:21
+Scalar { anchor: None, tag: None, value: "OpenFeature compatible error code indicating the type of error. See \nhttps://openfeature.dev/specification/types#error-code for error code definitions.\n", style: Literal } @22673:555:23 22851:558:0
+Scalar { anchor: None, tag: None, value: "enum", style: Plain } @22861:558:10 22865:558:14
+SequenceStart { anchor: None, tag: None, style: Flow } @22867:558:16 22868:558:17
+Scalar { anchor: None, tag: None, value: "PARSE_ERROR", style: Plain } @22868:558:17 22879:558:28
+Scalar { anchor: None, tag: None, value: "TARGETING_KEY_MISSING", style: Plain } @22881:558:30 22902:558:51
+Scalar { anchor: None, tag: None, value: "INVALID_CONTEXT", style: Plain } @22904:558:53 22919:558:68
+Scalar { anchor: None, tag: None, value: "GENERAL", style: Plain } @22921:558:70 22928:558:77
+SequenceEnd @22928:558:77 22929:558:78
+MappingEnd @22938:559:8 22938:559:8
+Scalar { anchor: None, tag: None, value: "errorDetails", style: Plain } @22938:559:8 22950:559:20
+MappingStart { anchor: None, tag: None, style: Block } @22962:560:10 22962:560:10
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @22962:560:10 22966:560:14
+Scalar { anchor: None, tag: None, value: "#/components/schemas/errorDetails", style: DoubleQuoted } @22968:560:16 23003:560:51
+MappingEnd @23012:561:8 23012:561:8
+Scalar { anchor: None, tag: None, value: "metadata", style: Plain } @23012:561:8 23020:561:16
+MappingStart { anchor: None, tag: None, style: Block } @23032:562:10 23032:562:10
+Scalar { anchor: None, tag: None, value: "allOf", style: Plain } @23032:562:10 23037:562:15
+SequenceStart { anchor: None, tag: None, style: Block } @23051:563:12 23051:563:12
+MappingStart { anchor: None, tag: None, style: Block } @23053:563:14 23053:563:14
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @23053:563:14 23057:563:18
+Scalar { anchor: None, tag: None, value: "#/components/schemas/metadata", style: DoubleQuoted } @23059:563:20 23090:563:51
+MappingEnd @23103:564:12 23103:564:12
+MappingStart { anchor: None, tag: None, style: Block } @23105:564:14 23105:564:14
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @23105:564:14 23109:564:18
+Scalar { anchor: None, tag: None, value: "#/components/schemas/flagMetadataDescription", style: DoubleQuoted } @23111:564:20 23157:564:66
+MappingEnd @23170:565:12 23170:565:12
+MappingStart { anchor: None, tag: None, style: Block } @23172:565:14 23172:565:14
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @23172:565:14 23176:565:18
+Scalar { anchor: None, tag: None, value: "#/components/schemas/flagMetadataExamples", style: DoubleQuoted } @23178:565:20 23221:565:63
+MappingEnd @23228:566:6 23228:566:6
+SequenceEnd @23228:566:6 23228:566:6
+MappingEnd @23228:566:6 23228:566:6
+MappingEnd @23228:566:6 23228:566:6
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @23228:566:6 23236:566:14
+SequenceStart { anchor: None, tag: None, style: Block } @23246:567:8 23246:567:8
+Scalar { anchor: None, tag: None, value: "key", style: Plain } @23248:567:10 23251:567:13
+Scalar { anchor: None, tag: None, value: "errorCode", style: Plain } @23262:568:10 23271:568:19
+SequenceEnd @23276:569:4 23276:569:4
+MappingEnd @23276:569:4 23276:569:4
+Scalar { anchor: None, tag: None, value: "flagNotFound", style: Plain } @23276:569:4 23288:569:16
+MappingStart { anchor: None, tag: None, style: Block } @23296:570:6 23296:570:6
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @23296:570:6 23307:570:17
+Scalar { anchor: None, tag: None, value: "Feature flag not found response. Returned when a requested feature flag key does not exist in the \nflag management system. This can be an expected response in certain flag management systems. \nThis is distinct from evaluation failures, which occur when a flag exists but cannot be evaluated.\n", style: Literal } @23309:570:19 23627:574:0
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @23633:574:6 23637:574:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @23639:574:12 23645:574:18
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @23652:575:6 23662:575:16
+MappingStart { anchor: None, tag: None, style: Block } @23672:576:8 23672:576:8
+Scalar { anchor: None, tag: None, value: "key", style: Plain } @23672:576:8 23675:576:11
+MappingStart { anchor: None, tag: None, style: Block } @23687:577:10 23687:577:10
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @23687:577:10 23691:577:14
+Scalar { anchor: None, tag: None, value: "#/components/schemas/key", style: DoubleQuoted } @23693:577:16 23719:577:42
+MappingEnd @23728:578:8 23728:578:8
+Scalar { anchor: None, tag: None, value: "errorCode", style: Plain } @23728:578:8 23737:578:17
+MappingStart { anchor: None, tag: None, style: Block } @23749:579:10 23749:579:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @23749:579:10 23753:579:14
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @23755:579:16 23761:579:22
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @23772:580:10 23783:580:21
+Scalar { anchor: None, tag: None, value: "Error code indicating the flag was not found", style: Plain } @23785:580:23 23829:580:67
+Scalar { anchor: None, tag: None, value: "enum", style: Plain } @23840:581:10 23844:581:14
+SequenceStart { anchor: None, tag: None, style: Flow } @23846:581:16 23847:581:17
+Scalar { anchor: None, tag: None, value: "FLAG_NOT_FOUND", style: Plain } @23847:581:17 23861:581:31
+SequenceEnd @23861:581:31 23862:581:32
+MappingEnd @23871:582:8 23871:582:8
+Scalar { anchor: None, tag: None, value: "errorDetails", style: Plain } @23871:582:8 23883:582:20
+MappingStart { anchor: None, tag: None, style: Block } @23895:583:10 23895:583:10
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @23895:583:10 23899:583:14
+Scalar { anchor: None, tag: None, value: "#/components/schemas/errorDetails", style: DoubleQuoted } @23901:583:16 23936:583:51
+MappingEnd @23945:584:8 23945:584:8
+Scalar { anchor: None, tag: None, value: "metadata", style: Plain } @23945:584:8 23953:584:16
+MappingStart { anchor: None, tag: None, style: Block } @23965:585:10 23965:585:10
+Scalar { anchor: None, tag: None, value: "allOf", style: Plain } @23965:585:10 23970:585:15
+SequenceStart { anchor: None, tag: None, style: Block } @23984:586:12 23984:586:12
+MappingStart { anchor: None, tag: None, style: Block } @23986:586:14 23986:586:14
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @23986:586:14 23990:586:18
+Scalar { anchor: None, tag: None, value: "#/components/schemas/metadata", style: DoubleQuoted } @23992:586:20 24023:586:51
+MappingEnd @24036:587:12 24036:587:12
+MappingStart { anchor: None, tag: None, style: Block } @24038:587:14 24038:587:14
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @24038:587:14 24042:587:18
+Scalar { anchor: None, tag: None, value: "#/components/schemas/flagMetadataDescription", style: DoubleQuoted } @24044:587:20 24090:587:66
+MappingEnd @24103:588:12 24103:588:12
+MappingStart { anchor: None, tag: None, style: Block } @24105:588:14 24105:588:14
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @24105:588:14 24109:588:18
+Scalar { anchor: None, tag: None, value: "#/components/schemas/flagMetadataExamples", style: DoubleQuoted } @24111:588:20 24154:588:63
+MappingEnd @24161:589:6 24161:589:6
+SequenceEnd @24161:589:6 24161:589:6
+MappingEnd @24161:589:6 24161:589:6
+MappingEnd @24161:589:6 24161:589:6
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @24161:589:6 24169:589:14
+SequenceStart { anchor: None, tag: None, style: Block } @24179:590:8 24179:590:8
+Scalar { anchor: None, tag: None, value: "key", style: Plain } @24181:590:10 24184:590:13
+Scalar { anchor: None, tag: None, value: "errorCode", style: Plain } @24195:591:10 24204:591:19
+SequenceEnd @24209:592:4 24209:592:4
+MappingEnd @24209:592:4 24209:592:4
+Scalar { anchor: None, tag: None, value: "generalErrorResponse", style: Plain } @24209:592:4 24229:592:24
+MappingStart { anchor: None, tag: None, style: Block } @24237:593:6 24237:593:6
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @24237:593:6 24248:593:17
+Scalar { anchor: None, tag: None, value: "General error response for unexpected server errors (500 status). Used when the \nserver encounters an internal error that prevents flag evaluation.\n", style: Literal } @24250:593:19 24416:596:0
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @24422:596:6 24426:596:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @24428:596:12 24434:596:18
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @24441:597:6 24451:597:16
+MappingStart { anchor: None, tag: None, style: Block } @24461:598:8 24461:598:8
+Scalar { anchor: None, tag: None, value: "errorDetails", style: Plain } @24461:598:8 24473:598:20
+MappingStart { anchor: None, tag: None, style: Block } @24485:599:10 24485:599:10
+Scalar { anchor: None, tag: None, value: "$ref", style: Plain } @24485:599:10 24489:599:14
+Scalar { anchor: None, tag: None, value: "#/components/schemas/errorDetails", style: DoubleQuoted } @24491:599:16 24526:599:51
+MappingEnd @24531:600:4 24531:600:4
+MappingEnd @24531:600:4 24531:600:4
+MappingEnd @24531:600:4 24531:600:4
+Scalar { anchor: None, tag: None, value: "key", style: Plain } @24531:600:4 24534:600:7
+MappingStart { anchor: None, tag: None, style: Block } @24542:601:6 24542:601:6
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @24542:601:6 24546:601:10
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @24548:601:12 24554:601:18
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @24561:602:6 24572:602:17
+Scalar { anchor: None, tag: None, value: "The unique identifier (key) of the feature flag. This is used to reference a specific \nflag in the flag management system.\n", style: Literal } @24574:602:19 24715:605:0
+Scalar { anchor: None, tag: None, value: "example", style: Plain } @24721:605:6 24728:605:13
+Scalar { anchor: None, tag: None, value: "discount-banner", style: Plain } @24730:605:15 24745:605:30
+MappingEnd @24750:606:4 24750:606:4
+Scalar { anchor: None, tag: None, value: "context", style: Plain } @24750:606:4 24757:606:11
+MappingStart { anchor: None, tag: None, style: Block } @24765:607:6 24765:607:6
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @24765:607:6 24769:607:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @24771:607:12 24777:607:18
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @24784:608:6 24795:608:17
+Scalar { anchor: None, tag: None, value: "Evaluation context containing information used to evaluate feature flags. The context\nmay include an optional `targetingKey` identifying the subject of the evaluation, along\nwith additional properties such as user attributes, session data, or request metadata\nthat can be used for targeting rules.\n", style: Literal } @24797:608:19 25129:613:0
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @25135:613:6 25145:613:16
+MappingStart { anchor: None, tag: None, style: Block } @25155:614:8 25155:614:8
+Scalar { anchor: None, tag: None, value: "targetingKey", style: Plain } @25155:614:8 25167:614:20
+MappingStart { anchor: None, tag: None, style: Block } @25179:615:10 25179:615:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @25179:615:10 25183:615:14
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @25185:615:16 25191:615:22
+MappingEnd @25198:616:6 25198:616:6
+MappingEnd @25198:616:6 25198:616:6
+Scalar { anchor: None, tag: None, value: "additionalProperties", style: Plain } @25198:616:6 25218:616:26
+Scalar { anchor: None, tag: None, value: "true", style: Plain } @25220:616:28 25224:616:32
+Scalar { anchor: None, tag: None, value: "example", style: Plain } @25231:617:6 25238:617:13
+MappingStart { anchor: None, tag: None, style: Block } @25248:618:8 25248:618:8
+Scalar { anchor: None, tag: None, value: "targetingKey", style: Plain } @25248:618:8 25260:618:20
+Scalar { anchor: None, tag: None, value: "user-123", style: Plain } @25262:618:22 25270:618:30
+Scalar { anchor: None, tag: None, value: "email", style: Plain } @25279:619:8 25284:619:13
+Scalar { anchor: None, tag: None, value: "user@example.com", style: Plain } @25286:619:15 25302:619:31
+Scalar { anchor: None, tag: None, value: "plan", style: Plain } @25311:620:8 25315:620:12
+Scalar { anchor: None, tag: None, value: "premium", style: Plain } @25317:620:14 25324:620:21
+Scalar { anchor: None, tag: None, value: "country", style: Plain } @25333:621:8 25340:621:15
+Scalar { anchor: None, tag: None, value: "CA", style: Plain } @25342:621:17 25344:621:19
+MappingEnd @25349:622:4 25349:622:4
+MappingEnd @25349:622:4 25349:622:4
+Scalar { anchor: None, tag: None, value: "booleanFlag", style: Plain } @25349:622:4 25360:622:15
+MappingStart { anchor: None, tag: None, style: Block } @25368:623:6 25368:623:6
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @25368:623:6 25379:623:17
+Scalar { anchor: None, tag: None, value: "A boolean typed flag value. Used for simple on/off feature flags.", style: Plain } @25381:623:19 25446:623:84
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @25453:624:6 25457:624:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @25459:624:12 25465:624:18
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @25472:625:6 25482:625:16
+MappingStart { anchor: None, tag: None, style: Block } @25492:626:8 25492:626:8
+Scalar { anchor: None, tag: None, value: "value", style: Plain } @25492:626:8 25497:626:13
+MappingStart { anchor: None, tag: None, style: Block } @25509:627:10 25509:627:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @25509:627:10 25513:627:14
+Scalar { anchor: None, tag: None, value: "boolean", style: Plain } @25515:627:16 25522:627:23
+MappingEnd @25529:628:6 25529:628:6
+MappingEnd @25529:628:6 25529:628:6
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @25529:628:6 25537:628:14
+SequenceStart { anchor: None, tag: None, style: Block } @25547:629:8 25547:629:8
+Scalar { anchor: None, tag: None, value: "value", style: Plain } @25549:629:10 25554:629:15
+SequenceEnd @25559:630:4 25559:630:4
+MappingEnd @25559:630:4 25559:630:4
+Scalar { anchor: None, tag: None, value: "stringFlag", style: Plain } @25559:630:4 25569:630:14
+MappingStart { anchor: None, tag: None, style: Block } @25577:631:6 25577:631:6
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @25577:631:6 25588:631:17
+Scalar { anchor: None, tag: None, value: "A string typed flag value.", style: Plain } @25590:631:19 25616:631:45
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @25623:632:6 25627:632:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @25629:632:12 25635:632:18
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @25642:633:6 25652:633:16
+MappingStart { anchor: None, tag: None, style: Block } @25662:634:8 25662:634:8
+Scalar { anchor: None, tag: None, value: "value", style: Plain } @25662:634:8 25667:634:13
+MappingStart { anchor: None, tag: None, style: Block } @25679:635:10 25679:635:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @25679:635:10 25683:635:14
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @25685:635:16 25691:635:22
+MappingEnd @25698:636:6 25698:636:6
+MappingEnd @25698:636:6 25698:636:6
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @25698:636:6 25706:636:14
+SequenceStart { anchor: None, tag: None, style: Block } @25716:637:8 25716:637:8
+Scalar { anchor: None, tag: None, value: "value", style: Plain } @25718:637:10 25723:637:15
+SequenceEnd @25728:638:4 25728:638:4
+MappingEnd @25728:638:4 25728:638:4
+Scalar { anchor: None, tag: None, value: "integerFlag", style: Plain } @25728:638:4 25739:638:15
+MappingStart { anchor: None, tag: None, style: Block } @25747:639:6 25747:639:6
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @25747:639:6 25758:639:17
+Scalar { anchor: None, tag: None, value: "An integer typed flag value.", style: Plain } @25760:639:19 25788:639:47
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @25795:640:6 25799:640:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @25801:640:12 25807:640:18
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @25814:641:6 25824:641:16
+MappingStart { anchor: None, tag: None, style: Block } @25834:642:8 25834:642:8
+Scalar { anchor: None, tag: None, value: "value", style: Plain } @25834:642:8 25839:642:13
+MappingStart { anchor: None, tag: None, style: Block } @25851:643:10 25851:643:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @25851:643:10 25855:643:14
+Scalar { anchor: None, tag: None, value: "integer", style: Plain } @25857:643:16 25864:643:23
+MappingEnd @25871:644:6 25871:644:6
+MappingEnd @25871:644:6 25871:644:6
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @25871:644:6 25879:644:14
+SequenceStart { anchor: None, tag: None, style: Block } @25889:645:8 25889:645:8
+Scalar { anchor: None, tag: None, value: "value", style: Plain } @25891:645:10 25896:645:15
+SequenceEnd @25901:646:4 25901:646:4
+MappingEnd @25901:646:4 25901:646:4
+Scalar { anchor: None, tag: None, value: "floatFlag", style: Plain } @25901:646:4 25910:646:13
+MappingStart { anchor: None, tag: None, style: Block } @25918:647:6 25918:647:6
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @25918:647:6 25929:647:17
+Scalar { anchor: None, tag: None, value: "A float typed flag value.", style: Plain } @25931:647:19 25956:647:44
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @25963:648:6 25967:648:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @25969:648:12 25975:648:18
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @25982:649:6 25992:649:16
+MappingStart { anchor: None, tag: None, style: Block } @26002:650:8 26002:650:8
+Scalar { anchor: None, tag: None, value: "value", style: Plain } @26002:650:8 26007:650:13
+MappingStart { anchor: None, tag: None, style: Block } @26019:651:10 26019:651:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @26019:651:10 26023:651:14
+Scalar { anchor: None, tag: None, value: "number", style: Plain } @26025:651:16 26031:651:22
+Scalar { anchor: None, tag: None, value: "format", style: Plain } @26042:652:10 26048:652:16
+Scalar { anchor: None, tag: None, value: "float", style: Plain } @26050:652:18 26055:652:23
+MappingEnd @26062:653:6 26062:653:6
+MappingEnd @26062:653:6 26062:653:6
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @26062:653:6 26070:653:14
+SequenceStart { anchor: None, tag: None, style: Block } @26080:654:8 26080:654:8
+Scalar { anchor: None, tag: None, value: "value", style: Plain } @26082:654:10 26087:654:15
+SequenceEnd @26092:655:4 26092:655:4
+MappingEnd @26092:655:4 26092:655:4
+Scalar { anchor: None, tag: None, value: "objectFlag", style: Plain } @26092:655:4 26102:655:14
+MappingStart { anchor: None, tag: None, style: Block } @26110:656:6 26110:656:6
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @26110:656:6 26121:656:17
+Scalar { anchor: None, tag: None, value: "An object typed flag value.", style: Plain } @26123:656:19 26150:656:46
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @26157:657:6 26161:657:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @26163:657:12 26169:657:18
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @26176:658:6 26186:658:16
+MappingStart { anchor: None, tag: None, style: Block } @26196:659:8 26196:659:8
+Scalar { anchor: None, tag: None, value: "value", style: Plain } @26196:659:8 26201:659:13
+MappingStart { anchor: None, tag: None, style: Block } @26213:660:10 26213:660:10
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @26213:660:10 26217:660:14
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @26219:660:16 26225:660:22
+Scalar { anchor: None, tag: None, value: "additionalProperties", style: Plain } @26236:661:10 26256:661:30
+Scalar { anchor: None, tag: None, value: "true", style: Plain } @26258:661:32 26262:661:36
+MappingEnd @26269:662:6 26269:662:6
+MappingEnd @26269:662:6 26269:662:6
+Scalar { anchor: None, tag: None, value: "required", style: Plain } @26269:662:6 26277:662:14
+SequenceStart { anchor: None, tag: None, style: Block } @26287:663:8 26287:663:8
+Scalar { anchor: None, tag: None, value: "value", style: Plain } @26289:663:10 26294:663:15
+SequenceEnd @26299:664:4 26299:664:4
+MappingEnd @26299:664:4 26299:664:4
+Scalar { anchor: None, tag: None, value: "codeDefaultFlag", style: Plain } @26299:664:4 26314:664:19
+MappingStart { anchor: None, tag: None, style: Block } @26322:665:6 26322:665:6
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @26322:665:6 26333:665:17
+Scalar { anchor: None, tag: None, value: "A flag evaluation that defers to the code default value. When a flag evaluation returns \nthis type, it indicates that the provider should use the default value specified in the \napplication code rather than a value from the flag management system.\n\n**Note**: This schema has no `value` property. The provider must use the code default \nvalue when processing this response.\n", style: Literal } @26335:665:19 26750:672:0
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @26756:672:6 26760:672:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @26762:672:12 26768:672:18
+Scalar { anchor: None, tag: None, value: "properties", style: Plain } @26775:673:6 26785:673:16
+MappingStart { anchor: None, tag: None, style: Flow } @26787:673:18 26788:673:19
+MappingEnd @26788:673:19 26789:673:20
+MappingEnd @26794:674:4 26794:674:4
+Scalar { anchor: None, tag: None, value: "errorDetails", style: Plain } @26794:674:4 26806:674:16
+MappingStart { anchor: None, tag: None, style: Block } @26814:675:6 26814:675:6
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @26814:675:6 26818:675:10
+Scalar { anchor: None, tag: None, value: "string", style: Plain } @26820:675:12 26826:675:18
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @26833:676:6 26844:676:17
+Scalar { anchor: None, tag: None, value: "A human-readable error description providing additional context about the evaluation \nfailure. Useful for logging, debugging, and monitoring purposes.\n", style: Literal } @26846:676:19 27015:679:0
+MappingEnd @27019:679:4 27019:679:4
+Scalar { anchor: None, tag: None, value: "metadata", style: Plain } @27019:679:4 27027:679:12
+MappingStart { anchor: None, tag: None, style: Block } @27035:680:6 27035:680:6
+Scalar { anchor: None, tag: None, value: "type", style: Plain } @27035:680:6 27039:680:10
+Scalar { anchor: None, tag: None, value: "object", style: Plain } @27041:680:12 27047:680:18
+Scalar { anchor: None, tag: None, value: "description", style: Plain } @27054:681:6 27065:681:17

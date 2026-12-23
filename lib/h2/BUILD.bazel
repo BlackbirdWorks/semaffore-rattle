@@ -1,0 +1,99 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sr_h2",
+    const_eval = True,
+    crate_edition = "2021",
+    deps = [
+        "//lib/http1:sr_http1",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_library(
+    name = "h2_abuse_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/abuse.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/abuse.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_h2",
+        "//lib/http1:sr_http1",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "abuse_test",
+    crate = ":h2_abuse_it",
+)
+
+rattle_library(
+    name = "h2_conn_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/conn.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/conn.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_h2",
+        "//lib/http1:sr_http1",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "conn_test",
+    crate = ":h2_conn_it",
+)
+
+rattle_library(
+    name = "h2_frame_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/frame.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/frame.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_h2",
+        "//lib/http1:sr_http1",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "frame_test",
+    crate = ":h2_frame_it",
+)
+
+rattle_library(
+    name = "h2_hpack_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/hpack.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/hpack.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_h2",
+        "//lib/http1:sr_http1",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "hpack_test",
+    crate = ":h2_hpack_it",
+)

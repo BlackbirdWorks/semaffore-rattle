@@ -1,0 +1,92 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sr_json",
+    const_eval = True,
+    crate_edition = "2021",
+    deps = ["@rattle//library/std"],
+)
+
+rattle_library(
+    name = "json_access_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/access.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/access.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_json",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "access_test",
+    crate = ":json_access_it",
+)
+
+rattle_library(
+    name = "json_parse_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/parse.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/parse.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_json",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "parse_test",
+    crate = ":json_parse_it",
+)
+
+rattle_library(
+    name = "json_reader_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/reader.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/reader.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_json",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "reader_test",
+    crate = ":json_reader_it",
+)
+
+rattle_library(
+    name = "json_write_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/write.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/write.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_json",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "write_test",
+    crate = ":json_write_it",
+)

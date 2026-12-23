@@ -1,0 +1,71 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sr_yaml",
+    const_eval = True,
+    crate_edition = "2021",
+    deps = ["@rattle//library/std"],
+)
+
+rattle_library(
+    name = "yaml_events_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/events.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/events.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "events_test",
+    crate = ":yaml_events_it",
+)
+
+rattle_library(
+    name = "yaml_never_panics_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/never_panics.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/never_panics.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "never_panics_test",
+    crate = ":yaml_never_panics_it",
+)
+
+rattle_library(
+    name = "yaml_replay_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/replay.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/replay.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "replay_test",
+    crate = ":yaml_replay_it",
+)

@@ -1,0 +1,35 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sr_sigv4",
+    const_eval = True,
+    crate_edition = "2021",
+    deps = [
+        "//lib/crypto:sr_crypto",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_library(
+    name = "sigv4_sigv4_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/sigv4.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/sigv4.rs",
+    tags = ["manual"],
+    deps = [
+        "//lib/crypto:sr_crypto",
+        ":sr_sigv4",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "sigv4_test",
+    crate = ":sigv4_sigv4_it",
+)

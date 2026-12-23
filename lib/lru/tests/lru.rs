@@ -39,12 +39,20 @@ fn apply(cache: &mut LruCache<&'static str, u32>, op: Op) -> Out {
     match op {
         Op::Put(k, v) => Out::Value(cache.put(k, v)),
         Op::Push(k, v) => Out::Pair(cache.push(k, v)),
-        Op::Pop(k) => Out::Value(cache.pop(k)),
+        Op::Pop(k) => Out::Value(cache.pop::<&str>(&k)),
         Op::PopLru => Out::Pair(cache.pop_lru()),
-        Op::Peek(k) => Out::Value(cache.peek(k).copied()),
-        Op::PeekSet(k, v) => Out::Value(cache.peek_mut(k).map(|held| std::mem::replace(held, v))),
-        Op::Get(k) => Out::Value(cache.get_mut(k).map(|held| *held)),
-        Op::GetSet(k, v) => Out::Value(cache.get_mut(k).map(|held| std::mem::replace(held, v))),
+        Op::Peek(k) => Out::Value(cache.peek::<&str>(&k).copied()),
+        Op::PeekSet(k, v) => Out::Value(
+            cache
+                .peek_mut::<&str>(&k)
+                .map(|held| std::mem::replace(held, v)),
+        ),
+        Op::Get(k) => Out::Value(cache.get_mut::<&str>(&k).map(|held| *held)),
+        Op::GetSet(k, v) => Out::Value(
+            cache
+                .get_mut::<&str>(&k)
+                .map(|held| std::mem::replace(held, v)),
+        ),
         Op::Len => Out::Size(cache.len()),
         Op::IsEmpty => Out::Flag(cache.is_empty()),
         Op::Clear => {
@@ -265,10 +273,14 @@ fn operations_follow_the_replaced_crate() {
 fn string_keys_are_looked_up_by_str() {
     let mut cache: LruCache<String, u32> = LruCache::unbounded();
     cache.put("user-1".to_owned(), 1);
-    assert_eq!(cache.peek("user-1"), Some(&1), "peek");
-    assert_eq!(cache.peek_mut("user-1"), Some(&mut 1), "peek_mut");
-    assert_eq!(cache.get_mut("user-1"), Some(&mut 1), "get_mut");
-    assert_eq!(cache.pop("user-1"), Some(1), "pop");
+    assert_eq!(cache.peek(&"user-1".to_owned()), Some(&1), "peek");
+    assert_eq!(
+        cache.peek_mut(&"user-1".to_owned()),
+        Some(&mut 1),
+        "peek_mut"
+    );
+    assert_eq!(cache.get_mut(&"user-1".to_owned()), Some(&mut 1), "get_mut");
+    assert_eq!(cache.pop(&"user-1".to_owned()), Some(1), "pop");
 }
 
 #[test]

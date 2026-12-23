@@ -5,9 +5,11 @@
     clippy::arithmetic_side_effects
 )]
 
+mod fixtures;
+
 use sr_yaml::{Parser, Tokens};
 
-const FIXTURES: &[(&str, &[u8], &str)] = include!("fixtures/list.rs");
+use fixtures::fixtures;
 
 struct Xorshift(u64);
 
@@ -86,8 +88,9 @@ fn read_all(input: &[u8]) {
 #[test]
 fn mutated_documents_never_panic() {
     let mut rng = Xorshift(0x9e37_79b9_7f4a_7c15);
+    let fixtures = fixtures();
     for turn in 0..200_000_usize {
-        let mut input = FIXTURES[turn % FIXTURES.len()].1.to_vec();
+        let mut input = fixtures[turn % fixtures.len()].1.to_vec();
         mutate(&mut rng, &mut input);
         read_all(&input);
     }

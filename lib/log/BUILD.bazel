@@ -1,0 +1,35 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sr_log",
+    const_eval = True,
+    crate_edition = "2021",
+    deps = [
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_library(
+    name = "log_format_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/format.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/format.rs",
+    tags = ["manual"],
+    deps = [
+        "//lib/json:sr_json",
+        ":sr_log",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "format_test",
+    crate = ":log_format_it",
+)

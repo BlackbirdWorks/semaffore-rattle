@@ -1,0 +1,113 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sr_time",
+    const_eval = True,
+    crate_edition = "2021",
+    deps = ["@rattle//library/std"],
+)
+
+rattle_library(
+    name = "time_civil_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/civil.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/civil.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "civil_test",
+    crate = ":time_civil_it",
+)
+
+rattle_library(
+    name = "time_duration_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/duration.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/duration.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "duration_test",
+    crate = ":time_duration_it",
+)
+
+rattle_library(
+    name = "time_format_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/format.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/format.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "format_test",
+    crate = ":time_format_it",
+)
+
+rattle_library(
+    name = "time_instant_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/instant.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/instant.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "instant_test",
+    crate = ":time_instant_it",
+)
+
+rattle_library(
+    name = "time_parse_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/parse.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/parse.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "parse_test",
+    crate = ":time_parse_it",
+)

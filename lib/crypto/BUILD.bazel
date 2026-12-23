@@ -1,0 +1,155 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sr_crypto",
+    const_eval = True,
+    crate_edition = "2021",
+    deps = ["@rattle//library/std"],
+)
+
+rattle_library(
+    name = "crypto_base64_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/base64.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/base64.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_crypto",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "base64_test",
+    crate = ":crypto_base64_it",
+)
+
+rattle_library(
+    name = "crypto_ct_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/ct.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/ct.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_crypto",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "ct_test",
+    crate = ":crypto_ct_it",
+)
+
+rattle_library(
+    name = "crypto_fnv_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/fnv.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/fnv.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_crypto",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "fnv_test",
+    crate = ":crypto_fnv_it",
+)
+
+rattle_library(
+    name = "crypto_hex_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/hex.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/hex.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_crypto",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "hex_test",
+    crate = ":crypto_hex_it",
+)
+
+rattle_library(
+    name = "crypto_hmac_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/hmac.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/hmac.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_crypto",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "hmac_test",
+    crate = ":crypto_hmac_it",
+)
+
+rattle_library(
+    name = "crypto_sha1_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/sha1.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/sha1.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_crypto",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "sha1_test",
+    crate = ":crypto_sha1_it",
+)
+
+rattle_library(
+    name = "crypto_sha256_it",
+    srcs = glob(
+        ["tests/*/**"],
+        allow_empty = True,
+    ) + ["tests/sha256.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/sha256.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_crypto",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "sha256_test",
+    crate = ":crypto_sha256_it",
+)

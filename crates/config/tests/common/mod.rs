@@ -132,10 +132,20 @@ pub fn yaml(text: &str) -> Option<sr_config::Value> {
                             Some((pair.first()?.as_str()?.to_owned(), pair.get(1)?.clone()))
                         })
                         .collect();
+                    // `yaml_serde` reads no map with a repeated key
+                    let keys: std::collections::BTreeSet<&String> =
+                        entries.iter().map(|(key, _)| key).collect();
+                    if keys.len() != entries.len() {
+                        return None;
+                    }
                     Doc::Mapping(entries.into())
                 } else {
                     Doc::Sequence(items)
                 }
+            }
+            // nor one with bytes
+            sr_yaml::Event::Scalar { tag: Some(tag), .. } if tag == "tag:yaml.org,2002:binary" => {
+                return None;
             }
             sr_yaml::Event::Scalar { value, style, .. } => value
                 .parse::<i64>()

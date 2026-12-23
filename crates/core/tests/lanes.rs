@@ -1797,6 +1797,13 @@ fn unknown_fields_go_with_what_is_taken_over() {
             let double = Double::new(SET, &format!("{ONE}  nope: 1\n"));
             let rig = Rig::start(&handle, &[Arc::clone(&double)]);
             rig.passes(1).await;
+            // a pass is counted before its lines are written
+            let told = within(GUARD, async {
+                while lines_with(&rig.logs, "unknown fields in flag files") == 0 {
+                    sr_rt::yield_now().await;
+                }
+            });
+            assert!(told.await.is_ok(), "{}: a line", case.name);
             assert_eq!(
                 lines_with(&rig.logs, "unknown fields in flag files"),
                 1,

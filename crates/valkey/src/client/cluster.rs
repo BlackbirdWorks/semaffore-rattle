@@ -450,6 +450,11 @@ impl Cluster {
         }
     }
 
+    /// The primary that serves the slot and its connection.
+    pub(crate) fn primary_node(&self, slot: u16) -> Option<((String, u16), Arc<Redial>)> {
+        self.inner.serving(slot, false).ok()
+    }
+
     /// Asks for a read of the slots: a caller that gave up on a node before its request timed out tells so.
     pub fn doubt(&self) {
         self.inner.wanted.notify_one();

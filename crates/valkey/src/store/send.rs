@@ -64,6 +64,19 @@ fn slot(words: &[String]) -> u16 {
     words.get(1).map_or(0, |key| slot_of(key))
 }
 
+impl Batch {
+    /// The batch as one pipeline.
+    pub(super) fn pipeline(&self) -> Pipeline {
+        let commands: Vec<&Vec<String>> = self.commands.iter().collect();
+        pipeline(&commands, self.atomic)
+    }
+
+    /// The hash slot of the first key, `None` with no command.
+    pub(super) fn first_slot(&self) -> Option<u16> {
+        self.commands.first().map(|words| slot(words))
+    }
+}
+
 fn pipeline(commands: &[&Vec<String>], atomic: bool) -> Pipeline {
     let mut pipeline = Pipeline::new();
     for words in commands {

@@ -18,6 +18,8 @@ use crate::client::ClientError;
 use crate::connector::Phase;
 use crate::errors::{classify, is_malformed, is_transaction_denied, slot_of};
 use crate::link::Client;
+use crate::options::ReadFrom;
+use crate::shards::{PrimaryNode, Sent, Shard};
 
 /// The most batches of one cluster call in flight at once (semaphore `MaxClusterConcurrency`).
 const MAX_CLUSTER_CONCURRENCY: usize = 16;
@@ -253,10 +255,39 @@ impl ValkeyStore {
         send::run_on(client, self.read_from, batch, mode).await
     }
 
-    async fn timed(&self, batch: &Batch, deadline: Instant) -> Result<Vec<Value>, ClientError> {
-        sr_rt::timeout_at(&*self.timer, deadline, self.run_mode(batch, READ_EACH))
-            .await
-            .unwrap_or(Err(ClientError::Timeout))
+    /// The answer of one send, `None` when the deadline of the call ends first. A cluster read from the primaries
+    /// goes to the shard of the node that owns its keys, which fails fast when the node takes no connection.
+    async fn timed(
+        &self,
+        batch: &Batch,
+        deadline: Instant,
+    ) -> Option<Result<Vec<Value>, ClientError>> {
+        let answer = async {
+            if let Some(shard) = self.shard_of(batch) {
+                match shard.send(&batch.pipeline()).await {
+                    Sent::Answer(answer) => return answer,
+                    // the slots are read again and the cluster client, which follows redirects, sends it once more
+                    Sent::Redirected => {
+                        if let Some(Client::Cluster(client)) = self.endpoint.client.load().as_ref()
+                        {
+                            client.doubt();
+                        }
+                    }
+                }
+            }
+            self.run_mode(batch, READ_EACH).await
+        };
+        sr_rt::timeout_at(&*self.timer, deadline, answer).await.ok()
+    }
+
+    fn shard_of(&self, batch: &Batch) -> Option<Arc<Shard<PrimaryNode>>> {
+        if self.read_from != ReadFrom::Primary {
+            return None;
+        }
+        match self.endpoint.client.load().as_ref() {
+            Some(Client::Cluster(client)) => self.shards.owner(client, batch.first_slot()?),
+            Some(Client::Standalone(_)) | None => None,
+        }
     }
 
     /// One attempt of one batch.
@@ -275,7 +306,7 @@ impl ValkeyStore {
         match first {
             // a user that may not run MULTI or EXEC, when `atomic` was not set: the call runs again without a
             // transaction (this once; the next calls go out plain), so that no evaluation fails for it
-            Err(err) if transaction && !self.tx.explicit && is_transaction_denied(&err) => {
+            Some(Err(err)) if transaction && !self.tx.explicit && is_transaction_denied(&err) => {
                 span.failed(FAILED, "the transaction commands are not allowed");
                 drop(span);
                 self.tx.disable(&self.name, &self.log);
@@ -291,16 +322,16 @@ impl ValkeyStore {
 
     fn ended(
         span: &mut ClientCall,
-        answer: Result<Vec<Value>, ClientError>,
+        answer: Option<Result<Vec<Value>, ClientError>>,
     ) -> Result<Vec<Value>, Failure> {
+        let Some(answer) = answer else {
+            span.failed(TIMED_OUT, "the call timed out");
+            return Err(Failure::Batch(StoreError::Timeout));
+        };
         match answer {
             Ok(values) => {
                 span.settle(&values);
                 Ok(values)
-            }
-            Err(ClientError::Timeout) => {
-                span.failed(TIMED_OUT, "the call timed out");
-                Err(Failure::Batch(StoreError::Timeout))
             }
             Err(err) => {
                 span.failed(FAILED, "the call failed");

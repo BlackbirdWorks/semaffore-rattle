@@ -13,6 +13,7 @@ pub mod dial;
 mod errors;
 mod link;
 mod options;
+pub mod shards;
 mod store;
 pub mod topology;
 

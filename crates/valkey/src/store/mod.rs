@@ -27,6 +27,7 @@ use crate::dial::{Dial, Roots, SystemRoots};
 use crate::errors::classify_check;
 use crate::link::Link;
 use crate::options::{DialTracer, GlideOptions, ReadFrom};
+use crate::shards::Shards;
 use crate::topology::Topology;
 
 pub use probe::slot_groups;
@@ -156,6 +157,8 @@ pub struct ValkeyStore {
     revive: Owned,
     /// Waits between the tries of a reconnect.
     waiter: Arc<dyn Waiter>,
+    /// The fast fail of a cluster node that takes no connection.
+    shards: Shards,
     /// What the connection is, for the text of a failed start.
     target: Target,
     up: AtomicBool,
@@ -411,6 +414,12 @@ impl ValkeyStore {
             connect_timeout,
             revival: Arc::default(),
             revive: Owned::default(),
+            shards: Shards::new(
+                handle,
+                Arc::clone(timer),
+                Arc::clone(&waiter),
+                connect_timeout,
+            ),
             waiter,
             target: Target {
                 kind: "valkey",
@@ -469,6 +478,7 @@ impl ValkeyStore {
         for owned in [&self.late, &self.revive, &self.retry] {
             owned.end().await;
         }
+        self.shards.close().await;
         let client = self.endpoint.client.swap(Arc::new(None));
         if let Some(Some(client)) = Arc::into_inner(client) {
             client.close().await;

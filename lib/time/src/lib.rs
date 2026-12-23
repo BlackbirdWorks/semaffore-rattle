@@ -1,11 +1,13 @@
 //! Instants, UTC civil time and the textual forms the relay reads and writes.
 
 mod civil;
+mod duration;
 mod format;
 mod instant;
 mod parse;
 
 pub use civil::Civil;
+pub use duration::{format_duration, parse_duration, parse_positive_duration, DurationError};
 pub use instant::Timestamp;
 
 /// Why a date or an instant is refused.

@@ -685,6 +685,7 @@ dependencies = [
 name = "sr-valkey"
 version = "0.1.0"
 dependencies = [
+ "sr-core",
  "sr-resp",
  "sr-rt",
  "sr-tls",

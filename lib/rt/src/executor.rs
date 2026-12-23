@@ -10,6 +10,7 @@ use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 use crate::blocking::Pool;
+use crate::reactor::Reactor;
 use crate::std_compat::{join, lock, wait};
 use crate::task::{Cell, Finish, JoinHandle, Task, TaskId};
 
@@ -29,6 +30,7 @@ pub(crate) struct Shared {
     next_id: AtomicU64,
     workers: usize,
     pool: Arc<Pool>,
+    reactor: Arc<Reactor>,
     /// Threads of the runtime that have not ended.
     running: AtomicUsize,
     /// The thread that waits in `shutdown`.
@@ -74,6 +76,22 @@ pub struct Handle {
 impl Handle {
     pub(crate) fn pool(&self) -> &Arc<Pool> {
         &self.shared.pool
+    }
+
+    pub(crate) fn reactor(&self) -> &Arc<Reactor> {
+        &self.shared.reactor
+    }
+
+    /// Descriptors that the reactor watches.
+    #[must_use]
+    pub fn registered_fds(&self) -> usize {
+        self.shared.reactor.registered()
+    }
+
+    /// Times that the reactor's wait has ended.
+    #[must_use]
+    pub fn reactor_wakeups(&self) -> u64 {
+        self.shared.reactor.wakeups()
     }
 
     /// Starts a task. After a shutdown the future is dropped at once and the handle reports it cancelled.
@@ -186,12 +204,15 @@ impl Config {
 pub enum StartError {
     /// The system refused a thread.
     Thread(std::io::Error),
+    /// The system refused what the reactor waits on.
+    Reactor(std::io::Error),
 }
 
 impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Thread(error) => write!(f, "a thread of the runtime did not start: {error}"),
+            Self::Reactor(error) => write!(f, "the reactor did not start: {error}"),
         }
     }
 }
@@ -263,6 +284,7 @@ impl Runtime {
     ///
     /// [`StartError::Thread`] if a thread cannot be started.
     pub fn with_config(config: Config) -> Result<Self, StartError> {
+        let (reactor, driver) = Reactor::new().map_err(StartError::Reactor)?;
         let shared = Arc::new(Shared {
             inner: Mutex::new(Inner {
                 queue: VecDeque::new(),
@@ -274,6 +296,7 @@ impl Runtime {
             next_id: AtomicU64::new(0),
             workers: config.workers,
             pool: Arc::new(Pool::new(config.blocking_queue)),
+            reactor: Arc::clone(&reactor),
             running: AtomicUsize::new(0),
             joiner: Mutex::new(None),
         });
@@ -281,6 +304,7 @@ impl Runtime {
             handle: Handle { shared },
             threads: Vec::new(),
         };
+        runtime.start("sr-reactor", move || reactor.run(&driver))?;
         for _ in 0..config.workers {
             let shared = Arc::clone(&runtime.handle.shared);
             runtime.start("sr-worker", move || shared.work_loop())?;
@@ -377,6 +401,7 @@ impl Runtime {
         lock(&shared.inner).stopped = true;
         shared.work.notify_all();
         shared.pool.stop();
+        shared.reactor.stop();
         self.wait_for_threads(timeout);
         self.join_ended();
         ShutdownReport {

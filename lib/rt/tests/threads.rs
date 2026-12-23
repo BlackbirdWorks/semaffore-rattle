@@ -25,7 +25,7 @@ fn every_thread_is_joined() {
     for _ in 0..20 {
         let mut runtime = Runtime::new(4).unwrap();
         let timer = ThreadTimer::new().unwrap();
-        assert_eq!(threads(), before + 4 + 4 + 1);
+        assert_eq!(threads(), before + 1 + 4 + 4 + 1);
         drop(timer);
         assert!(runtime.shutdown(Duration::from_secs(600)).is_clean());
         wait_for_threads(before);

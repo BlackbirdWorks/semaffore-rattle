@@ -9,7 +9,7 @@ use sr_core::trace::{
     Attr, Component, Parent, ServerStart, Span, SpanEnd, SpanKind as PortKind, SpanLink, Trace,
     Tracer,
 };
-use sr_httpclient::{Config, HttpClient, HttpSend, Url};
+use sr_httpclient::{Config, HttpClient, HttpSend};
 use sr_log::Logger;
 use sr_otlp::common::{KeyValue, Value};
 use sr_otlp::propagation::Propagators;
@@ -25,6 +25,7 @@ use crate::export_state::{Observed, StateSpanExporter};
 use crate::ids::{new_span_id, new_trace_id, IdSource, SystemIds};
 use crate::processor::Batch;
 use crate::settings::{SdkSettings, Settings};
+use crate::userinfo::Target;
 use crate::{build_propagator, build_resource, OtelError, ShutdownError, Variables};
 
 const WORK: &str = "semaphore.work";
@@ -103,11 +104,11 @@ impl std::fmt::Debug for OtelTracer {
 
 /// The URL that is posted to, as the exporter of the SDK resolves it: `None` for one that builds and then fails every
 /// request.
-fn resolve_url(
+fn resolve_target(
     file: Option<&str>,
     variables: &Variables,
     log: &Logger,
-) -> Result<Option<Url>, OtelError> {
+) -> Result<Option<Target>, OtelError> {
     use sr_otlp::env::{signal_endpoint, usable_endpoint, Signal};
     let refused = || OtelError::endpoint();
     if file.is_some_and(|e| usable_endpoint(Some(e)).is_none()) {
@@ -130,7 +131,45 @@ fn resolve_url(
             "http://localhost:4318/v1/traces".to_owned()
         }
     };
-    Url::parse(&url).map(Some).map_err(|_| refused())
+    Target::parse(&url).map(Some).ok_or_else(refused)
+}
+
+fn traces_timeout(variables: &Variables) -> Duration {
+    sr_otlp::env::timeout(sr_otlp::env::Signal::Traces, variables)
+}
+
+/// The OTLP/HTTP exporter of the traces over `http`, without batches and state lines, and what it sees of each answer.
+///
+/// # Errors
+/// [`OtelError::Exporter`] when the endpoint cannot be used.
+pub fn otlp_exporter(
+    settings: &Settings,
+    env: &Env,
+    http: Arc<dyn HttpSend>,
+) -> Result<(Arc<dyn SpanExport>, Arc<Observed>), OtelError> {
+    let target = resolve_target(settings.endpoint.as_deref(), &settings.variables, &env.log)?;
+    let observed = Arc::new(Observed::default());
+    let exporter = OtlpSpanExporter {
+        client: Client {
+            http,
+            endpoint: Endpoint {
+                target,
+                headers: sr_otlp::env::export_headers(
+                    sr_otlp::env::Signal::Traces,
+                    &settings.variables,
+                ),
+                timeout: traces_timeout(&settings.variables),
+            },
+            timer: Arc::clone(&env.timer),
+            observed: Arc::clone(&observed),
+        },
+        resource: build_resource(
+            settings.service_name.as_deref(),
+            &settings.version,
+            &settings.variables,
+        ),
+    };
+    Ok((Arc::new(exporter), observed))
 }
 
 impl OtelTracer {
@@ -139,39 +178,17 @@ impl OtelTracer {
     /// # Errors
     /// [`OtelError::Exporter`] when the exporter cannot be built.
     pub fn otlp(settings: &Settings, env: &Env) -> Result<Self, OtelError> {
-        let timeout = sr_otlp::env::timeout(sr_otlp::env::Signal::Traces, &settings.variables);
         let ca = settings.ca_pem.as_deref().unwrap_or_default();
         let tls = Rustls
             .client(&ClientSettings::new(true, ca, &[], Version::Tls13))
             .map_err(|_| OtelError::client(!ca.is_empty()))?;
-        let url = resolve_url(settings.endpoint.as_deref(), &settings.variables, &env.log)?;
         let http: Arc<dyn HttpSend> = Arc::new(HttpClient::new(
             env.handle.clone(),
             Arc::clone(&env.timer),
             Some(tls),
             Config::default(),
         ));
-        let observed = Arc::new(Observed::default());
-        let exporter = OtlpSpanExporter {
-            client: Client {
-                http,
-                endpoint: Endpoint {
-                    url,
-                    headers: sr_otlp::env::export_headers(
-                        sr_otlp::env::Signal::Traces,
-                        &settings.variables,
-                    ),
-                    timeout,
-                },
-                timer: Arc::clone(&env.timer),
-                observed: Arc::clone(&observed),
-            },
-            resource: build_resource(
-                settings.service_name.as_deref(),
-                &settings.version,
-                &settings.variables,
-            ),
-        };
+        let (exporter, observed) = otlp_exporter(settings, env, http)?;
         let exporter = StateSpanExporter::with_clock(
             exporter,
             observed,
@@ -179,7 +196,7 @@ impl OtelTracer {
             &env.log,
         );
         let mut tracer = Self::with_exporter(settings, env, Arc::new(exporter));
-        tracer.export_timeout = timeout;
+        tracer.export_timeout = traces_timeout(&settings.variables);
         Ok(tracer)
     }
 

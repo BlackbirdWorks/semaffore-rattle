@@ -4,15 +4,17 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use sr_httpclient::{HttpRequest, HttpSend, Method, Url};
+use sr_httpclient::{HttpRequest, HttpSend, Method};
 use sr_otlp::common::Resource;
 use sr_otlp::env::Headers;
 use sr_rt::{sleep, Timer};
+use sr_time::Timestamp;
 
 use crate::export::{encode, ExportFailed, ExportFuture, SpanData, SpanExport};
 use crate::export_state::Observed;
+use crate::userinfo::Target;
 
 const USER_AGENT: &str = "OTel-OTLP-Exporter-Rust/0.33.1";
 const MAX_RETRIES: u32 = 3;
@@ -25,7 +27,7 @@ const MAX_ANSWER: u64 = 4 * 1024 * 1024;
 /// Where one signal is posted, and how.
 pub(crate) struct Endpoint {
     /// `None`: the address cannot be requested, so every export fails.
-    pub(crate) url: Option<Url>,
+    pub(crate) target: Option<Target>,
     pub(crate) headers: Headers,
     pub(crate) timeout: Duration,
 }
@@ -45,7 +47,7 @@ enum Retry {
 
 impl Client {
     fn request(&self, body: &[u8]) -> Option<HttpRequest> {
-        let url = self.endpoint.url.clone()?;
+        let target = self.endpoint.target.as_ref()?;
         let mut headers = BTreeMap::from([
             ("accept".to_owned(), "*/*".to_owned()),
             (
@@ -57,7 +59,7 @@ impl Client {
         for (name, value) in self.endpoint.headers.iter() {
             headers.insert(name.to_ascii_lowercase(), value.to_owned());
         }
-        let mut request = HttpRequest::new(Method::Post, url, MAX_ANSWER);
+        let mut request = HttpRequest::new(Method::Post, target.url().clone(), MAX_ANSWER);
         for (name, value) in &headers {
             // a name or value that is no header is left out, as the SDK leaves it out
             let _refused = request.headers.append(name, value).is_err();
@@ -79,8 +81,7 @@ impl Client {
                     .headers
                     .get("retry-after")
                     .and_then(|v| std::str::from_utf8(v).ok())
-                    .and_then(|v| v.trim().parse::<u64>().ok())
-                    .map(Duration::from_secs);
+                    .and_then(|v| retry_after(v, SystemTime::now()));
                 match (response.status, after) {
                     (200..=299, _) => Ok(()),
                     (429 | 503, Some(after)) => Err(Retry::After(after.min(MAX_THROTTLE))),
@@ -129,6 +130,65 @@ impl Client {
             delay = delay.saturating_mul(2).min(cap);
         }
     }
+}
+
+/// `Retry-After` as the SDK reads it: whole seconds, or an HTTP date in one of its three forms (the delay until then,
+/// nothing for one that has passed).
+fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+    if let Ok(seconds) = value.trim().parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let at = http_date(value)?;
+    let now = Timestamp::from_system_time(now).ok()?;
+    let left = at.duration_since(now).unwrap_or_default();
+    Some(Duration::from_secs(left.as_secs()))
+}
+
+/// The instant of an IMF-fixdate, an RFC 850 date or an `asctime` date whose weekday is the right one (`httpdate`).
+fn http_date(text: &str) -> Option<Timestamp> {
+    let words: Vec<&str> = text.split(' ').filter(|w| !w.is_empty()).collect();
+    let (weekday, fixdate) = match words.as_slice() {
+        [weekday, _, _, _, _, "GMT"] => (weekday.strip_suffix(',')?, text.to_owned()),
+        [weekday, date, time, "GMT"] => {
+            let weekday = weekday.strip_suffix(',')?;
+            let mut parts = date.split('-');
+            let (day, month, year) = (parts.next()?, parts.next()?, parts.next()?);
+            if parts.next().is_some() || year.len() != 2 {
+                return None;
+            }
+            let century = if year.parse::<u8>().ok()? < 70 {
+                "20"
+            } else {
+                "19"
+            };
+            let short = weekday.get(..3)?;
+            let fixdate = format!("{short}, {day} {month} {century}{year} {time} GMT");
+            (weekday, fixdate)
+        }
+        [weekday, month, day, time, year] => {
+            let pad = if day.len() == 1 { "0" } else { "" };
+            (
+                *weekday,
+                format!("{weekday}, {pad}{day} {month} {year} {time} GMT"),
+            )
+        }
+        _ => return None,
+    };
+    let at = Timestamp::parse_http_date(&fixdate).ok()?;
+    let days = at.unix_nanos().div_euclid(86_400 * 1_000_000_000);
+    // day 0 of Unix time was a Thursday
+    let index = usize::try_from(days.saturating_add(3).rem_euclid(7)).ok()?;
+    let name = [
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+    ]
+    .get(index)?;
+    (weekday == *name || Some(weekday) == name.get(..3)).then_some(at)
 }
 
 fn jitter() -> Duration {

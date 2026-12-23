@@ -1,0 +1,7 @@
+POST /v1/traces HTTP/1.1
+content-type: application/x-protobuf
+user-agent: OTel-OTLP-Exporter-Rust/0.33.1
+content-length: 712
+accept: */*
+host: COLLECTOR
+

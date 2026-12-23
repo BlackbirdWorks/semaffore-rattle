@@ -11,6 +11,7 @@ use std::time::Duration;
 use sr_core::ratelimit::Elapsed;
 use sr_httpclient::{Cause, HttpError};
 use sr_log::{Logger, Value};
+use sr_tls::TlsError;
 
 use crate::export::{ExportFuture, SpanData, SpanExport};
 
@@ -30,7 +31,8 @@ enum Class {
 impl Class {
     fn of(error: &HttpError) -> Self {
         match error.cause() {
-            Cause::Tls(_) | Cause::NoTls => Self::Tls,
+            Cause::Tls(error) => Self::of_tls(error),
+            Cause::NoTls => Self::Tls,
             Cause::Dns => Self::Dns,
             Cause::Connect(std::io::ErrorKind::ConnectionRefused)
             | Cause::Io(std::io::ErrorKind::ConnectionRefused) => Self::Refused,
@@ -39,6 +41,29 @@ impl Class {
             | Cause::Connect(std::io::ErrorKind::TimedOut)
             | Cause::Io(std::io::ErrorKind::TimedOut) => Self::Timeout,
             _ => Self::Other,
+        }
+    }
+
+    /// The original reads the words of the TLS library's error: a certificate or a handshake is `tls`, a peer that
+    /// does not speak TLS at all is not.
+    fn of_tls(error: &TlsError) -> Self {
+        let detail = match error {
+            TlsError::Alert(detail) | TlsError::Protocol(detail) => detail.to_ascii_lowercase(),
+            _ => return Self::Tls,
+        };
+        if [
+            "certificate",
+            "tls",
+            "handshake",
+            "unknownissuer",
+            "invalid peer",
+        ]
+        .iter()
+        .any(|word| detail.contains(word))
+        {
+            Self::Tls
+        } else {
+            Self::Other
         }
     }
 

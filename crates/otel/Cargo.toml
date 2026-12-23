@@ -16,6 +16,7 @@ sr-log = { path = "../../lib/log" }
 sr-otlp = { path = "../../lib/otlp" }
 sr-rt = { path = "../../lib/rt" }
 sr-sys = { path = "../../lib/sys" }
+sr-time = { path = "../../lib/time" }
 sr-tls = { path = "../../lib/tls" }
 
 [dev-dependencies]

@@ -667,6 +667,7 @@ dependencies = [
  "sr-otlp",
  "sr-rt",
  "sr-sys",
+ "sr-time",
  "sr-tls",
  "sr-tls-ffi",
 ]

@@ -39,3 +39,19 @@ fn a_host_port_endpoint_builds_with_the_default_endpoint() {
         assert_eq!(log.lines_with("is not a URL"), 1);
     });
 }
+
+#[test]
+fn a_ca_certificate_that_is_no_pem_fails_the_build_with_its_own_words() {
+    run::run(|env, _log| async move {
+        let mut config = settings(
+            Some("https://collector:4318".to_owned()),
+            Variables::default(),
+        );
+        config.ca_pem = Some(b"not pem".to_vec());
+        let error = OtelTracer::otlp(&config, &env).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "building the OTLP exporter: the CA certificate is not valid PEM"
+        );
+    });
+}

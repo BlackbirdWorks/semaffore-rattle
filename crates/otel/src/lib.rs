@@ -10,6 +10,7 @@ mod resource;
 pub mod sampler;
 mod settings;
 mod tracer;
+mod userinfo;
 mod variables;
 
 pub use export::{
@@ -20,7 +21,7 @@ pub use ids::{new_span_id, new_trace_id, IdSource, SystemIds};
 pub use propagator::{build_propagator, propagator_fields};
 pub use resource::{build_resource, parse_resource_attributes};
 pub use settings::{enabled, signal_on, SdkSettings, Settings};
-pub use tracer::{Env, OtelTracer};
+pub use tracer::{otlp_exporter, Env, OtelTracer};
 pub use variables::{Variables, NAMES};
 
 use std::collections::BTreeMap;

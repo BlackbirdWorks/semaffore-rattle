@@ -1,0 +1,5 @@
+GET /health?x=1 HTTP/1.1
+host: relay
+connection: close
+origin: http://a.example
+

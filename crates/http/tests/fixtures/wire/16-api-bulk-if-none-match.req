@@ -1,0 +1,9 @@
+POST /ofrep/v1/evaluate/flags HTTP/1.1
+host: relay
+connection: close
+x-api-key: {KEY}
+content-type: application/json
+if-none-match: *
+content-length: 45
+
+{"context":{"targetingKey":"u","tier":"vip"}}

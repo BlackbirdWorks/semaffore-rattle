@@ -1,0 +1,5 @@
+GET /nope HTTP/1.1
+host: relay
+connection: close
+sec-fetch-site: cross-site
+

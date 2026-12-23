@@ -1,0 +1,19 @@
+number:
+  variations: {a: 1.0, b: 2.5}
+  defaultRule: {variation: a}
+plain:
+  variations: {on: true, off: false}
+  defaultRule: {variation: on}
+  metadata: {owner: "a<b>&c", weight: 1.0, n: 3, nested: {x: 1}, semaphore_cacheable: nope}
+ruled:
+  variations: {a: alpha, b: beta}
+  targeting:
+    - {name: vips, query: 'tier eq "vip"', variation: a}
+  defaultRule: {variation: b}
+split:
+  variations: {a: {k: 0}, b: {k: [1, 2.0, "z<"], f: 1.5e300}}
+  defaultRule: {percentage: {a: 0, b: 100}}
+off:
+  disable: true
+  variations: {a: a}
+  defaultRule: {variation: a}

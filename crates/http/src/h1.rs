@@ -380,6 +380,9 @@ impl Conn {
         let ended = written.and_then(|mut body| {
             if let Some(place) = place {
                 move_length(&mut out, place);
+                if is_head && response.body.is_empty() {
+                    name_empty_length(&mut out, response.status, place);
+                }
             }
             if !is_head {
                 body.data(&mut out, &response.body)?;
@@ -477,5 +480,24 @@ fn move_length(head: &mut [u8], place: usize) {
         if to < from {
             span.rotate_right(end.saturating_sub(from));
         }
+    }
+}
+
+/// The writer names no length of 0 for a `HEAD` request, where a route that names its place has it.
+fn name_empty_length(head: &mut Vec<u8>, status: u16, place: usize) {
+    const LINE: &[u8] = b"content-length: 0\r\n";
+    let has = head.windows(LINE.len()).any(|part| part == LINE);
+    if has || status == 204 || status == 304 {
+        return;
+    }
+    // behind the status line and the headers ahead of the length
+    let at = head
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| *pair == b"\r\n")
+        .nth(place)
+        .map(|(at, _)| at.saturating_add(2));
+    if let Some(at) = at {
+        head.splice(at..at, LINE.iter().copied());
     }
 }

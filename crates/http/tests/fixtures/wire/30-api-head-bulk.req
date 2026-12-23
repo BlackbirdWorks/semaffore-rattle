@@ -1,0 +1,5 @@
+HEAD /ofrep/v1/evaluate/flags HTTP/1.1
+host: relay
+connection: close
+x-api-key: {KEY}
+

@@ -1,0 +1,4 @@
+POST /livez HTTP/1.1
+host: relay
+connection: close
+

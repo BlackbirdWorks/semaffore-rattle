@@ -531,3 +531,57 @@ pub fn route_template(method: &str, path: &str) -> Option<&'static str> {
         .into_iter()
         .find(|template| method == "POST" && matches(template))
 }
+
+const REFUSED_CROSS_SITE: &str = "{\"message\":\"Cross-site requests are refused: open this address directly in the browser (not from a link of another site) or call it with curl\"}\n";
+
+/// Whether the browser marks the request as sent by a page of another site (semaphore `RefuseCrossSite`).
+fn cross_site(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("sec-fetch-site")
+        .filter(|value| {
+            value
+                .iter()
+                .all(|&b| b == b'\t' || (b' '..0x7F).contains(&b))
+        })
+        .flat_map(|line| line.split(|&b| b == b','))
+        .any(|item| item.trim_ascii().eq_ignore_ascii_case(b"cross-site"))
+}
+
+/// The service of the ops port: the probes, no key, no CORS, cross-site requests refused.
+pub struct OpsService {
+    state: AppState,
+    shared: Shared,
+}
+
+/// The router of the ops port. `/info` is not ported yet.
+#[must_use]
+pub fn ops_router(state: AppState) -> OpsService {
+    let shared = Shared::of(&state);
+    OpsService { state, shared }
+}
+
+impl OpsService {
+    fn route(&self, head: &Head) -> Response {
+        if cross_site(&head.headers) {
+            return json(403, REFUSED_CROSS_SITE.as_bytes().to_vec());
+        }
+        let method = head.method.as_str();
+        let get = method == "GET" || method == "HEAD";
+        match ofrep::split_target(&head.target).0 {
+            "/health" if get => health(),
+            "/livez" if get => livez(&self.state),
+            "/readyz" if get => readyz(&self.state),
+            "/startupz" if get => startupz(&self.state),
+            _ => fallback(method),
+        }
+    }
+}
+
+impl Service for OpsService {
+    fn call<'a>(&'a self, request: Request<'a>) -> BoxFuture<'a, Response> {
+        let mut response = self.route(&request.head);
+        set_length(&mut response);
+        self.shared.version_headers(&mut response.headers);
+        Box::pin(std::future::ready(response))
+    }
+}

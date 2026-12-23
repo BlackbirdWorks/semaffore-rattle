@@ -1,0 +1,7 @@
+OPTIONS /ofrep/v1/evaluate/flags HTTP/1.1
+host: relay
+connection: close
+origin: http://a.example
+access-control-request-method: POST
+access-control-request-headers: x-api-key, content-type
+

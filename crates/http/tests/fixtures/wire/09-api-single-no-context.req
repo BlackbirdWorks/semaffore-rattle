@@ -1,0 +1,8 @@
+POST /ofrep/v1/evaluate/flags/plain HTTP/1.1
+host: relay
+connection: close
+x-api-key: {KEY}
+content-type: application/json
+content-length: 2
+
+{}

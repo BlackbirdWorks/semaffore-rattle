@@ -6,7 +6,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use sr_sys::{flags, lock_exclusive, open_beneath};
+use sr_sys::{flags, lock_exclusive, open_at, open_beneath, read_link};
 
 struct Scratch(PathBuf);
 
@@ -89,4 +89,48 @@ fn a_lock_is_held_by_one_open_file() {
     );
     drop(first);
     lock_exclusive(second.as_fd()).unwrap();
+}
+
+#[test]
+fn an_entry_is_opened_by_name_and_a_link_is_read_from_its_descriptor() {
+    let base = Scratch::new("at");
+    std::fs::write(base.0.join("file"), "in").unwrap();
+    symlink("../some/where", base.0.join("link")).unwrap();
+    let directory = File::open(&base.0).unwrap();
+    let open = |name: &str, flags: u32| {
+        open_at(directory.as_fd(), Path::new(name), flags, 0)
+            .map_err(|error| error.raw_os_error().unwrap_or(0))
+    };
+    let cases: [(&str, &str, u32, Result<(), i32>); 4] = [
+        ("a file", "file", flags::READ_ONLY, Ok(())),
+        ("nothing", "gone", flags::READ_ONLY, Err(2)),
+        ("a link not followed", "link", flags::NOFOLLOW, Err(40)),
+        (
+            "the link itself",
+            "link",
+            flags::PATH | flags::NOFOLLOW,
+            Ok(()),
+        ),
+    ];
+    for (name, entry, flags, want) in cases {
+        assert_eq!(open(entry, flags).map(drop), want, "{name}");
+    }
+    let link = open("link", flags::PATH | flags::NOFOLLOW).unwrap();
+    assert_eq!(
+        read_link(link.as_fd()).unwrap(),
+        PathBuf::from("../some/where")
+    );
+    let file = open("file", flags::PATH).unwrap();
+    assert_eq!(
+        read_link(file.as_fd()).map_err(|error| error.raw_os_error()),
+        Err(Some(2)),
+        "not a link"
+    );
+    let new = flags::WRITE_ONLY | flags::CREATE | flags::EXCLUSIVE;
+    drop(open_at(directory.as_fd(), Path::new("new"), new, 0o600).unwrap());
+    let meta = std::fs::metadata(base.0.join("new")).unwrap();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777,
+        0o600
+    );
 }

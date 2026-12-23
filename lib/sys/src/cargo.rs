@@ -3,17 +3,17 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::CString;
+use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
-use crate::{event, milliseconds, Event, Signal, BATCH, BENEATH, INTEREST, O_CLOEXEC};
+use crate::{event, milliseconds, Event, Signal, BATCH, BENEATH, INTEREST, O_CLOEXEC, PATH_MAX};
 
 fn checked(answer: libc::c_int) -> io::Result<libc::c_int> {
     if answer < 0 {
@@ -52,6 +52,50 @@ pub fn open_beneath(directory: BorrowedFd<'_>, path: &Path, flags: u32) -> io::R
     };
     let descriptor = libc::c_int::try_from(answer).map_err(io::Error::other)?;
     owned(descriptor)
+}
+
+/// Opens the entry `name` of `directory` (`openat`), one step with nothing held back: the caller refuses what leads
+/// out. `mode` is that of a file that the flags create.
+///
+/// # Errors
+///
+/// What `open` says; a name with a NUL is `InvalidInput`.
+pub fn open_at(
+    directory: BorrowedFd<'_>,
+    name: &Path,
+    flags: u32,
+    mode: u32,
+) -> io::Result<OwnedFd> {
+    let name = CString::new(name.as_os_str().as_bytes())?;
+    let flags = libc::c_int::try_from(u64::from(flags) | O_CLOEXEC).map_err(io::Error::other)?;
+    // SAFETY: the name lives for the call, which only reads it.
+    let answer = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags, mode) };
+    owned(answer)
+}
+
+/// The target of the link that `link` names: a descriptor opened with `O_PATH | O_NOFOLLOW`.
+///
+/// # Errors
+///
+/// `ENOENT` when it is not a link, `ENAMETOOLONG` for a target over 4095 bytes.
+pub fn read_link(link: BorrowedFd<'_>) -> io::Result<PathBuf> {
+    let mut target = vec![0; PATH_MAX];
+    // SAFETY: the empty name is a constant, and the pointer and the length are those of one buffer.
+    let answer = unsafe {
+        libc::readlinkat(
+            link.as_raw_fd(),
+            c"".as_ptr(),
+            target.as_mut_ptr().cast(),
+            target.len(),
+        )
+    };
+    let length = usize::try_from(answer).map_err(|_| io::Error::last_os_error())?;
+    // a full buffer may have cut the target
+    if length >= target.len() {
+        return Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG));
+    }
+    target.truncate(length);
+    Ok(PathBuf::from(OsString::from_vec(target)))
 }
 
 /// Takes the exclusive `flock` of an open file without waiting; it is released when the file is closed.

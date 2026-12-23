@@ -15,9 +15,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sr_core::cache::Clock;
-use sr_file::StateDir;
+use sr_file::{Resolution, StateDir};
 use sr_rt::{Handle, Runtime};
 use sr_time::Timestamp;
+
+/// Every way that a source holds a path below its root.
+pub const RESOLUTIONS: [Resolution; 2] = [Resolution::Detect, Resolution::Walk];
 
 /// Runs `test` on a runtime of its own and asserts that it leaves no task behind.
 pub fn run<F: Future<Output = ()>>(test: impl FnOnce(Handle) -> F) {

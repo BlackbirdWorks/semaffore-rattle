@@ -4,8 +4,11 @@
 mod beneath;
 mod cache;
 mod envelope;
+mod walk;
 mod yaml;
 
+#[doc(hidden)]
+pub use beneath::Resolution;
 pub use cache::StateDir;
 
 use std::fs::Metadata;
@@ -30,6 +33,7 @@ const REFUSED: [i32; 5] = [40, 6, 19, 95, 18];
 pub struct FileSource {
     handle: Handle,
     root: PathBuf,
+    resolution: Resolution,
 }
 
 impl FileSource {
@@ -39,7 +43,16 @@ impl FileSource {
         Self {
             handle: handle.clone(),
             root: root.into(),
+            resolution: Resolution::default(),
         }
+    }
+
+    /// The same source that resolves paths as `resolution` says.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_resolution(mut self, resolution: Resolution) -> Self {
+        self.resolution = resolution;
+        self
     }
 
     /// Whether the root is a directory now (semaphore `filestore.New`): a relay does not start with a root that is not
@@ -89,8 +102,8 @@ fn failure(err: &std::io::Error) -> SourceError {
 
 /// The root directory, opened for this one call, so that a replaced mount is followed. Every key is resolved below it
 /// and cannot leave it (semaphore `os.Root`): a relative link inside the root is followed, an absolute one is not.
-fn open_root(root: &Path) -> Result<Root, SourceError> {
-    Root::open(root).map_err(|_| SourceError::RootUnavailable)
+fn open_root(root: &Path, resolution: Resolution) -> Result<Root, SourceError> {
+    Root::open(root, resolution).map_err(|_| SourceError::RootUnavailable)
 }
 
 /// semaphore opens each directory of a path for reading: one that is only searchable refuses what is below it.
@@ -147,11 +160,12 @@ const FOLDER_PAGE: usize = 1000;
 /// place, lists nothing; a root that cannot be opened and a directory that cannot be read are failures.
 fn list_files(
     root: &Path,
+    resolution: Resolution,
     start: &Path,
     prefix: &str,
     below_too: bool,
 ) -> Result<Vec<ObjectInfo>, SourceError> {
-    let dir = open_root(root)?;
+    let dir = open_root(root, resolution)?;
     let gone =
         |err: &std::io::Error| matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
     let here = Path::new(".");
@@ -203,8 +217,12 @@ fn list_files(
     Ok(found)
 }
 
-fn head_file(root: &Path, key: &str) -> Result<Vec<ObjectInfo>, SourceError> {
-    let dir = open_root(root)?;
+fn head_file(
+    root: &Path,
+    resolution: Resolution,
+    key: &str,
+) -> Result<Vec<ObjectInfo>, SourceError> {
+    let dir = open_root(root, resolution)?;
     let path = Path::new(key);
     // the entry itself, not followed: what the walk of `list` reads for it
     match readable_parents(&dir, path).and_then(|()| dir.symlink_metadata(path)) {
@@ -221,11 +239,12 @@ fn head_file(root: &Path, key: &str) -> Result<Vec<ObjectInfo>, SourceError> {
 
 fn read_file(
     root: &Path,
+    resolution: Resolution,
     key: &str,
     // nothing in the product: the test writes the file there, at the one moment that no timing can hit
     after_read: impl FnOnce(),
 ) -> Result<Object, SourceError> {
-    let dir = open_root(root)?;
+    let dir = open_root(root, resolution)?;
     let path = Path::new(key);
     readable_parents(&dir, path).map_err(|e| failure(&e))?;
     // one open that never waits (a FIFO would wait for its writer), and what it opened is what is judged: a look before
@@ -263,8 +282,9 @@ impl Source for FileSource {
                 Self::check_key(dir_part)?;
             }
             let (root, start) = (self.root.clone(), PathBuf::from(dir_part));
+            let resolution = self.resolution;
             let prefix = prefix.to_owned();
-            self.blocking(move || list_files(&root, &start, &prefix, true))
+            self.blocking(move || list_files(&root, resolution, &start, &prefix, true))
                 .await
         })
     }
@@ -278,7 +298,11 @@ impl Source for FileSource {
                 return (Err(refused), false);
             }
             let (root, key) = (self.root.clone(), key.to_owned());
-            (self.blocking(move || head_file(&root, &key)).await, false)
+            let resolution = self.resolution;
+            let found = self
+                .blocking(move || head_file(&root, resolution, &key))
+                .await;
+            (found, false)
         })
     }
 
@@ -297,9 +321,10 @@ impl Source for FileSource {
                 Self::check_key(dir)?;
             }
             let (root, start) = (self.root.clone(), PathBuf::from(dir));
+            let resolution = self.resolution;
             let folder = folder.to_owned();
             let mut entries = self
-                .blocking(move || list_files(&root, &start, &folder, false))
+                .blocking(move || list_files(&root, resolution, &start, &folder, false))
                 .await?;
             entries.retain(|o| token.is_none_or(|after| o.key.as_str() > after));
             let next = (entries.len() > FOLDER_PAGE).then(|| {
@@ -317,7 +342,9 @@ impl Source for FileSource {
         Box::pin(async move {
             Self::check_key(key)?;
             let (root, key) = (self.root.clone(), key.to_owned());
-            self.blocking(move || read_file(&root, &key, || {})).await
+            let resolution = self.resolution;
+            self.blocking(move || read_file(&root, resolution, &key, || {}))
+                .await
         })
     }
 }
@@ -328,7 +355,7 @@ mod tests {
 
     use std::path::PathBuf;
 
-    use super::{list_files, read_file};
+    use super::{list_files, read_file, Resolution};
 
     #[test]
     fn a_file_written_while_it_is_read_is_read_again() {
@@ -355,12 +382,12 @@ mod tests {
             std::fs::create_dir(&dir).unwrap();
             let path = dir.join("f.yaml");
             std::fs::write(&path, "first").unwrap();
-            let read = read_file(&dir, "f.yaml", || {
+            let read = read_file(&dir, Resolution::Detect, "f.yaml", || {
                 std::fs::write(&path, case.written).unwrap();
             })
             .unwrap();
             assert_eq!(read.body, b"first", "{}", case.name);
-            let listed = list_files(&dir, &PathBuf::new(), "", true).unwrap();
+            let listed = list_files(&dir, Resolution::Detect, &PathBuf::new(), "", true).unwrap();
             let now = listed.first().map(|info| info.version.clone());
             assert_ne!(
                 Some(read.version),

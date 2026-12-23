@@ -8,7 +8,7 @@ mod poll;
 mod signals;
 mod sockets;
 
-pub use files::{lock_exclusive, open_beneath};
+pub use files::{lock_exclusive, open_at, open_beneath, read_link};
 pub use poll::{EventFd, Poller};
 pub use signals::Signals;
 pub use sockets::{connect, random, set_backlog};

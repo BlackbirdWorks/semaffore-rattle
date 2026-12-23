@@ -1,12 +1,15 @@
+use std::ffi::OsString;
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::os::linux;
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 
 use super::{checked, owned};
-use crate::{BENEATH, O_CLOEXEC};
+use crate::{BENEATH, O_CLOEXEC, PATH_MAX};
 
+/// `ENAMETOOLONG`
+const TOO_LONG: i32 = 36;
 /// `LOCK_EX | LOCK_NB`
 const EXCLUSIVE: u32 = 2 | 4;
 
@@ -25,6 +28,45 @@ pub fn open_beneath(directory: BorrowedFd<'_>, path: &Path, flags: u32) -> io::R
         &how,
         how.len(),
     ))
+}
+
+/// The bytes of a name that a call takes.
+fn name_of(path: &Path) -> io::Result<&[u8]> {
+    let name = path.as_os_str().as_bytes();
+    if name.contains(&0) {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    Ok(name)
+}
+
+pub fn open_at(
+    directory: BorrowedFd<'_>,
+    name: &Path,
+    flags: u32,
+    mode: u32,
+) -> io::Result<OwnedFd> {
+    let flags = u32::try_from(u64::from(flags) | O_CLOEXEC).map_err(io::Error::other)?;
+    owned(linux::openat(
+        directory.as_raw_fd() as u32,
+        name_of(name)?,
+        flags,
+        mode,
+    ))
+}
+
+pub fn read_link(link: BorrowedFd<'_>) -> io::Result<PathBuf> {
+    let mut target = vec![0; PATH_MAX];
+    let length = checked(linux::readlinkat(
+        link.as_raw_fd() as u32,
+        b"",
+        &mut target,
+        PATH_MAX as u32,
+    ))?;
+    if length >= target.len() {
+        return Err(io::Error::from_raw_os_error(TOO_LONG));
+    }
+    target.truncate(length);
+    Ok(PathBuf::from(OsString::from_vec(target)))
 }
 
 pub fn lock_exclusive(file: BorrowedFd<'_>) -> io::Result<()> {

@@ -1,7 +1,12 @@
 //! What is not a regular file where a file is expected never makes a read or a save wait (semaphore `filestore`,
 //! which opens without blocking and judges what it opened, and `statedir`).
 
-#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 mod support;
 
@@ -16,7 +21,7 @@ use sr_core::cache::SnapshotCache;
 use sr_core::source::{Source, SourceError};
 use sr_file::FileSource;
 use sr_rt::{Handle, Runtime, ThreadTimer};
-use support::{state_dir, TempDir};
+use support::{state_dir, TempDir, RESOLUTIONS};
 
 /// The longest a row waits for something that has to happen: a guard against a hang, never a pause.
 const GUARD: Duration = Duration::from_secs(20);
@@ -72,19 +77,25 @@ fn a_flag_file_that_is_not_a_regular_file_is_refused_without_waiting() {
             make: |path| std::os::unix::fs::symlink("/dev/zero", path).is_ok(),
         },
     ];
-    for case in cases {
+    for (how, case) in RESOLUTIONS
+        .iter()
+        .flat_map(|how| cases.iter().map(move |case| (*how, case)))
+    {
         let root = TempDir::new();
         if !(case.make)(&root.path().join("a.yaml")) {
             continue;
         }
         let path = root.path().to_owned();
         let got = bounded(case.name, |handle| async move {
-            FileSource::new(&handle, path).read("a.yaml").await
+            FileSource::new(&handle, path)
+                .with_resolution(how)
+                .read("a.yaml")
+                .await
         });
         assert_eq!(
             got.map(|o| o.body),
             Err(SourceError::Denied),
-            "{}",
+            "{} {how:?}",
             case.name
         );
     }
@@ -115,12 +126,13 @@ fn a_flag_file_swapped_with_a_fifo_while_it_is_read_never_hangs_the_read() {
     });
     let under = root.path().to_owned();
     let odd = bounded("swapped", |handle| async move {
-        let source = FileSource::new(&handle, under);
         let mut odd = Vec::new();
-        for _ in 0..READS {
+        for round in 0..READS * 2 {
+            let how = RESOLUTIONS[round % 2];
+            let source = FileSource::new(&handle, &under).with_resolution(how);
             match source.read("a.yaml").await {
                 Ok(_) | Err(SourceError::Denied) => {}
-                Err(other) => odd.push(other),
+                Err(other) => odd.push((how, other)),
             }
         }
         odd

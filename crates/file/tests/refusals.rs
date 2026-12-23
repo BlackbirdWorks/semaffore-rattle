@@ -15,7 +15,7 @@ use sr_crypto::sha256::sha256;
 use sr_file::{FileSource, StateDir};
 use sr_log::{Capture, Format, Level, Logger};
 use sr_rt::Handle;
-use support::{run, state_dir, TempDir};
+use support::{run, state_dir, TempDir, RESOLUTIONS};
 
 fn logged(handle: &Handle, dir: &Path) -> (StateDir, Capture) {
     let capture = Capture::default();
@@ -243,28 +243,31 @@ fn keys_and_sizes_are_refused_by_name() {
             .unwrap()
             .set_len((16 << 20) + 1)
             .unwrap();
-        let source = FileSource::new(&handle, root.path());
-        assert_eq!(source.check_root().await, Ok(()));
-        let gone = FileSource::new(&handle, root.path().join("a"));
-        assert_eq!(gone.check_root().await, Err(SourceError::RootUnavailable));
-        let cases = [
-            ("", SourceError::BadKey),
-            ("../a", SourceError::BadKey),
-            ("/a", SourceError::BadKey),
-            ("./a", SourceError::BadKey),
-            ("a/", SourceError::NotFound),
-            ("a/b", SourceError::NotFound),
-            ("big", SourceError::TooLarge),
-        ];
-        for (key, want) in cases {
-            assert_eq!(source.read(key).await.map(|o| o.key), Err(want), "{key}");
+        for how in RESOLUTIONS {
+            let source = FileSource::new(&handle, root.path()).with_resolution(how);
+            assert_eq!(source.check_root().await, Ok(()));
+            let gone = FileSource::new(&handle, root.path().join("a"));
+            assert_eq!(gone.check_root().await, Err(SourceError::RootUnavailable));
+            let cases = [
+                ("", SourceError::BadKey),
+                ("../a", SourceError::BadKey),
+                ("/a", SourceError::BadKey),
+                ("./a", SourceError::BadKey),
+                ("a/", SourceError::NotFound),
+                ("a/b", SourceError::NotFound),
+                ("big", SourceError::TooLarge),
+            ];
+            for (key, want) in cases {
+                let got = source.read(key).await.map(|o| o.key);
+                assert_eq!(got, Err(want), "{key} {how:?}");
+            }
+            assert_eq!(source.head("..").await.0, Err(SourceError::BadKey));
+            assert_eq!(source.list("../x").await, Err(SourceError::BadKey));
+            assert_eq!(
+                source.list_folder("../", None).await.map(|p| p.next),
+                Err(SourceError::BadKey)
+            );
         }
-        assert_eq!(source.head("..").await.0, Err(SourceError::BadKey));
-        assert_eq!(source.list("../x").await, Err(SourceError::BadKey));
-        assert_eq!(
-            source.list_folder("../", None).await.map(|p| p.next),
-            Err(SourceError::BadKey)
-        );
     });
 }
 
@@ -275,13 +278,15 @@ fn a_folder_is_listed_a_thousand_entries_at_a_time() {
         for at in 0..1001 {
             std::fs::write(root.path().join(format!("f{at:04}")), "").unwrap();
         }
-        let source = FileSource::new(&handle, root.path());
-        let first = source.list_folder("", None).await.unwrap();
-        assert_eq!(first.entries.len(), 1000);
-        assert_eq!(first.next.as_deref(), Some("f0999"));
-        let rest = source.list_folder("", first.next.as_deref()).await.unwrap();
-        let keys: Vec<_> = rest.entries.iter().map(|o| o.key.as_str()).collect();
-        assert_eq!((keys, rest.next), (vec!["f1000"], None));
+        for how in RESOLUTIONS {
+            let source = FileSource::new(&handle, root.path()).with_resolution(how);
+            let first = source.list_folder("", None).await.unwrap();
+            assert_eq!(first.entries.len(), 1000);
+            assert_eq!(first.next.as_deref(), Some("f0999"));
+            let rest = source.list_folder("", first.next.as_deref()).await.unwrap();
+            let keys: Vec<_> = rest.entries.iter().map(|o| o.key.as_str()).collect();
+            assert_eq!((keys, rest.next), (vec!["f1000"], None), "{how:?}");
+        }
     });
 }
 

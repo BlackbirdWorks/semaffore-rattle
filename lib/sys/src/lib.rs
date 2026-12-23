@@ -11,13 +11,22 @@ mod imp;
 mod imp;
 
 pub use imp::{
-    connect, lock_exclusive, open_beneath, random, set_backlog, EventFd, Poller, Signals,
+    connect, lock_exclusive, open_at, open_beneath, random, read_link, set_backlog, EventFd,
+    Poller, Signals,
 };
 
 /// The `open` flags of x86-64 Linux, which `std` does not name.
 pub mod flags {
     /// `O_RDONLY`
     pub const READ_ONLY: u32 = 0;
+    /// `O_WRONLY`
+    pub const WRITE_ONLY: u32 = 1;
+    /// `O_RDWR`
+    pub const READ_WRITE: u32 = 2;
+    /// `O_CREAT`
+    pub const CREATE: u32 = 0o100;
+    /// `O_EXCL`
+    pub const EXCLUSIVE: u32 = 0o200;
     /// `O_NONBLOCK`: an open never waits, not even for the writer of a FIFO.
     pub const NONBLOCK: u32 = 0o4_000;
     /// `O_DIRECTORY`
@@ -28,6 +37,8 @@ pub mod flags {
     pub const PATH: u32 = 0o10_000_000;
 }
 
+/// The longest path of Linux, its NUL included.
+const PATH_MAX: usize = 4096;
 const O_CLOEXEC: u64 = 0o2_000_000;
 /// `RESOLVE_NO_MAGICLINKS | RESOLVE_BENEATH`
 const BENEATH: u64 = 0x02 | 0x08;

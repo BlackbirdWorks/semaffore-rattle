@@ -1,7 +1,11 @@
 //! What the file source says about a root, a set prefix and a link (semaphore `filestore`, each row run there): a
 //! failure keeps what was read, an empty listing removes it.
 
-#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing
+)]
 
 mod support;
 
@@ -12,7 +16,7 @@ use std::sync::Arc;
 use sr_core::cache::{ObjectRecord, SetRecord, SnapshotCache};
 use sr_core::source::{Source, SourceError};
 use sr_file::FileSource;
-use support::{run, state_dir, TempDir};
+use support::{run, state_dir, TempDir, RESOLUTIONS};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Want {
@@ -132,7 +136,10 @@ fn cases() -> Vec<Case> {
 #[test]
 fn a_listing_fails_or_is_empty_as_semaphores() {
     run(|handle| async move {
-        for case in cases() {
+        for (how, case) in RESOLUTIONS
+            .iter()
+            .flat_map(|how| cases().into_iter().map(move |case| (*how, case)))
+        {
             let base = TempDir::new();
             std::fs::create_dir_all(base.path().join("root/sets")).unwrap();
             std::fs::write(base.path().join("root/sets/a.yaml"), "a").unwrap();
@@ -145,7 +152,8 @@ fn a_listing_fails_or_is_empty_as_semaphores() {
             let got = if case.needs_permissions && privileged {
                 None
             } else {
-                let source = FileSource::new(&handle, base.path().join("root"));
+                let source =
+                    FileSource::new(&handle, base.path().join("root")).with_resolution(how);
                 Some(match source.list("sets/").await {
                     Ok(found) => Ok(found.into_iter().map(|o| o.key).collect::<Vec<_>>()),
                     Err(err) => Err(err),
@@ -162,7 +170,7 @@ fn a_listing_fails_or_is_empty_as_semaphores() {
                 Want::Failed(err) => Err(err),
             };
             if let Some(got) = got {
-                assert_eq!(got, want, "{}", case.name);
+                assert_eq!(got, want, "{} {how:?}", case.name);
             }
         }
     });
@@ -188,18 +196,21 @@ fn a_file_link_is_read_only_inside_the_root() {
                 want: Err(SourceError::Denied),
             },
         ];
-        for case in cases {
+        for (how, case) in RESOLUTIONS
+            .iter()
+            .flat_map(|how| cases.iter().map(move |case| (*how, case)))
+        {
             let base = TempDir::new();
             std::fs::create_dir(base.path().join("root")).unwrap();
             std::fs::write(base.path().join("root/in.yaml"), "in").unwrap();
             std::fs::write(base.path().join("out.yaml"), "out").unwrap();
             symlink(case.target, base.path().join("root/a.yaml")).unwrap();
-            let source = FileSource::new(&handle, base.path().join("root"));
+            let source = FileSource::new(&handle, base.path().join("root")).with_resolution(how);
             let got = source.read("a.yaml").await.map(|object| object.body);
             assert_eq!(
                 got,
-                case.want.map(|s| s.as_bytes().to_vec()),
-                "{}",
+                case.want.clone().map(|s| s.as_bytes().to_vec()),
+                "{} {how:?}",
                 case.name
             );
         }
@@ -339,19 +350,20 @@ fn a_file_that_vanishes_during_a_listing_does_not_empty_the_source() {
                 }
             }
         });
-        let source = FileSource::new(&handle, base.path());
         let mut wrong = None;
-        for _ in 0..2000 {
+        for round in 0..4000 {
+            let how = RESOLUTIONS[round % 2];
+            let source = FileSource::new(&handle, base.path()).with_resolution(how);
             match source.list("").await {
                 Ok(found) => {
                     let kept = found
                         .iter()
                         .filter(|o| o.key == "a.yaml" || o.key == "c.yaml");
                     if kept.count() != 2 {
-                        wrong = Some("a file that stayed is not listed".to_owned());
+                        wrong = Some(format!("{how:?}: a file that stayed is not listed"));
                     }
                 }
-                Err(err) => wrong = Some(err.to_string()),
+                Err(err) => wrong = Some(format!("{how:?}: {err}")),
             }
             if wrong.is_some() {
                 break;

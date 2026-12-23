@@ -255,3 +255,40 @@ fn an_instance_token_that_is_refused_is_asked_again() {
         [PUT, ROLES, PUT, ROLES, ROLE]
     );
 }
+
+#[test]
+fn every_failure_has_its_text() {
+    let cases = [
+        (CredsError::NotConfigured, "no credentials are configured"),
+        (
+            CredsError::Profile("role_arn"),
+            "the shared profile gives credentials by `role_arn`, which is not supported",
+        ),
+        (CredsError::TokenFile, "the token file cannot be read"),
+        (
+            CredsError::Endpoint,
+            "the credentials endpoint is not allowed",
+        ),
+        (
+            CredsError::Request,
+            "the credentials request cannot be built",
+        ),
+        (
+            CredsError::Transport(Cause::Dns),
+            "the credentials service cannot be reached",
+        ),
+        (
+            CredsError::Refused(403, None),
+            "the credentials service answered status 403",
+        ),
+        (
+            CredsError::Refused(403, Some("AccessDenied".to_owned())),
+            "the credentials service answered status 403 (AccessDenied)",
+        ),
+        (CredsError::Answer, "the answer holds no credentials"),
+        (CredsError::Timeout, "loading the credentials timed out"),
+    ];
+    for (error, want) in cases {
+        assert_eq!(error.to_string(), want);
+    }
+}

@@ -682,6 +682,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sr-valkey"
+version = "0.1.0"
+dependencies = [
+ "sr-resp",
+ "sr-rt",
+ "sr-tls",
+ "sr-tls-ffi",
+]
+
+[[package]]
 name = "sr-xml"
 version = "0.1.0"
 dependencies = [

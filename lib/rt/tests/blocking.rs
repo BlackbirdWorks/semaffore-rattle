@@ -11,6 +11,8 @@ use common::Drops;
 use sr_rt::{Config, JoinHandle, Runtime};
 
 const LONG: Duration = Duration::from_secs(600);
+/// Fails a test that would hang.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 fn small() -> Runtime {
     Runtime::with_config(Config::new(1).blocking_threads(1).blocking_queue(1)).unwrap()
@@ -97,7 +99,7 @@ fn an_aborted_job_that_has_not_started_never_runs() {
 
 #[test]
 fn shutdown_drops_queued_jobs_and_waits_for_the_running_one() {
-    let runtime = small();
+    let mut runtime = small();
     let (release, first) = occupy(&runtime);
     let drops = Drops::new();
     let tasks: Vec<_> = (0..3)
@@ -114,4 +116,19 @@ fn shutdown_drops_queued_jobs_and_waits_for_the_running_one() {
     assert!(runtime.shutdown(LONG).is_clean());
     assert_eq!(drops.live(), 0);
     drop((first, tasks));
+}
+
+#[test]
+fn a_job_with_a_free_place_starts_while_every_worker_is_busy() {
+    let runtime = Runtime::new(1).unwrap();
+    let handle = runtime.handle();
+    let value = runtime.spawn(async move {
+        let (entered, running) = channel();
+        let job = handle.spawn_blocking(move || entered.send(6).unwrap());
+        // the one worker is held here, so the job cannot depend on it to start
+        let value = running.recv_timeout(PATIENCE).unwrap();
+        job.await.unwrap();
+        value
+    });
+    assert_eq!(runtime.block_on(value).unwrap(), 6);
 }

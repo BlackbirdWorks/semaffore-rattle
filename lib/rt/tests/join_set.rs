@@ -94,7 +94,7 @@ fn an_aborted_parent_takes_its_set_with_it() {
 
 #[test]
 fn a_set_on_a_shut_down_runtime_reports_cancelled() {
-    let runtime = Runtime::new(1).unwrap();
+    let mut runtime = Runtime::new(1).unwrap();
     let mut set = JoinSet::new(&runtime.handle());
     runtime.shutdown(std::time::Duration::MAX);
     set.spawn(async {});

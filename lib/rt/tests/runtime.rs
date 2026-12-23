@@ -219,7 +219,7 @@ fn metrics_count_waiting_and_queued_tasks() {
 
 #[test]
 fn shutdown_drops_every_task_and_joins_the_threads() {
-    let runtime = Runtime::new(4).unwrap();
+    let mut runtime = Runtime::new(4).unwrap();
     let drops = Drops::new();
     let tasks: Vec<_> = (0..200).map(|_| parked(&runtime, &drops)).collect();
     let report = runtime.shutdown(LONG);
@@ -234,7 +234,7 @@ fn shutdown_drops_every_task_and_joins_the_threads() {
 
 #[test]
 fn a_spawn_after_shutdown_is_cancelled_at_once() {
-    let runtime = Runtime::new(1).unwrap();
+    let mut runtime = Runtime::new(1).unwrap();
     let handle = runtime.handle();
     assert!(runtime.shutdown(LONG).is_clean());
     let drops = Drops::new();
@@ -247,7 +247,7 @@ fn a_spawn_after_shutdown_is_cancelled_at_once() {
 
 #[test]
 fn shutdown_reports_a_stuck_thread_and_a_later_call_joins_it() {
-    let runtime = Runtime::new(2).unwrap();
+    let mut runtime = Runtime::new(2).unwrap();
     let (entered, running) = mpsc::channel();
     let (release, resume) = mpsc::channel::<()>();
     let task = runtime.spawn(async move {

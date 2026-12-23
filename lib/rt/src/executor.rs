@@ -228,6 +228,10 @@ struct Ending {
 
 impl Drop for Ending {
     fn drop(&mut self) {
+        // Rattle aborts on a panic. Under cargo an unwinding task would leave its awaiters waiting for good.
+        if thread::panicking() {
+            std::process::abort();
+        }
         self.ended.store(true, Ordering::Release);
         self.shared.running.fetch_sub(1, Ordering::AcqRel);
         if let Some(joiner) = lock(&self.shared.joiner).as_ref() {
@@ -240,7 +244,7 @@ impl Drop for Ending {
 /// by one of its own tasks.
 pub struct Runtime {
     handle: Handle,
-    threads: Mutex<Vec<Worker>>,
+    threads: Vec<Worker>,
 }
 
 impl Runtime {
@@ -273,9 +277,9 @@ impl Runtime {
             running: AtomicUsize::new(0),
             joiner: Mutex::new(None),
         });
-        let runtime = Self {
+        let mut runtime = Self {
             handle: Handle { shared },
-            threads: Mutex::new(Vec::new()),
+            threads: Vec::new(),
         };
         for _ in 0..config.workers {
             let shared = Arc::clone(&runtime.handle.shared);
@@ -288,7 +292,11 @@ impl Runtime {
         Ok(runtime)
     }
 
-    fn start(&self, name: &str, work: impl FnOnce() + Send + 'static) -> Result<(), StartError> {
+    fn start(
+        &mut self,
+        name: &str,
+        work: impl FnOnce() + Send + 'static,
+    ) -> Result<(), StartError> {
         let ended = Arc::new(AtomicBool::new(false));
         let shared = Arc::clone(&self.handle.shared);
         shared.running.fetch_add(1, Ordering::AcqRel);
@@ -303,7 +311,7 @@ impl Runtime {
                 work();
             })
             .map_err(StartError::Thread)?;
-        lock(&self.threads).push(Worker { ended, thread });
+        self.threads.push(Worker { ended, thread });
         Ok(())
     }
 
@@ -322,7 +330,8 @@ impl Runtime {
         self.handle.spawn(future)
     }
 
-    /// Runs `future` on the calling thread while the workers run the tasks.
+    /// Runs `future` on the calling thread while the workers run the tasks. A task must not call it: it would hold its
+    /// worker.
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
         block_on(future)
     }
@@ -354,7 +363,7 @@ impl Runtime {
     /// Aborts every task, waits at most `timeout` for the threads to end and joins those that did.
     ///
     /// A thread is late only if a task or a blocking job does not return. Calling again waits for it again.
-    pub fn shutdown(&self, timeout: Duration) -> ShutdownReport {
+    pub fn shutdown(&mut self, timeout: Duration) -> ShutdownReport {
         let shared = &self.handle.shared;
         let tasks: Vec<Arc<Task>> = {
             let mut inner = lock(&shared.inner);
@@ -372,7 +381,7 @@ impl Runtime {
         self.join_ended();
         ShutdownReport {
             alive_tasks: self.alive_tasks(),
-            stuck_threads: lock(&self.threads).len(),
+            stuck_threads: self.threads.len(),
         }
     }
 
@@ -396,15 +405,11 @@ impl Runtime {
         *lock(&shared.joiner) = None;
     }
 
-    fn join_ended(&self) {
-        let ended: Vec<Worker> = {
-            let mut threads = lock(&self.threads);
-            let (ended, running) = std::mem::take(&mut *threads)
-                .into_iter()
-                .partition(|worker| worker.ended.load(Ordering::Acquire));
-            *threads = running;
-            ended
-        };
+    fn join_ended(&mut self) {
+        let (ended, running): (Vec<Worker>, Vec<Worker>) = std::mem::take(&mut self.threads)
+            .into_iter()
+            .partition(|worker| worker.ended.load(Ordering::Acquire));
+        self.threads = running;
         for worker in ended {
             join(worker.thread);
         }

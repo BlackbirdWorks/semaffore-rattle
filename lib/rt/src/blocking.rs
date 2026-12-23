@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use crate::executor::Handle;
 use crate::oneshot;
-use crate::semaphore::Semaphore;
+use crate::semaphore::{OwnedPermit, Semaphore};
 use crate::std_compat::{lock, wait};
 use crate::task::JoinHandle;
 
@@ -35,7 +35,12 @@ impl Pool {
         }
     }
 
-    fn push(&self, job: Job) {
+    /// Queues `job`, which holds `place` until a thread takes it.
+    fn push(&self, place: OwnedPermit, job: impl FnOnce() + Send + 'static) {
+        let job: Job = Box::new(move || {
+            drop(place);
+            job();
+        });
         let mut queue = lock(&self.queue);
         if queue.stopped {
             drop(queue);
@@ -82,8 +87,17 @@ impl Pool {
     }
 }
 
+async fn output_of<T>(receive: oneshot::Receiver<T>) -> T {
+    match receive.await {
+        Ok(output) => output,
+        // only a shutdown drops a job, and it aborts this task first
+        Err(_) => std::future::pending().await,
+    }
+}
+
 impl Handle {
-    /// Runs `job` on a blocking thread. While the queue is full the job waits its turn inside the returned task.
+    /// Runs `job` on a blocking thread. It is queued by this call if there is a place; while the queue is full it waits
+    /// its turn inside the returned task.
     ///
     /// Aborting a job that has not started drops it unrun. One that runs cannot be stopped: the handle reports it
     /// cancelled, and the runtime still joins its thread.
@@ -92,23 +106,25 @@ impl Handle {
         job: impl FnOnce() -> T + Send + 'static,
     ) -> JoinHandle<T> {
         let pool = Arc::clone(self.pool());
-        self.spawn(async move {
-            if let Ok(place) = Arc::clone(&pool.places).acquire_owned().await {
-                let (send, receive) = oneshot::channel();
-                pool.push(Box::new(move || {
-                    drop(place);
-                    if !send.is_closed() {
-                        // the task may have been aborted while the job ran
-                        drop(send.send(job()));
-                    }
-                }));
-                if let Ok(output) = receive.await {
-                    return output;
-                }
+        let (send, receive) = oneshot::channel();
+        let run = move || {
+            // the task may have been aborted before or while the job ran
+            if !send.is_closed() {
+                drop(send.send(job()));
             }
-            // only a shutdown drops a job, and it aborts this task first
-            std::future::pending().await
-        })
+        };
+        match Arc::clone(&pool.places).try_acquire_owned() {
+            Ok(place) => {
+                pool.push(place, run);
+                self.spawn(output_of(receive))
+            }
+            Err(_) => self.spawn(async move {
+                if let Ok(place) = Arc::clone(&pool.places).acquire_owned().await {
+                    pool.push(place, run);
+                }
+                output_of(receive).await
+            }),
+        }
     }
 
     /// Jobs that wait in the queue for a blocking thread.

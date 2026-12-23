@@ -10,7 +10,27 @@ mod imp;
 #[path = "rattle/mod.rs"]
 mod imp;
 
-pub use imp::{connect, random, set_backlog, EventFd, Poller, Signals};
+pub use imp::{
+    connect, lock_exclusive, open_beneath, random, set_backlog, EventFd, Poller, Signals,
+};
+
+/// The `open` flags of x86-64 Linux, which `std` does not name.
+pub mod flags {
+    /// `O_RDONLY`
+    pub const READ_ONLY: u32 = 0;
+    /// `O_NONBLOCK`: an open never waits, not even for the writer of a FIFO.
+    pub const NONBLOCK: u32 = 0o4_000;
+    /// `O_DIRECTORY`
+    pub const DIRECTORY: u32 = 0o200_000;
+    /// `O_NOFOLLOW`
+    pub const NOFOLLOW: u32 = 0o400_000;
+    /// `O_PATH`: the entry is named, not opened.
+    pub const PATH: u32 = 0o10_000_000;
+}
+
+const O_CLOEXEC: u64 = 0o2_000_000;
+/// `RESOLVE_NO_MAGICLINKS | RESOLVE_BENEATH`
+const BENEATH: u64 = 0x02 | 0x08;
 
 /// What a descriptor is ready for. A hang up or an error makes it ready for both, so that the next call reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

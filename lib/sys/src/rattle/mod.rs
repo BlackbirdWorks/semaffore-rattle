@@ -3,10 +3,12 @@
 //! The `unsafe` blocks take ownership of a descriptor that a raw call has just opened: `std::os::linux` returns
 //! numbers, and `OwnedFd::from_raw_fd` is the only public way to own one.
 
+mod files;
 mod poll;
 mod signals;
 mod sockets;
 
+pub use files::{lock_exclusive, open_beneath};
 pub use poll::{EventFd, Poller};
 pub use signals::Signals;
 pub use sockets::{connect, random, set_backlog};

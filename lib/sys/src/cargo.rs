@@ -3,14 +3,17 @@
 
 #![allow(unsafe_code)]
 
+use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
-use crate::{event, milliseconds, Event, Signal, BATCH, INTEREST};
+use crate::{event, milliseconds, Event, Signal, BATCH, BENEATH, INTEREST, O_CLOEXEC};
 
 fn checked(answer: libc::c_int) -> io::Result<libc::c_int> {
     if answer < 0 {
@@ -25,6 +28,41 @@ fn owned(answer: libc::c_int) -> io::Result<OwnedFd> {
     let descriptor = checked(answer)?;
     // SAFETY: the call has just opened the descriptor, so nothing else owns it.
     Ok(unsafe { OwnedFd::from_raw_fd(descriptor) })
+}
+
+/// Opens `path` below `directory` (`openat2`): neither `..`, a link nor an absolute target leads out of it, which the
+/// kernel holds against renames that race with the walk.
+///
+/// # Errors
+///
+/// `EXDEV` for a path that leaves the directory, `EAGAIN` for a walk that a rename disturbed, else what `open` says.
+pub fn open_beneath(directory: BorrowedFd<'_>, path: &Path, flags: u32) -> io::Result<OwnedFd> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // `struct open_how`: flags, mode, resolve
+    let how: [u64; 3] = [u64::from(flags) | O_CLOEXEC, 0, BENEATH];
+    // SAFETY: the path and `how` live for the call, which only reads them, and the size is that of `how`.
+    let answer = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            directory.as_raw_fd(),
+            path.as_ptr(),
+            how.as_ptr(),
+            std::mem::size_of_val(&how),
+        )
+    };
+    let descriptor = libc::c_int::try_from(answer).map_err(io::Error::other)?;
+    owned(descriptor)
+}
+
+/// Takes the exclusive `flock` of an open file without waiting; it is released when the file is closed.
+///
+/// # Errors
+///
+/// `WouldBlock` while another open file holds it.
+pub fn lock_exclusive(file: BorrowedFd<'_>) -> io::Result<()> {
+    // SAFETY: the call takes no pointer.
+    let answer = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    checked(answer).map(drop)
 }
 
 /// An epoll instance. Every descriptor is watched for both directions, edge triggered.

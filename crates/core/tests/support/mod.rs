@@ -188,3 +188,14 @@ impl Waiter for ManualWaiter {
         })
     }
 }
+
+/// A logger and what it writes, for a test that reads the lines of a registry.
+pub fn logger() -> (sr_log::Logger, sr_log::Capture) {
+    let capture = sr_log::Capture::default();
+    let log = sr_log::Logger::new(
+        sr_log::Format::Text,
+        sr_log::Level::Debug,
+        std::sync::Arc::new(capture.clone()),
+    );
+    (log, capture)
+}

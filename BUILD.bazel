@@ -1,0 +1,5 @@
+# The workspace manifest and lock file, for the crates.io dependencies of ffi/tls.
+exports_files([
+    "Cargo.lock",
+    "Cargo.toml",
+])

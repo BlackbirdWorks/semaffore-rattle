@@ -1,0 +1,71 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+load(":axioms.bzl", "TLS_AXIOMS", "TLS_FOREIGN_STACK", "TLS_RUST_DEPS", "TLS_TESTCERT_AXIOMS", "TLS_TEST_RUST_DEPS")
+
+# Everything here is proved. Foreign code is linked only through src/ffi_rattle.rs, under the axioms of axioms.bzl.
+rattle_library(
+    name = "sr_tls",
+    const_eval = True,
+    crate_edition = "2021",
+    crate_features = ["rattle"],
+    rust_deps = TLS_RUST_DEPS,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//lib/rt:sr_rt",
+        "@rattle//library/std",
+    ],
+)
+
+[
+    rattle_library(
+        name = "tls_%s_it" % test,
+        srcs = glob(["tests/support/**"]) + ["tests/%s.rs" % test],
+        const_eval = True,
+        crate_edition = "2021",
+        root = "tests/%s.rs" % test,
+        deps = [
+            ":sr_tls",
+            "//lib/tls/testing:sr_tls_ffi",
+            "//lib/rt:sr_rt",
+            "@rattle//library/std",
+        ],
+    )
+    for test in ["errors", "handshake", "stream"]
+]
+
+[
+    rattle_library(
+        name = "tls_%s_it" % test,
+        srcs = ["tests/%s.rs" % test],
+        const_eval = True,
+        crate_edition = "2021",
+        root = "tests/%s.rs" % test,
+        deps = [
+            ":sr_tls",
+            "//lib/rt:sr_rt",
+            "@rattle//library/std",
+        ],
+    )
+    for test in ["fake", "self_signed", "tls_stream"]
+]
+
+[
+    rattle_test(
+        name = "%s_test" % test,
+        axioms = TLS_AXIOMS + TLS_TESTCERT_AXIOMS,
+        crate = ":tls_%s_it" % test,
+        foreign_stack = TLS_FOREIGN_STACK,
+        rust_deps = TLS_TEST_RUST_DEPS,
+    )
+    for test in ["errors", "handshake", "stream"]
+]
+
+[
+    rattle_test(
+        name = "%s_test" % test,
+        axioms = TLS_AXIOMS,
+        crate = ":tls_%s_it" % test,
+        foreign_stack = TLS_FOREIGN_STACK,
+        rust_deps = TLS_RUST_DEPS,
+    )
+    for test in ["fake", "self_signed", "tls_stream"]
+]

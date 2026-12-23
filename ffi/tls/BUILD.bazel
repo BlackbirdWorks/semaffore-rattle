@@ -1,0 +1,36 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+# The one foreign code of the relay. Only lib/tls may name it.
+rust_library(
+    name = "sr_tls_ffi",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = [
+            "src/certs_crate.rs",
+            "src/test_support.rs",
+        ],
+    ),
+    crate_root = "src/lib.rs",
+    edition = "2021",
+    visibility = ["//lib/tls:__pkg__"],
+    deps = all_crate_deps(normal = True),
+)
+
+rust_library(
+    name = "sr_tls_testcerts",
+    srcs = [
+        "src/certs_crate.rs",
+        "src/test_support.rs",
+    ],
+    crate_root = "src/certs_crate.rs",
+    edition = "2021",
+    visibility = [
+        "//crates/http:__pkg__",
+        "//crates/valkey:__pkg__",
+        "//lib/httpclient:__pkg__",
+        "//lib/tls:__pkg__",
+        "//lib/tls/testing:__pkg__",
+    ],
+    deps = all_crate_deps(normal = True),
+)

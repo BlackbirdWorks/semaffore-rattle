@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Named as the foreign crate that the cargo tests use. Only test targets may depend on it.
+rattle_library(
+    name = "sr_tls_ffi",
+    const_eval = True,
+    crate_edition = "2021",
+    rust_deps = ["//ffi/tls:sr_tls_testcerts"],
+    visibility = [
+        "//crates/http:__pkg__",
+        "//crates/valkey:__pkg__",
+        "//lib/httpclient:__pkg__",
+        "//lib/tls:__pkg__",
+    ],
+    deps = ["@rattle//library/std"],
+)

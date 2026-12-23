@@ -9,6 +9,7 @@
 mod adapter;
 mod error;
 mod fake;
+#[cfg_attr(feature = "rattle", path = "ffi_rattle.rs")]
 mod ffi;
 mod plain_http;
 mod port;

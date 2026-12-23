@@ -68,8 +68,11 @@ refused.
 - Every change is green under both builds: cargo (`task ci`) and Rattle (`task rattle-build`, `task rattle-test`).
   `ci` does not run Rattle, so that it works on a machine without it; run the Rattle tasks on the machine that has the
   compiler before pushing. A new crate or `tests/*.rs` file needs its `BUILD.bazel` entry.
-- Not in the Rattle build yet: the crates above `lib/rt` without a `BUILD.bazel`, TLS and its users, the binary; and the
-  tests that a `BUILD.bazel` comments out as cargo only.
+- Not in the Rattle build yet: the crates above `lib/rt` without a `BUILD.bazel`, and the tests that a `BUILD.bazel`
+  comments out as cargo only.
+- TLS in the Rattle build: `lib/tls` takes `src/ffi_rattle.rs` in the place of `ffi.rs` (the `rattle` feature), and its
+  axioms are listed one by one in `lib/tls/axioms.bzl`. A test or a binary that links it names those `axioms`,
+  `rust_deps` and `foreign_stack`. An import is added to both files or to neither.
 - In the Rust dialect arithmetic overflow and indexing panic, and a panic aborts the process. The proof covers memory
   safety and the contracts of system calls, not freedom from panics, so working rule 3 stays mandatory.
 - Domain crates list in `visibility` who may depend on them, so that Bazel refuses a dependency against the direction.

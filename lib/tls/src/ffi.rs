@@ -1,5 +1,4 @@
-//! The one place that names the foreign functions. `ffi_rattle.rs.txt` beside this file holds the declarations that
-//! replace these imports in a Rattle build.
+//! The one place that names the foreign functions. A Rattle build takes `ffi_rattle.rs` in the place of this file.
 
 pub(crate) use sr_tls_ffi::{
     client_config_error, client_config_new, client_config_status, server_config_error,

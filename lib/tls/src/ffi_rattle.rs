@@ -1,26 +1,7 @@
-// The Rattle form of `ffi.rs`: in a Rattle build this block replaces the `use` there. It is not built by cargo.
-// Written from the rules of `compiler/backend/abi/ffi/README.md` and the example `tests/ffi/rust/handles`; no Rattle
-// compiler has checked it. No clause is written, so each import is assumed only to be safe at any argument and not to
-// end the process; the adapter clamps every returned length itself.
-//
-// BUILD.bazel:
-//
-//   # ffi/tls: rules_rust, the crates of its Cargo.toml through crate_universe, locked to the same versions
-//   rust_library(name = "sr_tls_ffi", srcs = glob(["src/**/*.rs"]), edition = "2021", deps = [...])
-//
-//   # lib/tls, and every library that depends on it up to the binary
-//   rattle_library(name = "sr_tls", rust_deps = ["//ffi/tls:sr_tls_ffi"], deps = [...])
-//
-//   # the binary: a path for the declaring module and one for the foreign dependency
-//   rattle_binary(
-//       name = "semaffore",
-//       rust_deps = ["//ffi/tls:sr_tls_ffi"],
-//       axioms = ["sr_tls::ffi::*", "sr_tls_ffi"],
-//       foreign_stack = 262144,  # the default is 100 KiB; a handshake passed in that under cargo (debug)
-//   )
-//
-//   The tests need a second `sr_tls_ffi` with `crate_features = ["test-support"]` and the three `test_certs_*`
-//   functions and `TestCerts` declared the same way in the test crate.
+//! The Rattle form of `ffi.rs` (the `rattle` feature, which only the Bazel build sets). Each import is assumed to be
+//! safe at any argument and not to end the process: that is the whole of this boundary's axioms, listed one by one in
+//! `../axioms.bzl`. No contract clause is written, so nothing is assumed about a result; the adapter clamps every
+//! returned length itself.
 
 #[rust_path = "sr_tls_ffi"]
 extern "Rust" {
@@ -30,11 +11,22 @@ extern "Rust" {
 
     /// Gives a listener configuration of a PEM chain (leaf first) and its PEM key (PKCS#8, PKCS#1 or SEC1), no client authentication; reads and writes nothing else.
     #[rust_name = "server_config_new"]
-    pub(crate) fn server_config_new(cert_pem: &[u8], key_pem: &[u8], alpn: &str, min_version: u16) -> ServerConfig;
+    pub(crate) fn server_config_new(
+        cert_pem: &[u8],
+        key_pem: &[u8],
+        alpn: &str,
+        min_version: u16,
+    ) -> ServerConfig;
 
     /// Gives a listener configuration with a new ECDSA P-256 certificate for `names` (one per line, DNS name or IP address) valid between the two unix times; the key stays behind the boundary.
     #[rust_name = "server_config_self_signed"]
-    pub(crate) fn server_config_self_signed(names: &str, not_before: i64, not_after: i64, alpn: &str, min_version: u16) -> ServerConfig;
+    pub(crate) fn server_config_self_signed(
+        names: &str,
+        not_before: i64,
+        not_after: i64,
+        alpn: &str,
+        min_version: u16,
+    ) -> ServerConfig;
 
     /// Answers 0 when the configuration can make sessions, a failure code otherwise; never changes for a handle.
     #[rust_name = "server_config_status"]
@@ -66,7 +58,12 @@ extern "Rust" {
 
     /// Gives an outgoing configuration that verifies the server against the system roots (when `system_roots`; this reads them, the only I/O here) and the PEM bundle (may be empty); no client certificate, no way to skip verification.
     #[rust_name = "client_config_new"]
-    pub(crate) fn client_config_new(system_roots: bool, ca_pem: &[u8], alpn: &str, max_version: u16) -> ClientConfig;
+    pub(crate) fn client_config_new(
+        system_roots: bool,
+        ca_pem: &[u8],
+        alpn: &str,
+        max_version: u16,
+    ) -> ClientConfig;
 
     /// Answers 0 when the configuration can make sessions, a failure code otherwise; never changes for a handle.
     #[rust_name = "client_config_status"]

@@ -15,6 +15,7 @@ mod probe;
 mod store;
 
 use std::borrow::Cow;
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -631,7 +632,7 @@ pub struct Prefetched {
 /// Answers by id, then by segment name, so a lookup borrows both and an id, which comes from the request, is held once
 /// however many segments are asked about it.
 #[derive(Debug, Default)]
-struct Answers(HashMap<String, HashMap<String, SegmentAnswer>>);
+struct Answers(HashMap<String, HashMap<String, SegmentAnswer>, RandomState>);
 
 impl Answers {
     fn get(&self, segment: &str, id: &str) -> Option<&SegmentAnswer> {

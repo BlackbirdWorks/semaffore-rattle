@@ -1,7 +1,7 @@
 //! Lookups of one `(segment, id)` that are in the store's hands: an evaluation that wants the same one waits for that
 //! call and starts none (semaphore `resolver/inflight.go`).
 
-use std::collections::hash_map::Entry;
+use std::collections::hash_map::{Entry, RandomState};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -39,7 +39,8 @@ pub(super) type Waiting = watch::Receiver<Option<Told>>;
 /// The flights of one segment, by id. An entry lives only while its call runs, so they are bounded by the requests in
 /// progress.
 pub(super) struct Flights {
-    open: Sharded<HashMap<String, Flight>>,
+    /// Seeded at random: the ids come from requests.
+    open: Sharded<HashMap<String, Flight, RandomState>>,
     /// Tells one flight of an id from the next.
     next: AtomicU64,
 }
@@ -53,7 +54,7 @@ struct Flight {
 impl Default for Flights {
     fn default() -> Self {
         Self {
-            open: Sharded::new(DEFAULT_SHARDS, |_| HashMap::new()),
+            open: Sharded::new(DEFAULT_SHARDS, |_| HashMap::default()),
             next: AtomicU64::new(0),
         }
     }

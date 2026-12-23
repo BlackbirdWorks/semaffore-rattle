@@ -255,6 +255,7 @@ fn the_text_of_each_client_error() {
         (request("ERR secret-key"), "the server refused the command"),
         (ClientError::Aborted, "the transaction was aborted"),
         (ClientError::Request, "a command has no name"),
+        (ClientError::NoPrimary, "No primary node found"),
     ];
     for (err, want) in cases {
         assert_eq!(err.to_string(), want, "{err:?}");

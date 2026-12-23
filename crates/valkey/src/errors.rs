@@ -57,7 +57,9 @@ pub const fn is_malformed(err: &ClientError) -> bool {
 #[must_use]
 pub fn classify(err: &ClientError) -> StoreError {
     match err {
-        ClientError::Timeout | ClientError::Connection(_) => StoreError::Unavailable,
+        ClientError::Timeout | ClientError::Connection(_) | ClientError::NoPrimary => {
+            StoreError::Unavailable
+        }
         ClientError::Server(_) | ClientError::Refused(_) => match err.server_error() {
             Some(reply) if reply.is_read_only() => StoreError::ReadOnly,
             Some(reply) if reply.code() == Some("WRONGTYPE") => StoreError::WrongType,
@@ -73,9 +75,10 @@ pub fn classify(err: &ClientError) -> StoreError {
 #[must_use]
 pub fn classify_write(err: &ClientError) -> WriteError {
     match err {
-        ClientError::Timeout | ClientError::Connection(_) | ClientError::Malformed(_) => {
-            WriteError::Lost
-        }
+        ClientError::Timeout
+        | ClientError::Connection(_)
+        | ClientError::Malformed(_)
+        | ClientError::NoPrimary => WriteError::Lost,
         ClientError::Aborted | ClientError::Request => WriteError::Owed,
         ClientError::Server(_) | ClientError::Refused(_) => {
             let Some(reply) = err.server_error() else {

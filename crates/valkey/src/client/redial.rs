@@ -57,6 +57,16 @@ impl Redial {
         Ok(Self::start(handle, timer, settings, Some(Arc::new(first))))
     }
 
+    /// A client over a connection that is made already.
+    pub(super) fn adopt(
+        handle: &Handle,
+        timer: Arc<dyn Timer>,
+        settings: Settings,
+        connection: Connection,
+    ) -> Self {
+        Self::start(handle, timer, settings, Some(Arc::new(connection)))
+    }
+
     /// A client that dials with its first request.
     #[must_use]
     pub fn lazy(handle: &Handle, timer: Arc<dyn Timer>, settings: Settings) -> Self {

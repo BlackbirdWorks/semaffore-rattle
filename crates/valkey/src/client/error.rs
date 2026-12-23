@@ -20,6 +20,8 @@ pub enum ClientError {
     Aborted,
     /// A request that cannot be written: a command with no name.
     Request,
+    /// No address of a standalone connection is a primary.
+    NoPrimary,
 }
 
 impl ClientError {
@@ -37,7 +39,8 @@ impl ClientError {
             | Self::Connection(_)
             | Self::Malformed(_)
             | Self::Aborted
-            | Self::Request => None,
+            | Self::Request
+            | Self::NoPrimary => None,
         }
     }
 }
@@ -53,6 +56,7 @@ impl fmt::Display for ClientError {
             Self::Refused(_) => f.write_str("the transaction was refused"),
             Self::Aborted => f.write_str("the transaction was aborted"),
             Self::Request => f.write_str("a command has no name"),
+            Self::NoPrimary => f.write_str("No primary node found"),
         }
     }
 }

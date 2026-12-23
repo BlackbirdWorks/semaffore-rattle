@@ -1,0 +1,1119 @@
+//! The state a request reads: per flag set its validated flags, its API keys and a content version.
+//!
+//! The whole state is one immutable [`Snapshot`] behind an `arc_swap::ArcSwap`: a request takes the current snapshot
+//! with one atomic load (no lock, no contention with the loader), and the loader publishes a complete new snapshot
+//! with one atomic store, so a request never sees half of a load.
+
+use std::collections::hash_map::RandomState;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::BuildHasher;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+
+use sr_config::{constant_time_eq, ApiKey, Flag, UnknownKeys};
+use sr_eval::{PreparedFlag, Queries};
+use sr_rules::SegmentTerm;
+use sr_time::Timestamp;
+
+use crate::cache::SetRecord;
+use crate::flush::Flusher;
+use crate::loader::Refusal;
+use crate::pretag::PreTags;
+use crate::report::ContentDigest;
+use crate::report::{LoadReport, RequestLimit};
+use crate::rulefail::RuleFailureLog;
+use crate::segments::{Segments, Stores};
+use crate::swap::Swap;
+use crate::usage::{SetCounters, UsageLedger};
+use sr_log::{Logger, Value};
+use sr_rt::watch;
+
+const TARGET: &str = "semaffore_core::state";
+
+/// The name of the merged public flag set (semaphore `flagruntime.PublicName`): a real flag set cannot have it, the
+/// name rule forbids the character. The usage counters are kept under it.
+pub const PUBLIC_NAME: &str = "@public";
+
+/// Flags by key. A flag is held once: the flag file, every flag set over that file and the public flag set hold
+/// pointers to it (semaphore `map[string]*InternalFlag`).
+pub type FlagMap = BTreeMap<String, Arc<PreparedFlag>>;
+
+/// One flag set as the requests see it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlagSetState {
+    /// Name of the flag set.
+    pub name: String,
+    /// Plain string API keys; none means the flag set is public.
+    pub api_keys: Vec<ApiKey>,
+    /// Validated flags by key. Rules are parsed and checked when the file is loaded, not by a request.
+    pub flags: Arc<FlagMap>,
+    /// The flags of its files that are not served: they ask for a header the operator refuses.
+    pub rejected: usize,
+    /// The parsed queries of the flags, made at load: a request never parses.
+    pub queries: Arc<Queries>,
+    /// Version of the content: changes when any object of the flag set changes.
+    pub version: String,
+    /// The `segment()` terms of each flag that has some.
+    pub terms: Arc<BTreeMap<String, Vec<SegmentTerm>>>,
+    /// The segments of the flag set; none when the relay has no segment setup.
+    pub segments: Option<SegmentsHandle>,
+    /// In the merged public flag set: the segments of the flag set each flag comes from.
+    pub flag_segments: BTreeMap<String, SegmentsHandle>,
+    /// Where a rule that fails to evaluate is counted and told; the relay has one for all its flag sets.
+    pub failures: Arc<RuleFailureLog>,
+    /// What it was built from, kept only when the relay has a cache directory.
+    pub record: Option<Arc<SetRecord>>,
+    /// What [`Self::pre_tag`] computed for this flag set.
+    pub(crate) pre_tags: PreTags,
+    /// Set when the flag set is published by a registry that counts usage.
+    counters: Counted,
+    /// What a bulk over the whole set asks the segments, made when the flag set goes into a snapshot.
+    whole_terms: WholeTerms,
+}
+
+/// The distinct `segment()` terms of the flags that each [`Segments`] serves.
+type Grouped = Box<[(SegmentsHandle, Box<[SegmentTerm]>)]>;
+
+/// Made from `terms` and `segments`, so a copy of a flag set, which may change them, has none.
+#[derive(Debug, Default)]
+struct WholeTerms(OnceLock<Grouped>);
+
+impl Clone for WholeTerms {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for WholeTerms {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+/// The usage counters of a published flag set. A copy of a flag set has none: publishing it gives it its own.
+#[derive(Debug, Default)]
+struct Counted(OnceLock<Arc<SetCounters>>);
+
+impl Clone for Counted {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Counted {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+/// The segments of a flag set, shared (they hold caches and snapshots that live across loads).
+#[derive(Clone)]
+pub struct SegmentsHandle(pub Arc<Segments>);
+
+impl std::fmt::Debug for SegmentsHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SegmentsHandle")
+    }
+}
+
+impl PartialEq for SegmentsHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl FlagSetState {
+    /// A flag set as one load makes it: no segments yet (see [`Self::with_segments`]), and a rule failure log of its
+    /// own, counting into `counter`.
+    #[must_use]
+    pub fn new(
+        name: String,
+        api_keys: Vec<ApiKey>,
+        (flags, queries): (BTreeMap<String, Flag>, Queries),
+        version: String,
+        counter: Arc<AtomicU64>,
+    ) -> Self {
+        let failures = Arc::new(RuleFailureLog::new(counter));
+        let flags: FlagMap = flags
+            .into_iter()
+            .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries))))
+            .collect();
+        Self::shared(
+            name,
+            api_keys,
+            (Arc::new(flags), Arc::new(queries)),
+            version,
+            failures,
+        )
+    }
+
+    /// A flag set over flags and queries that other flag sets or generations share, with the rule failure log of the
+    /// relay.
+    #[must_use]
+    pub fn shared(
+        name: String,
+        api_keys: Vec<ApiKey>,
+        (flags, queries): (Arc<FlagMap>, Arc<Queries>),
+        version: String,
+        failures: Arc<RuleFailureLog>,
+    ) -> Self {
+        Self {
+            name,
+            api_keys,
+            flags,
+            rejected: 0,
+            queries,
+            version,
+            terms: Arc::default(),
+            segments: None,
+            flag_segments: BTreeMap::new(),
+            failures,
+            record: None,
+            pre_tags: PreTags::default(),
+            counters: Counted::default(),
+            whole_terms: WholeTerms::default(),
+        }
+    }
+
+    /// The same flag set with the `segment()` terms of its flags and the segments that serve them.
+    #[must_use]
+    pub fn with_segments(
+        mut self,
+        terms: impl Into<Arc<BTreeMap<String, Vec<SegmentTerm>>>>,
+        segments: Option<SegmentsHandle>,
+    ) -> Self {
+        self.terms = terms.into();
+        self.segments = segments;
+        self
+    }
+
+    /// Whether `other` answers every request as this flag set does: the same flags, queries, terms and segments of
+    /// the same version. The loader keeps the `Arc`s of unchanged files.
+    fn same_content(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.flags, &other.flags)
+            && Arc::ptr_eq(&self.queries, &other.queries)
+            && Arc::ptr_eq(&self.terms, &other.terms)
+            && self.segments == other.segments
+            && self.flag_segments == other.flag_segments
+            && self.version == other.version
+    }
+
+    /// What a bulk over every flag asks: collected once at load, not walked flag by flag on each request.
+    pub(crate) fn whole_terms(&self) -> &[(SegmentsHandle, Box<[SegmentTerm]>)] {
+        self.whole_terms.0.get_or_init(|| {
+            type Distinct<'a> = (Vec<&'a SegmentTerm>, HashSet<&'a SegmentTerm>);
+            let mut groups: Vec<(&Arc<Segments>, Distinct<'_>)> = Vec::new();
+            for (flag, terms) in self.terms.iter() {
+                let Some(segments) = self.segments_of(flag) else {
+                    continue;
+                };
+                let at = groups
+                    .iter()
+                    .position(|(known, _)| Arc::ptr_eq(known, segments))
+                    .unwrap_or_else(|| {
+                        groups.push((segments, Distinct::default()));
+                        groups.len().saturating_sub(1)
+                    });
+                if let Some((_, (list, seen))) = groups.get_mut(at) {
+                    list.extend(terms.iter().filter(|term| seen.insert(*term)));
+                }
+            }
+            groups
+                .into_iter()
+                .map(|(segments, (list, _))| {
+                    (
+                        SegmentsHandle(Arc::clone(segments)),
+                        list.into_iter().cloned().collect(),
+                    )
+                })
+                .collect()
+        })
+    }
+
+    /// The usage counters of the flags, when the registry that published the flag set counts usage.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use sr_core::state::{FlagSetState, Registry, Snapshot};
+    /// use sr_core::usage::UsageLedger;
+    ///
+    /// let registry = Registry::new();
+    /// registry.count_into(Arc::new(UsageLedger::new()));
+    /// let set = || {
+    ///     FlagSetState::new(
+    ///         "a".to_owned(),
+    ///         Vec::new(),
+    ///         Default::default(),
+    ///         "1".to_owned(),
+    ///         Default::default(),
+    ///     )
+    /// };
+    /// assert!(set().counters().is_none());
+    /// registry.store(Snapshot::new(vec![set()]));
+    /// let public = registry.load().public();
+    /// assert!(public.as_deref().and_then(FlagSetState::counters).is_some());
+    /// ```
+    #[must_use]
+    pub fn counters(&self) -> Option<&SetCounters> {
+        self.counters.0.get().map(AsRef::as_ref)
+    }
+
+    /// Give the flag set its counters: those of `before` when it held the same flags, so that a reload which adds and
+    /// removes no flag registers nothing (semaphore `attachUsage`).
+    fn attach_counters(&self, ledger: &UsageLedger, before: Option<&Self>) {
+        self.counters.0.get_or_init(|| {
+            let keys = || self.flags.keys().map(String::as_str);
+            before
+                .and_then(|old| old.counters.0.get())
+                .filter(|held| held.holds_all(self.flags.len(), keys()))
+                .map_or_else(|| ledger.retain(&self.name, keys()), Arc::clone)
+        });
+    }
+
+    /// The segments that serve a flag, none for a flag without segment terms.
+    #[must_use]
+    pub fn segments_of(&self, flag: &str) -> Option<&Arc<Segments>> {
+        if !self.terms.contains_key(flag) {
+            return None;
+        }
+        self.flag_segments
+            .get(flag)
+            .or(self.segments.as_ref())
+            .map(|h| &h.0)
+    }
+}
+
+/// Everything the requests read, as of one load.
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    sets: BTreeMap<String, Arc<FlagSetState>>,
+    /// Keyed by a randomly seeded hash of the key; the match inside a bucket is constant time (semaphore `keyindex`).
+    by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>>,
+    /// The bytes of the longest key of `by_key`: a longer one is refused without being hashed, as in Go.
+    longest_key: usize,
+    hasher: RandomState,
+    public: Option<Arc<FlagSetState>>,
+    /// The flag sets `public` was made from, in the order they were merged.
+    keyless: Vec<Arc<FlagSetState>>,
+    admin: Arc<Vec<ApiKey>>,
+    modified: BTreeMap<String, Timestamp>,
+}
+
+impl Snapshot {
+    /// A snapshot of flag sets. A key listed by two sets belongs to the first; the keyless sets are merged into the
+    /// public flag set, the first definition of a flag key wins.
+    #[must_use]
+    pub fn new(sets: Vec<FlagSetState>) -> Self {
+        Self::after(&Self::default(), sets)
+    }
+
+    /// [`Self::new`] for the snapshot that follows `previous`: while the keyless flag sets hold the same content, the
+    /// public flag set keeps the flags of `previous` and is not merged again (semaphore `buildPublic`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sr_core::state::Snapshot;
+    ///
+    /// let first = Snapshot::new(Vec::new());
+    /// assert!(Snapshot::after(&first, Vec::new()).public().is_none());
+    /// ```
+    #[must_use]
+    pub fn after(previous: &Self, sets: Vec<FlagSetState>) -> Self {
+        let mut named = BTreeMap::new();
+        let hasher = RandomState::new();
+        let mut by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>> = HashMap::new();
+        let mut keyless: Vec<Arc<FlagSetState>> = Vec::new();
+        let mut longest_key = 0_usize;
+        // the public flag set tells its failures into the log of the flag sets it is made of
+        let failures: Arc<RuleFailureLog> = sets
+            .first()
+            .map_or_else(Arc::default, |set| Arc::clone(&set.failures));
+        for mut set in sets {
+            let held = previous.sets.get(&set.name);
+            if let Some(held) = held.filter(|held| held.same_content(&set)) {
+                set.pre_tags = held.pre_tags.share();
+            }
+            let set = Arc::new(set);
+            if set.api_keys.is_empty() {
+                keyless.push(Arc::clone(&set));
+            }
+            for key in &set.api_keys {
+                longest_key = longest_key.max(key.expose().len());
+                let bucket = by_key.entry(hasher.hash_one(key.expose())).or_default();
+                if !bucket.iter().any(|(known, _)| known == key) {
+                    bucket.push((key.clone(), Arc::clone(&set)));
+                }
+            }
+            named.entry(set.name.clone()).or_insert(set);
+        }
+        let public = match (previous.public_from(&keyless), keyless.as_slice()) {
+            (_, []) => None,
+            (Some(kept), _) => Some(Arc::new(FlagSetState {
+                failures,
+                pre_tags: kept.pre_tags.share(),
+                ..kept.clone()
+            })),
+            (None, [only]) => Some(Arc::new(Self::public_of_one(only, failures))),
+            (None, several) => Some(Arc::new(Self::public_of(several, failures))),
+        };
+        // here, at load, and not by the first request
+        for set in named.values().chain(&public) {
+            set.whole_terms();
+        }
+        Self {
+            sets: named,
+            by_key,
+            longest_key,
+            hasher,
+            public,
+            keyless,
+            admin: Arc::default(),
+            modified: BTreeMap::new(),
+        }
+    }
+
+    /// The public flag set, when it was made from the same content as `keyless` holds.
+    fn public_from(&self, keyless: &[Arc<FlagSetState>]) -> Option<&FlagSetState> {
+        let unchanged = self.keyless.len() == keyless.len()
+            && self
+                .keyless
+                .iter()
+                .zip(keyless)
+                .all(|(old, new)| old.same_content(new));
+        self.public.as_deref().filter(|_| unchanged)
+    }
+
+    /// The public flag set of one keyless set: it has the same flags, so they are shared and not copied.
+    fn public_of_one(set: &FlagSetState, failures: Arc<RuleFailureLog>) -> FlagSetState {
+        let flag_segments = set.segments.as_ref().map_or_else(BTreeMap::new, |handle| {
+            set.terms
+                .keys()
+                .map(|key| (key.clone(), handle.clone()))
+                .collect()
+        });
+        FlagSetState {
+            name: PUBLIC_NAME.to_owned(),
+            api_keys: Vec::new(),
+            flags: Arc::clone(&set.flags),
+            rejected: set.rejected,
+            queries: Arc::clone(&set.queries),
+            version: set.version.clone(),
+            terms: Arc::clone(&set.terms),
+            segments: None,
+            flag_segments,
+            failures,
+            record: None,
+            pre_tags: PreTags::default(),
+            counters: Counted::default(),
+            whole_terms: WholeTerms::default(),
+        }
+    }
+
+    /// The public flag set of several keyless sets: the first definition of a flag key wins.
+    fn public_of(sets: &[Arc<FlagSetState>], failures: Arc<RuleFailureLog>) -> FlagSetState {
+        let mut flags = FlagMap::new();
+        let mut queries = Queries::default();
+        let mut version = String::new();
+        let mut terms: BTreeMap<String, Vec<SegmentTerm>> = BTreeMap::new();
+        let mut flag_segments: BTreeMap<String, SegmentsHandle> = BTreeMap::new();
+        for set in sets {
+            for (key, flag) in set.flags.iter() {
+                if flags.contains_key(key) {
+                    continue;
+                }
+                flags.insert(key.clone(), Arc::clone(flag));
+                if let Some(found) = set.terms.get(key) {
+                    terms.insert(key.clone(), found.clone());
+                    if let Some(handle) = &set.segments {
+                        flag_segments.insert(key.clone(), handle.clone());
+                    }
+                }
+            }
+            queries.merge(set.queries.as_ref());
+            version.push_str(&set.version);
+        }
+        FlagSetState {
+            name: PUBLIC_NAME.to_owned(),
+            api_keys: Vec::new(),
+            // a collect fills the map nodes that the inserts left half empty
+            flags: Arc::new(flags.into_iter().collect()),
+            rejected: sets.iter().map(|set| set.rejected).sum(),
+            queries: Arc::new(queries),
+            version,
+            terms: Arc::new(terms),
+            segments: None,
+            flag_segments,
+            failures,
+            record: None,
+            pre_tags: PreTags::default(),
+            counters: Counted::default(),
+            whole_terms: WholeTerms::default(),
+        }
+    }
+
+    /// The time each flag set last changed, as this relay saw it (`/info` `flagsets`).
+    #[must_use]
+    pub fn with_modified(mut self, modified: BTreeMap<String, Timestamp>) -> Self {
+        self.modified = modified;
+        self
+    }
+
+    /// When each flag set last changed, by flag set name.
+    #[must_use]
+    pub const fn modified(&self) -> &BTreeMap<String, Timestamp> {
+        &self.modified
+    }
+
+    /// Give every flag set of this snapshot its usage counters; `before` is the snapshot it follows.
+    fn attach_counters(&self, ledger: &UsageLedger, before: &Self) {
+        let routed = self.by_key.values().flatten().map(|(_, set)| set);
+        for set in self.sets.values().chain(routed).chain(&self.keyless) {
+            set.attach_counters(ledger, before.sets.get(&set.name).map(AsRef::as_ref));
+        }
+        if let Some(public) = &self.public {
+            public.attach_counters(ledger, before.public.as_deref());
+        }
+    }
+
+    /// The flag set of an API key.
+    #[must_use]
+    pub fn resolve(&self, key: &str) -> Option<Arc<FlagSetState>> {
+        if key.len() > self.longest_key {
+            return None;
+        }
+        // semaphore `deriveRouting`: a key that is also an admin key grants nothing
+        if self.is_admin(key) {
+            return None;
+        }
+        self.by_key
+            .get(&self.hasher.hash_one(key))?
+            .iter()
+            .find(|(known, _)| constant_time_eq(known.expose(), key))
+            .map(|(_, set)| Arc::clone(set))
+    }
+
+    fn is_admin(&self, key: &str) -> bool {
+        self.admin
+            .iter()
+            .any(|admin| constant_time_eq(admin.expose(), key))
+    }
+
+    /// The flag sets that lost a key to the admin keys, and how many admin keys are disabled.
+    fn collisions(&self) -> Collisions {
+        let mut lost_keys: BTreeMap<String, usize> = BTreeMap::new();
+        let mut disabled = 0_usize;
+        for admin in self.admin.iter() {
+            let lost: Vec<_> = self
+                .sets
+                .values()
+                .filter(|set| set.api_keys.contains(admin))
+                .collect();
+            disabled = disabled.saturating_add(usize::from(!lost.is_empty()));
+            for set in lost {
+                let count = lost_keys.entry(set.name.clone()).or_default();
+                *count = count.saturating_add(1);
+            }
+        }
+        Collisions {
+            lost_keys,
+            disabled_admin_keys: disabled,
+        }
+    }
+
+    /// The flags that need no key.
+    #[must_use]
+    pub fn public(&self) -> Option<Arc<FlagSetState>> {
+        self.public.clone()
+    }
+
+    /// Number of flag sets.
+    #[must_use]
+    pub fn set_count(&self) -> usize {
+        self.sets.len()
+    }
+
+    /// The flag sets by name.
+    pub fn sets(&self) -> impl Iterator<Item = &Arc<FlagSetState>> {
+        self.sets.values()
+    }
+}
+
+/// What only the publishers of snapshots touch.
+#[derive(Debug, Default)]
+struct Writer {
+    admin: Arc<Vec<ApiKey>>,
+    /// The collisions that were told.
+    told: (BTreeSet<String>, usize),
+    /// Where the answers are counted, when a usage exporter is configured.
+    usage: Option<Arc<UsageLedger>>,
+}
+
+/// The result of parsing one flag file: what it holds, or why it is refused.
+#[allow(dead_code)] // until the loader lands
+pub(crate) type Parse = Result<Parsed, Refusal>;
+
+/// What a flag file holds.
+#[derive(Debug)]
+#[allow(dead_code)] // until the loader lands
+pub(crate) struct Parsed {
+    pub(crate) flags: Arc<FlagMap>,
+    pub(crate) queries: Arc<Queries>,
+    pub(crate) unknown: UnknownKeys,
+    // the flags that the operator refuses, left out of `flags`
+    pub(crate) rejected: usize,
+}
+
+/// The parses of flag files by the checksum of their bytes, those that some object still refers to (semaphore
+/// `flagruntime/refcache.go`): the same content in two objects, or an object written again unchanged, is parsed once.
+/// Every lane shares the one of the relay; it is read when an object is loaded, never by a request.
+#[derive(Debug, Default)]
+pub(crate) struct Parses(Mutex<HashMap<ContentDigest, Weak<Parse>>>);
+
+#[allow(dead_code)] // until the loader lands
+impl Parses {
+    /// The parse of this content, when an object refers to one.
+    pub(crate) fn find(&self, digest: &ContentDigest) -> Option<Arc<Parse>> {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.get(digest).and_then(Weak::upgrade)
+    }
+
+    /// Keep a parse for as long as the caller, or a later one, holds what is returned; the parse another lane kept
+    /// first for this content is the one that stays.
+    pub(crate) fn keep(&self, digest: ContentDigest, parse: Parse) -> Arc<Parse> {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.retain(|_, parse| parse.strong_count() > 0);
+        if let Some(first) = held.get(&digest).and_then(Weak::upgrade) {
+            return first;
+        }
+        let parse = Arc::new(parse);
+        held.insert(digest, Arc::downgrade(&parse));
+        parse
+    }
+
+    /// How many parses some object refers to.
+    pub(crate) fn len(&self) -> usize {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.values().filter(|p| p.strong_count() > 0).count()
+    }
+}
+
+/// The current snapshot, swapped atomically.
+#[derive(Debug)]
+pub struct Registry {
+    current: Swap<Snapshot>,
+    rule_failures: Arc<RuleFailureLog>,
+    /// The parses of flag files that the loaders of this registry share.
+    parses: Parses,
+    /// Counts the published snapshots, so a task that waits can tell a reload.
+    published: watch::Sender<u64>,
+    status: Option<Arc<Status>>,
+    // every publication goes through this lock, so none carries an older admin policy or undoes another one
+    writer: Mutex<Writer>,
+    log: Logger,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            current: Swap::default(),
+            rule_failures: Arc::default(),
+            parses: Parses::default(),
+            published: watch::channel(0).0,
+            status: None,
+            writer: Mutex::default(),
+            log: Logger::disabled(),
+        }
+    }
+}
+
+impl Registry {
+    /// An empty registry.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A registry whose flag set keys lose to `admin`, as semaphore's admin keys win; `status` reads degraded while a
+    /// key collides.
+    #[must_use]
+    pub fn guarded(admin: Vec<ApiKey>, status: Arc<Status>) -> Self {
+        Self {
+            status: Some(status),
+            writer: Mutex::new(Writer {
+                admin: Arc::new(admin),
+                told: (BTreeSet::new(), 0),
+                usage: None,
+            }),
+            ..Self::default()
+        }
+    }
+
+    /// The same registry telling its lines, and those of its rule failures, to `log`. Call it before the registry is
+    /// shared: flag sets built earlier keep the log they were given.
+    #[must_use]
+    pub fn with_logger(mut self, log: Logger) -> Self {
+        self.rule_failures = Arc::new(RuleFailureLog::default().with_logger(log.clone()));
+        self.log = log;
+        self
+    }
+
+    /// The admin keys of a bootstrap file that was read again; the running snapshot follows at once.
+    pub fn set_admin_keys(&self, admin: Vec<ApiKey>) {
+        let mut writer = self.writer();
+        if *writer.admin == admin {
+            return;
+        }
+        writer.admin = Arc::new(admin);
+        let running = Snapshot::clone(&self.load());
+        self.publish(&mut writer, running);
+        drop(writer);
+    }
+
+    /// Count the usage of the served flags into `ledger`: the running flag sets get their counters now, and every
+    /// later one when it is published, never on a request. A registry counts into one ledger: once it has one, another
+    /// call changes nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use sr_core::state::{FlagSetState, Registry, Snapshot};
+    /// use sr_core::usage::UsageLedger;
+    ///
+    /// let (first, second) = (Arc::new(UsageLedger::new()), Arc::new(UsageLedger::new()));
+    /// let registry = Registry::new();
+    /// registry.count_into(Arc::clone(&first));
+    /// registry.count_into(Arc::clone(&second));
+    /// let (name, version) = ("a".to_owned(), "1".to_owned());
+    /// let content = Default::default();
+    /// let set = FlagSetState::new(name, Vec::new(), content, version, Arc::default());
+    /// registry.store(Snapshot::new(vec![set]));
+    /// // the flag set, and the public set made of it
+    /// assert_eq!(first.registrations(), 2);
+    /// assert_eq!(second.registrations(), 0);
+    /// ```
+    pub fn count_into(&self, ledger: Arc<UsageLedger>) {
+        let mut writer = self.writer();
+        if writer.usage.is_some() {
+            return;
+        }
+        let running = self.load();
+        running.attach_counters(&ledger, &running);
+        writer.usage = Some(ledger);
+    }
+
+    #[allow(dead_code)] // until the loader lands
+    pub(crate) const fn parses(&self) -> &Parses {
+        &self.parses
+    }
+
+    /// The log of the rules that failed to evaluate (it counts and budgets across loads); give it to each flag set
+    /// when it is built.
+    #[must_use]
+    pub fn rule_failure_log(&self) -> Arc<RuleFailureLog> {
+        Arc::clone(&self.rule_failures)
+    }
+
+    /// How many rule evaluations failed (an error or a limit), over all flag sets and loads.
+    #[must_use]
+    pub fn rule_failures(&self) -> u64 {
+        self.rule_failures.counter().load(Ordering::Relaxed)
+    }
+
+    /// The snapshot as of now.
+    #[must_use]
+    pub fn load(&self) -> Arc<Snapshot> {
+        self.current.load()
+    }
+
+    /// Publish a complete new snapshot.
+    pub fn store(&self, snapshot: Snapshot) {
+        self.publish(&mut self.writer(), snapshot);
+    }
+
+    fn writer(&self) -> MutexGuard<'_, Writer> {
+        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn publish(&self, writer: &mut Writer, mut snapshot: Snapshot) {
+        snapshot.admin = Arc::clone(&writer.admin);
+        self.tell_collisions(&mut writer.told, &snapshot);
+        if let Some(ledger) = &writer.usage {
+            snapshot.attach_counters(ledger, &self.load());
+        }
+        self.current.store(Arc::new(snapshot));
+        self.published.send_modify(|count| count.saturating_add(1));
+    }
+
+    /// One error when a collision is new (semaphore `logCollisions`): flag set names and a count, never a key.
+    fn tell_collisions(&self, told: &mut (BTreeSet<String>, usize), snapshot: &Snapshot) {
+        let collisions = snapshot.collisions();
+        let disabled = collisions.disabled_admin_keys;
+        let names: BTreeSet<String> = collisions.lost_keys.keys().cloned().collect();
+        if let Some(status) = &self.status {
+            status.collided(collisions);
+        }
+        if !names.is_subset(&told.0) || disabled > told.1 {
+            let flagsets = names.iter().cloned().collect::<Vec<_>>().join(",");
+            self.log.at(TARGET).error(
+                "an admin key is disabled because a flag set defines the same key; the key is not routed to the flag set either",
+                &[
+                    ("flagsets", Value::display(&flagsets)),
+                    ("disabled_admin_keys", Value::from(disabled)),
+                ],
+            );
+        }
+        *told = (names, disabled);
+    }
+
+    /// A receiver that changes each time a snapshot is published (a reload).
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.published.subscribe()
+    }
+}
+
+/// What `/readyz` says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readiness {
+    /// Ready, with the state word of the body.
+    Ready(&'static str),
+    /// Not ready, with the reason word of the body.
+    NotReady(&'static str),
+}
+
+/// The keys that are both an admin key and a flag set key, in what is served (semaphore `deriveRouting`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Collisions {
+    /// How many API keys each flag set lost, by name.
+    pub lost_keys: BTreeMap<String, usize>,
+    /// How many admin keys are disabled.
+    pub disabled_admin_keys: usize,
+}
+
+/// Readiness facts, written by the loader and the shutdown, read by the probes.
+#[derive(Debug)]
+pub struct Status {
+    first_pass: AtomicBool,
+    unread: AtomicBool,
+    degraded: AtomicBool,
+    collisions: Swap<Collisions>,
+    shutting_down: AtomicBool,
+    waiting: AtomicBool,
+    empty: AtomicBool,
+    passes: AtomicU64,
+    passes_tx: watch::Sender<u64>,
+    report: Swap<LoadReport>,
+    limits: OnceLock<Vec<RequestLimit>>,
+    segment_stores: OnceLock<Stores>,
+    exporter: OnceLock<Arc<Flusher>>,
+    cache_dir: AtomicBool,
+    saves: AtomicU64,
+    save_errors: AtomicU64,
+    save_failed: AtomicBool,
+    pending_restart: Swap<Vec<&'static str>>,
+    ignored_reloads: Swap<IgnoredReloads>,
+    rejected_reloads: Swap<RejectedReloads>,
+}
+
+/// The reloads of the bootstrap file that were rejected.
+///
+/// ```
+/// use sr_core::state::RejectedReloads;
+///
+/// assert_eq!(RejectedReloads::default().count, 0);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RejectedReloads {
+    /// How many there were.
+    pub count: u64,
+    /// When the last one ended.
+    pub last: Option<Timestamp>,
+    /// The generation that was published when the last one ended: a later one tells that a change was applied since,
+    /// whatever the clock says.
+    pub generation: u64,
+    /// The rounds that had changed nothing when the last one ended: more of them now tells that one came after it.
+    pub ignored_before: u64,
+}
+
+/// The reloads of the bootstrap file that changed nothing that is applied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IgnoredReloads {
+    /// How many there were.
+    pub count: u64,
+    /// When the last one ended.
+    pub last: Option<Timestamp>,
+    /// The generation that was published when the last one ended: a later one tells that a change was applied since,
+    /// whatever the clock says.
+    pub generation: u64,
+}
+
+/// How the cache directory is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheState {
+    /// The relay has one.
+    pub enabled: bool,
+    /// Saves that worked.
+    pub saves: u64,
+    /// Saves that failed.
+    pub save_errors: u64,
+    /// The last save failed.
+    pub last_failed: bool,
+}
+
+impl Default for Status {
+    fn default() -> Self {
+        Self {
+            first_pass: AtomicBool::new(false),
+            unread: AtomicBool::new(false),
+            degraded: AtomicBool::new(false),
+            collisions: Swap::default(),
+            shutting_down: AtomicBool::new(false),
+            waiting: AtomicBool::new(false),
+            empty: AtomicBool::new(true),
+            passes: AtomicU64::new(0),
+            passes_tx: watch::channel(0).0,
+            report: Swap::default(),
+            limits: OnceLock::new(),
+            segment_stores: OnceLock::new(),
+            exporter: OnceLock::new(),
+            cache_dir: AtomicBool::new(false),
+            saves: AtomicU64::new(0),
+            save_errors: AtomicU64::new(0),
+            save_failed: AtomicBool::new(false),
+            pending_restart: Swap::default(),
+            ignored_reloads: Swap::default(),
+            rejected_reloads: Swap::default(),
+        }
+    }
+}
+
+impl Status {
+    /// New status: not ready, nothing read.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The admin keys that are disabled in what is served, and the flag sets that lost a key to them.
+    #[must_use]
+    pub fn collisions(&self) -> Arc<Collisions> {
+        self.collisions.load()
+    }
+
+    /// What the loader counted and serves, as of its last pass.
+    #[must_use]
+    pub fn report(&self) -> Arc<LoadReport> {
+        self.report.load()
+    }
+
+    /// Publish what the loader counted and serves.
+    pub fn publish_report(&self, report: LoadReport) {
+        self.report.store(Arc::new(report));
+    }
+
+    /// The request limits of the connections; set once, at the start.
+    pub fn set_request_limits(&self, limits: Vec<RequestLimit>) {
+        let _ = self.limits.set(limits);
+    }
+
+    /// The request limits of the connections.
+    #[must_use]
+    pub fn request_limits(&self) -> &[RequestLimit] {
+        self.limits.get().map_or(&[], Vec::as_slice)
+    }
+
+    /// The segment stores and the usage flusher that `/info` asks for their state; set once, at the start.
+    ///
+    /// ```
+    /// use sr_core::segments::Stores;
+    /// use sr_core::state::Status;
+    ///
+    /// let status = Status::new();
+    /// status.set_adapters(Stores::default(), None);
+    /// assert!(status.exporter().is_none());
+    /// ```
+    pub fn set_adapters(&self, stores: Stores, exporter: Option<Arc<Flusher>>) {
+        let _ = self.segment_stores.set(stores);
+        if let Some(exporter) = exporter {
+            let _ = self.exporter.set(exporter);
+        }
+    }
+
+    /// The segment stores, by connection.
+    #[must_use]
+    pub fn segment_stores(&self) -> Option<&Stores> {
+        self.segment_stores.get()
+    }
+
+    /// The usage flusher of the exporter, when there is one.
+    #[must_use]
+    pub fn exporter(&self) -> Option<&Flusher> {
+        self.exporter.get().map(Arc::as_ref)
+    }
+
+    /// The reloads that changed nothing.
+    #[must_use]
+    pub fn ignored_reloads(&self) -> IgnoredReloads {
+        *self.ignored_reloads.load()
+    }
+
+    /// Count a reload that changed nothing, ended at `now`.
+    pub fn count_ignored_reload(&self, now: Timestamp) {
+        let generation = self.report().tally.generation;
+        self.ignored_reloads.rcu(|before| IgnoredReloads {
+            count: before.count.saturating_add(1),
+            last: Some(now),
+            generation,
+        });
+    }
+
+    /// The reloads that were rejected.
+    #[must_use]
+    pub fn rejected_reloads(&self) -> RejectedReloads {
+        *self.rejected_reloads.load()
+    }
+
+    /// Count a reload that was rejected, ended at `now`.
+    pub fn count_rejected_reload(&self, now: Timestamp) {
+        let generation = self.report().tally.generation;
+        let ignored_before = self.ignored_reloads().count;
+        self.rejected_reloads.rcu(|before| RejectedReloads {
+            count: before.count.saturating_add(1),
+            last: Some(now),
+            generation,
+            ignored_before,
+        });
+    }
+
+    /// The bootstrap settings that changed and wait for a restart (names, never values).
+    #[must_use]
+    pub fn pending_restart(&self) -> Arc<Vec<&'static str>> {
+        self.pending_restart.load()
+    }
+
+    /// Publish what the last accepted bootstrap file leaves for a restart.
+    pub fn set_pending_restart(&self, settings: Vec<&'static str>) {
+        self.pending_restart.store(Arc::new(settings));
+    }
+
+    /// The relay has a cache directory.
+    pub fn cache_in_use(&self) {
+        self.cache_dir.store(true, Ordering::Release);
+    }
+
+    /// Record the end of a save of the cache directory.
+    pub fn saved(&self, worked: bool) {
+        let counter = if worked {
+            &self.saves
+        } else {
+            &self.save_errors
+        };
+        counter.fetch_add(1, Ordering::AcqRel);
+        self.save_failed.store(!worked, Ordering::Release);
+    }
+
+    /// How the cache directory is doing.
+    #[must_use]
+    pub fn cache_state(&self) -> CacheState {
+        CacheState {
+            enabled: self.cache_dir.load(Ordering::Acquire),
+            saves: self.saves.load(Ordering::Acquire),
+            save_errors: self.save_errors.load(Ordering::Acquire),
+            last_failed: self.save_failed.load(Ordering::Acquire),
+        }
+    }
+
+    /// Some API key is both an admin key and a flag set key.
+    fn collided(&self, collisions: Collisions) {
+        self.collisions.store(Arc::new(collisions));
+    }
+
+    /// Record one pass: what stayed unread, whether it is degraded and whether nothing is served.
+    pub fn pass_done(&self, unread: bool, degraded: bool, empty: bool) {
+        self.unread.store(unread, Ordering::Release);
+        self.degraded.store(degraded, Ordering::Release);
+        self.empty.store(empty, Ordering::Release);
+        self.first_pass.store(true, Ordering::Release);
+        let count = self.passes.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+        self.passes_tx.send_replace(count);
+    }
+
+    /// Mark the start of the shutdown: `/readyz` answers 503 from now on.
+    pub fn shutting_down(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+    }
+
+    /// Hold the probes while connections that say `startup: wait` have not answered: `/livez`, `/readyz` and
+    /// `/startupz` answer 503 with the reason `waiting-for-connections` until it is cleared.
+    pub fn waiting_for_connections(&self, waiting: bool) {
+        self.waiting.store(waiting, Ordering::Release);
+    }
+
+    /// Whether the relay waits for its `startup: wait` connections.
+    #[must_use]
+    pub fn is_waiting(&self) -> bool {
+        self.waiting.load(Ordering::Acquire)
+    }
+
+    /// A receiver of the number of passes that ended (tests wait on it instead of sleeping).
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.passes_tx.subscribe()
+    }
+
+    /// The number of passes that ended.
+    #[must_use]
+    pub fn passes(&self) -> u64 {
+        self.passes.load(Ordering::Acquire)
+    }
+
+    /// `/readyz`: ready after the first pass that read every source once; a failure after that never unreadies.
+    #[must_use]
+    pub fn readiness(&self) -> Readiness {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Readiness::NotReady("shutting-down");
+        }
+        // semaphore, `Readiness.Ready`: until the first pull is complete the reason is the one of the flag sources
+        // (`starting`, `flag-source-unread`); a gated connection is named once the first pull is complete
+        // (`firstPullWait`), so a source that fails its first read is not hidden by the wait. The passes run while the
+        // wait lasts, so both orders are reached in the running relay
+        if !self.first_pass.load(Ordering::Acquire) {
+            return Readiness::NotReady("starting");
+        }
+        if self.unread.load(Ordering::Acquire) {
+            return Readiness::NotReady("flag-source-unread");
+        }
+        if self.is_waiting() {
+            return Readiness::NotReady("waiting-for-connections");
+        }
+        if self.empty.load(Ordering::Acquire) {
+            Readiness::Ready("empty")
+        } else if self.degraded.load(Ordering::Acquire)
+            || self.collisions.load().disabled_admin_keys > 0
+            // a flag set that does not serve a flag of its files
+            || self.report.load().sets.iter().any(|set| set.rejected > 0)
+        {
+            Readiness::Ready("degraded")
+        } else {
+            Readiness::Ready("serving")
+        }
+    }
+
+    /// Has the first pass read every flag source (the start deadline of the flag sources concerns only this)?
+    #[must_use]
+    pub fn flag_sources_read(&self) -> bool {
+        self.first_pass.load(Ordering::Acquire) && !self.unread.load(Ordering::Acquire)
+    }
+
+    /// `/startupz`: the first pass has ended.
+    #[must_use]
+    pub fn started(&self) -> bool {
+        !self.is_waiting() && self.first_pass.load(Ordering::Acquire)
+    }
+}

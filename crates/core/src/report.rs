@@ -1,0 +1,440 @@
+//! What the loader knows about its passes and about what it serves, as plain data for `GET /info`.
+//!
+//! The gather of the lanes counts and publishes a whole [`LoadReport`] after each pass; a reader takes it with one
+//! atomic load. No report holds an API key, anything computed from one, or the content of a file.
+//!
+//! # Examples
+//!
+//! ```
+//! use sr_core::report::{
+//!     IncompleteSource, InvalidFile, LoadReport, ObjectKind, PlaceReport, ServedObject,
+//!     SetReport, Tally,
+//! };
+//! use sr_core::state::Status;
+//!
+//! let status = Status::new();
+//! assert_eq!(*status.report(), LoadReport::default());
+//! status.publish_report(LoadReport {
+//!     tally: Tally { passes: 1, generation: 1, ..Tally::default() },
+//!     sets: vec![SetReport {
+//!         name: "shop".to_owned(),
+//!         flags: 1,
+//!         rejected: 0,
+//!         api_keys: 0,
+//!         segments: None,
+//!     }],
+//!     place: PlaceReport {
+//!         objects: vec![ServedObject {
+//!             name: "f-0123".to_owned(),
+//!             kind: ObjectKind::Flags,
+//!             connection: "control".to_owned(),
+//!             key: "shop.yaml".to_owned(),
+//!             checksum: "4567".to_owned(),
+//!             size: 12,
+//!             flags: 1,
+//!             rejected: 0,
+//!         }],
+//!         invalid: vec![InvalidFile {
+//!             file: "control/flagsets/new.yaml".to_owned(),
+//!             reason: "the object is empty".to_owned(),
+//!             kept_previous: false,
+//!         }],
+//!         incomplete: vec![IncompleteSource {
+//!             source: "other/flagsets/".to_owned(),
+//!             code: "unavailable",
+//!         }],
+//!     },
+//!     ..LoadReport::default()
+//! });
+//! let report = status.report();
+//! assert_eq!(report.tally.passes, 1);
+//! assert_eq!(report.place.objects.first().map(|o| o.kind.word()), Some("flags"));
+//! ```
+//!
+//! A request limit that `/info` shows beside it:
+//!
+//! ```
+//! use std::sync::Arc;
+//! use sr_core::ratelimit::{Limit, Monotonic};
+//! use sr_core::report::RequestLimit;
+//! use sr_core::state::Status;
+//!
+//! let limit = Arc::new(Limit::new(5, Arc::new(Monotonic::start())));
+//! Status::new().set_request_limits(vec![RequestLimit {
+//!     connection: "control".to_owned(),
+//!     max_per_second: 5,
+//!     limit,
+//! }]);
+//! ```
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use sr_config::ApiKey;
+use sr_crypto::sha256::sha256;
+use sr_time::Timestamp;
+
+use crate::ratelimit::Limit;
+use crate::state::{FlagSetState, Snapshot};
+
+/// The SHA-256 of `bytes` in lower case hexadecimal.
+#[must_use]
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    crate::text::hex(&sha256(bytes))
+}
+
+/// What a served object is (semaphore's object kinds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectKind {
+    /// A flag file.
+    Flags,
+    /// A flag set file.
+    FlagSets,
+    /// A segments file.
+    Segments,
+}
+
+impl ObjectKind {
+    /// The word of the kind in `/info`.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Flags => "flags",
+            Self::FlagSets => "flagSets",
+            Self::Segments => "segments",
+        }
+    }
+}
+
+/// One file that the relay serves from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedObject {
+    /// Semaphore's name of the object.
+    pub name: String,
+    /// What the object is.
+    pub kind: ObjectKind,
+    /// The connection that holds it.
+    pub connection: String,
+    /// Its key.
+    pub key: String,
+    /// The SHA-256 of the content served; for a flag set file, of its definition without the API keys.
+    pub checksum: String,
+    /// The bytes of what `checksum` is computed over.
+    pub size: u64,
+    /// The flags the content holds (the flag sets, for a flag set file).
+    pub flags: usize,
+    /// The flags of the content that are not served.
+    pub rejected: usize,
+}
+
+impl ServedObject {
+    /// The flag file `key` of `connection` (semaphore `objectName`).
+    #[must_use]
+    #[allow(dead_code)] // until the loader lands
+    pub(crate) fn flags(
+        connection: &str,
+        key: &str,
+        digest: &ContentDigest,
+        (flags, rejected): (usize, usize),
+    ) -> Self {
+        Self {
+            rejected,
+            ..Self::named(ObjectKind::Flags, (connection, key), digest, flags)
+        }
+    }
+
+    /// The segments file `key` of `connection`; its count is the segments it defines.
+    #[must_use]
+    #[allow(dead_code)] // until the loader lands
+    pub(crate) fn segments(
+        (connection, key): (&str, &str),
+        digest: &ContentDigest,
+        segments: usize,
+    ) -> Self {
+        Self::named(ObjectKind::Segments, (connection, key), digest, segments)
+    }
+
+    #[allow(dead_code)] // until the loader lands
+    fn named(
+        kind: ObjectKind,
+        (connection, key): (&str, &str),
+        digest: &ContentDigest,
+        flags: usize,
+    ) -> Self {
+        let place = sha256_hex(format!("{}\0{connection}\0{key}", kind.word()).as_bytes());
+        let name = format!("f-{}-{}", short(&place, 12), short(&digest.checksum, 8));
+        Self {
+            name,
+            kind,
+            connection: connection.to_owned(),
+            key: key.to_owned(),
+            checksum: digest.checksum.clone(),
+            size: digest.size,
+            flags,
+            rejected: 0,
+        }
+    }
+
+    /// The flag set file `key` of `connection`, under semaphore's name and key of its document (`setObjectName`).
+    #[must_use]
+    #[allow(dead_code)] // until the loader lands
+    pub(crate) fn flag_set(connection: &str, key: &str, digest: &ContentDigest) -> Self {
+        let place = sha256_hex(format!("{connection}/{key}").as_bytes());
+        let hash = short(&place, 12);
+        Self {
+            name: format!("s-{hash}"),
+            kind: ObjectKind::FlagSets,
+            connection: connection.to_owned(),
+            key: format!("flagsets/{hash}.yaml"),
+            checksum: digest.checksum.clone(),
+            size: digest.size,
+            flags: 1,
+            rejected: 0,
+        }
+    }
+}
+
+#[allow(dead_code)] // until the loader lands
+fn short(text: &str, length: usize) -> &str {
+    text.get(..length).unwrap_or(text)
+}
+
+/// The checksum and size of a content.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ContentDigest {
+    checksum: String,
+    size: u64,
+}
+
+impl ContentDigest {
+    #[allow(dead_code)] // until the loader lands
+    #[must_use]
+    pub(crate) fn of(body: &[u8]) -> Self {
+        Self {
+            checksum: sha256_hex(body),
+            size: u64::try_from(body.len()).unwrap_or(u64::MAX),
+        }
+    }
+}
+
+/// A flag set file that cannot be served as it is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidFile {
+    /// Connection and key of the flag set file.
+    pub file: String,
+    /// What is wrong, the redacted text of the log.
+    pub reason: String,
+    /// The flag set still serves its last good version.
+    pub kept_previous: bool,
+}
+
+/// A place that the last pass could not list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncompleteSource {
+    /// Connection and prefix (or key).
+    pub source: String,
+    /// The closed code of the failure.
+    pub code: &'static str,
+}
+
+/// What one lane found in its last pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlaceReport {
+    /// The files served from.
+    pub objects: Vec<ServedObject>,
+    /// The flag set files that are not usable.
+    pub invalid: Vec<InvalidFile>,
+    /// The places that could not be listed.
+    pub incomplete: Vec<IncompleteSource>,
+}
+
+/// One flag set as it is served.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetReport {
+    /// Its name.
+    pub name: String,
+    /// The flags served.
+    pub flags: usize,
+    /// The flags of its files that are not served (semaphore `rejected`).
+    pub rejected: usize,
+    /// How many API keys it has.
+    pub api_keys: usize,
+    /// Its segments, none for a flag set without segments whose rules name none.
+    pub segments: Option<SegmentCounts>,
+}
+
+/// The segments of one flag set, counted (semaphore `SegmentCounts`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SegmentCounts {
+    /// Segments with their members in the document.
+    pub fixed: usize,
+    /// Segments with their members in a store, the rejected ones included.
+    pub dynamic: usize,
+    /// The dynamic definitions that the connections cannot serve.
+    pub rejected: usize,
+    /// The segment names that rules use and no segments file of the flag set defines, sorted.
+    pub unresolved: Vec<String>,
+}
+
+fn segment_counts(set: &FlagSetState) -> Option<SegmentCounts> {
+    let handle = set.segments.as_ref();
+    let unresolved: BTreeSet<&str> = set
+        .terms
+        .values()
+        .flatten()
+        .map(|term| term.name.as_str())
+        .filter(|name| !handle.is_some_and(|handle| handle.0.defines(name)))
+        .collect();
+    if handle.is_none() && unresolved.is_empty() {
+        return None;
+    }
+    let (fixed, dynamic, rejected) = handle.map_or((0, 0, 0), |handle| handle.0.counts());
+    Some(SegmentCounts {
+        fixed,
+        dynamic,
+        rejected,
+        unresolved: unresolved.into_iter().map(str::to_owned).collect(),
+    })
+}
+
+/// The counters of the passes and of the published generations.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// Passes that read everything.
+    pub passes: u64,
+    /// Passes that did not.
+    pub failures: u64,
+    /// Changes of what is served, the first state included.
+    pub generation: u64,
+    /// The last pass that read everything.
+    pub last_pass: Option<Timestamp>,
+    /// The last pass that did not.
+    pub last_failure: Option<Timestamp>,
+    /// The last change of what is served.
+    pub last_applied: Option<Timestamp>,
+    /// The flag sets that left, each with the generation that removed it.
+    pub withdrawn: BTreeMap<String, u64>,
+}
+
+/// Everything `GET /info` says about the loader.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoadReport {
+    /// The counters.
+    pub tally: Tally,
+    /// The SHA-256 of what is served: the same on relays that read the same files.
+    pub content_checksum: String,
+    /// What the places found.
+    pub place: PlaceReport,
+    /// The flag sets served, by name.
+    pub sets: Vec<SetReport>,
+    /// The flag sets served without a key, by name.
+    pub public_sets: Vec<String>,
+    /// The flags served without a key.
+    pub public_flags: usize,
+    /// The unknown fields of the files served, by kind.
+    pub unknown: Vec<UnknownSummary>,
+}
+
+/// The unknown fields of the served files of one kind (semaphore `UnknownFieldsInfo`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownSummary {
+    /// `flags` or `segments`.
+    pub kind: &'static str,
+    /// The first ten paths, sorted; never a value.
+    pub fields: Vec<String>,
+    /// All the unknown fields of the kind.
+    pub count: usize,
+}
+
+/// The request limit of one connection.
+#[derive(Debug, Clone)]
+pub struct RequestLimit {
+    /// The connection.
+    pub connection: String,
+    /// `maxRequestsPerSecond`.
+    pub max_per_second: u32,
+    /// The limit, which counts what it refused.
+    pub limit: Arc<Limit>,
+}
+
+/// What the merge of the places counted, between passes.
+#[derive(Debug, Default)]
+#[allow(dead_code)] // until the loader lands
+pub(crate) struct Counter {
+    report: LoadReport,
+    /// The API keys of the flag sets of the report, in its order: compared, never shown.
+    keys: Vec<Vec<ApiKey>>,
+}
+
+#[allow(dead_code)] // until the loader lands
+impl Counter {
+    /// Count the end of a pass of one place.
+    pub(crate) const fn pass(&mut self, complete: bool, now: Option<Timestamp>) {
+        let tally = &mut self.report.tally;
+        if complete {
+            tally.passes = tally.passes.saturating_add(1);
+            tally.last_pass = now;
+        } else {
+            tally.failures = tally.failures.saturating_add(1);
+            tally.last_failure = now;
+        }
+    }
+
+    /// Take what is served now; a change of it starts a new generation.
+    pub(crate) fn serve(
+        &mut self,
+        snapshot: &Snapshot,
+        mut place: PlaceReport,
+        now: Option<Timestamp>,
+    ) -> LoadReport {
+        place.objects.sort_by(|a, b| a.name.cmp(&b.name));
+        place.objects.dedup_by(|a, b| a.name == b.name);
+        let sets: Vec<SetReport> = snapshot
+            .sets()
+            .map(|set| SetReport {
+                name: set.name.clone(),
+                flags: set.flags.len(),
+                rejected: set.rejected,
+                api_keys: set.api_keys.len(),
+                segments: segment_counts(set),
+            })
+            .collect();
+        let mut content = String::new();
+        for object in &place.objects {
+            let _ = writeln!(content, "{} {}", object.name, object.checksum);
+        }
+        // nothing that comes from an API key is hashed, their number included: a change of one is seen by comparison
+        for set in &sets {
+            let _ = writeln!(content, "{} {}", set.name, set.flags);
+        }
+        let checksum = sha256_hex(content.as_bytes());
+        let keys: Vec<Vec<ApiKey>> = snapshot.sets().map(|set| set.api_keys.clone()).collect();
+        let report = &mut self.report;
+        if checksum != report.content_checksum || sets != report.sets || keys != self.keys {
+            self.keys = keys;
+            let tally = &mut report.tally;
+            tally.generation = tally.generation.saturating_add(1);
+            tally.last_applied = now;
+            let names: BTreeSet<&str> = sets.iter().map(|set| set.name.as_str()).collect();
+            for gone in &report.sets {
+                if !names.contains(gone.name.as_str()) {
+                    tally.withdrawn.insert(gone.name.clone(), tally.generation);
+                }
+            }
+            tally
+                .withdrawn
+                .retain(|name, _| !names.contains(name.as_str()));
+            report.content_checksum = checksum;
+        }
+        report.public_sets = snapshot
+            .sets()
+            .filter(|set| set.api_keys.is_empty())
+            .map(|set| set.name.clone())
+            .collect();
+        report.public_flags = snapshot.public().map_or(0, |public| public.flags.len());
+        report.sets = sets;
+        report.place = place;
+        report.clone()
+    }
+}

@@ -1,11 +1,19 @@
-//! The Valkey adapter of the relay. So far [`client`], the layer that stands where semaffore uses the GLIDE client, and
-//! the error tables of the adapter.
+//! The Valkey adapter of the relay. [`ValkeyStore`] is the store of the segments on [`client`], the layer that stands
+//! where semaffore uses the GLIDE client.
+//!
+//! One lookup call is ONE batch (`MULTI`/`EXEC` unless the connection sets `atomic: false`). Whether the server is a
+//! cluster is asked at the connect; on a cluster each hash slot goes to its own node, so a node that hangs or is down
+//! costs only its own lookups. A lookup batch is tried again after a network error only when the connection has a
+//! `retry` block that does not say `attempts: 0` and the batch has no transaction. Errors and logs carry no key,
+//! member or credential.
 
 pub mod client;
+mod connector;
 pub mod dial;
 mod errors;
 mod link;
 mod options;
+mod store;
 pub mod topology;
 
 pub use errors::{
@@ -14,3 +22,4 @@ pub use errors::{
 };
 pub use link::{Client, Link};
 pub use options::{DialTracer, GlideOptions, ReadFrom, RetryWaiter};
+pub use store::{slot_groups, ValkeyBuildError, ValkeyStore};

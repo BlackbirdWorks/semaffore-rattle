@@ -1,5 +1,10 @@
 //! A scripted in-process Valkey server and the runtime harness of the tests.
-#![allow(dead_code, clippy::unwrap_used, clippy::arithmetic_side_effects)]
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 use std::future::Future;
 use std::net::SocketAddr;

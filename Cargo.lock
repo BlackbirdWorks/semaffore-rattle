@@ -715,9 +715,13 @@ version = "0.1.0"
 dependencies = [
  "sr-config",
  "sr-core",
+ "sr-hashseed",
+ "sr-json",
  "sr-log",
  "sr-resp",
  "sr-rt",
+ "sr-rules",
+ "sr-time",
  "sr-tls",
  "sr-tls-ffi",
 ]

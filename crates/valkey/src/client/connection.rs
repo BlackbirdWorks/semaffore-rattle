@@ -233,7 +233,12 @@ impl Connection {
         pipeline.answer(replies)
     }
 
-    /// Has the connection failed?
+    /// Ends the connection, so that its owner dials a new one.
+    pub(super) fn abandon(&self) {
+        self.shared.fail(&ClientError::Connection("replaced"));
+    }
+
+    /// Is the connection lost?
     #[must_use]
     pub fn is_broken(&self) -> bool {
         *self.shared.broken.borrow()

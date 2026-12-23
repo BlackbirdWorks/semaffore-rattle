@@ -163,6 +163,14 @@ impl Standalone {
         replica.unwrap_or(&self.primary).send(pipeline).await
     }
 
+    /// Gives up every connection; each is dialled again.
+    pub fn renew(&self) {
+        self.primary.renew();
+        for replica in &self.replicas {
+            replica.renew();
+        }
+    }
+
     /// Ends every connection and waits for its task.
     pub async fn close(self) {
         self.primary.close().await;

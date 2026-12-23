@@ -441,6 +441,15 @@ impl Cluster {
         self.inner.send(slot, true, pipeline).await
     }
 
+    /// Gives up the connections of the nodes that serve the slot; each is dialled again.
+    pub fn renew(&self, slot: u16) {
+        for replica in [false, true] {
+            if let Ok((_, node)) = self.inner.serving(slot, replica) {
+                node.renew();
+            }
+        }
+    }
+
     /// The primaries of the last read of the slots.
     #[must_use]
     pub fn primaries(&self) -> Vec<(String, u16)> {

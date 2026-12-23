@@ -125,6 +125,13 @@ impl Redial {
             .map_err(|_| ClientError::Timeout)?
     }
 
+    /// Gives up the connection there is: a server that says nothing is only left by dialling it again.
+    pub fn renew(&self) {
+        if let Some(connection) = self.shared.current.borrow().as_ref() {
+            connection.abandon();
+        }
+    }
+
     /// How many connections have been lost.
     #[must_use]
     pub fn redials(&self) -> u64 {

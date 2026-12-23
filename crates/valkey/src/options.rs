@@ -44,6 +44,8 @@ pub struct GlideOptions {
     pub retry_waiter: Option<RetryWaiter>,
     /// The tracer of the `valkey.dial` span of each try of the background dial; `None` traces nothing.
     pub dial_tracer: Option<DialTracer>,
+    /// The logger of the store; `None` is silent.
+    pub logger: Option<sr_log::Logger>,
 }
 
 /// The [`Waiter`] of the connection's retries, shared.

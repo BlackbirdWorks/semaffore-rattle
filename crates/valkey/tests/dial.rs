@@ -3,6 +3,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects
 )]
@@ -231,4 +232,32 @@ fn a_check_error_is_classed_by_its_kind() {
     for (name, err, want) in cases {
         assert_eq!(classify_check(&err), want, "{name}");
     }
+}
+
+/// The name a certificate is checked against is the address host, so a `tls.serverName` is refused instead of being
+/// ignored.
+#[test]
+fn a_tls_server_name_is_refused_while_the_client_cannot_take_it() {
+    support::run(|handle| async move {
+        let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:6379\"], tls: {enable: true, serverName: cache.example.internal}}\n  fs: {type: file, path: flags}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
+        let bootstrap = sr_config::Bootstrap::from_yaml(yaml).unwrap();
+        let Some(sr_config::Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+            panic!("no valkey connection");
+        };
+        let timer: Arc<dyn sr_rt::Timer> = Arc::new(ManualTimer::new());
+        let err = sr_valkey::ValkeyStore::connect_with(
+            (&handle, &timer),
+            "v",
+            conn,
+            &sr_valkey::GlideOptions::default(),
+            &|_| None,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            matches!(err, sr_valkey::ValkeyBuildError::NotSupported(_, what) if what.starts_with("tls.serverName")),
+            "{err}"
+        );
+    });
 }

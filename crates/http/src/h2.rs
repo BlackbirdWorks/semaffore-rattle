@@ -1,4 +1,4 @@
-//! One HTTP/2 connection over `sr-h2`, with the settings, timers and bounds of semaffore's `hyper` server. One task
+//! One HTTP/2 connection over `sr-h2`, with the settings and bounds of semaffore's `hyper` server and the timers of `net/http`. One task
 //! reads, writes and keeps the deadlines; each request runs in a task of its own that the connection owns and joins.
 
 use std::collections::BTreeMap;
@@ -18,8 +18,6 @@ use crate::h1::http_date;
 use crate::listen::{Conn, Counted};
 use crate::service::{Body, BodyError, Head, Request, Response, Version};
 
-const PING_INTERVAL: Duration = Duration::from_secs(60);
-const PING_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long an idle connection stays after its `GOAWAY`.
 const GOAWAY_TIMEOUT: Duration = Duration::from_secs(1);
 /// `DefaultMaxHeaderValueCount` of `net/http`.
@@ -110,9 +108,6 @@ struct Driver<'a> {
     quiet_since: Option<Instant>,
     /// The idle limit passed and the `GOAWAY` is out.
     going: bool,
-    ping_at: Option<Instant>,
-    pong_by: Option<Instant>,
-    last_read: Instant,
 }
 
 fn after(now: Instant, wait: Duration) -> Instant {
@@ -402,7 +397,7 @@ impl Driver<'_> {
         }
     }
 
-    /// The idle limit and the keepalive ping. True when the connection is to be closed at once.
+    /// The idle limit; no ping is sent, as `net/http` sends none unless told to. True when the connection is to be closed at once.
     fn clock(&mut self, now: Instant) -> bool {
         if self.streams.is_empty() {
             let since = *self.quiet_since.get_or_insert(now);
@@ -417,38 +412,7 @@ impl Driver<'_> {
         } else {
             self.quiet_since = None;
         }
-        self.keepalive(now);
         false
-    }
-
-    /// As `hyper`: a connection with requests that has been silent is pinged.
-    fn keepalive(&mut self, now: Instant) {
-        if let Some(by) = self.pong_by {
-            if !self.h2.ping_outstanding() {
-                self.pong_by = None;
-            } else if now >= by {
-                self.h2.on_ping_timeout();
-                self.pong_by = None;
-                return;
-            }
-        }
-        if self.pong_by.is_some() {
-            return;
-        }
-        let silent = after(self.last_read, PING_INTERVAL);
-        match self.ping_at {
-            Some(at) if now >= at => {
-                self.ping_at = None;
-                if now >= silent && !self.streams.is_empty() {
-                    self.h2.send_ping();
-                    self.pong_by = Some(after(now, PING_TIMEOUT));
-                } else if !self.streams.is_empty() {
-                    self.ping_at = Some(silent);
-                }
-            }
-            None if !self.streams.is_empty() => self.ping_at = Some(silent),
-            Some(_) | None => {}
-        }
     }
 
     /// The next instant at which something is due.
@@ -462,11 +426,7 @@ impl Driver<'_> {
             after(since, wait)
         });
         let writes = self.streams.values().filter_map(|stream| stream.until);
-        writes
-            .chain(idle)
-            .chain(self.ping_at)
-            .chain(self.pong_by)
-            .min()
+        writes.chain(idle).min()
     }
 }
 
@@ -508,9 +468,6 @@ impl Conn {
             taken: Arc::new(Notify::new()),
             quiet_since: Some(accepted),
             going: false,
-            ping_at: None,
-            pong_by: None,
-            last_read: accepted,
         };
         self.drive(&mut driver, seen).await;
         driver.drop_streams();
@@ -613,7 +570,6 @@ impl Conn {
                     reading = None;
                     match read {
                         Ok(bytes) if !bytes.is_empty() => {
-                            driver.last_read = self.timer.now();
                             input = bytes;
                         }
                         Ok(_) => return,

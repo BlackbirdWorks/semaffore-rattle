@@ -1,9 +1,9 @@
 //! The receiving side.
 
 use super::{
-    Connection, Draining, Event, Life, Outgoing, Partial, Stream, Window, KEEPALIVE_PING,
-    MAX_CONCURRENT_STREAMS, MAX_CONTINUATIONS, MAX_CONTROL, MAX_EVENTS, MAX_LOCAL_RESETS,
-    MAX_PENDING_RESETS, RECEIVE_WINDOW, SHUTDOWN_PING,
+    Connection, Draining, Event, Life, Outgoing, Partial, Stream, Window, MAX_CONCURRENT_STREAMS,
+    MAX_CONTINUATIONS, MAX_CONTROL, MAX_EVENTS, MAX_LOCAL_RESETS, MAX_PENDING_RESETS,
+    RECEIVE_WINDOW, SHUTDOWN_PING,
 };
 use crate::error::ConnectionError;
 use crate::frame::{self, write_frame, Frame, FrameError, Head, Setting, MAX_WINDOW};
@@ -456,8 +456,6 @@ impl Connection {
         } else if payload == SHUTDOWN_PING && self.draining == Draining::Announced {
             self.write_goaway(self.last_processed, Reason::NO_ERROR, "");
             self.draining = Draining::Last(self.last_processed);
-        } else if payload == KEEPALIVE_PING {
-            self.ping_outstanding = false;
         }
     }
 

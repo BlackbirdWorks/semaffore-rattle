@@ -580,22 +580,6 @@ fn a_client_goaway_lets_streams_finish() {
 }
 
 #[test]
-fn an_unanswered_ping_closes() {
-    let mut connection = connected();
-    connection.send_ping();
-    connection.send_ping();
-    assert_eq!(render(&written(&mut connection)), "PING(0)");
-    connection
-        .feed(&frame(6, 1, 0, b"\x3b\x7c\xdb\x7a\x0b\x87\x16\xb4"))
-        .unwrap();
-    assert!(!connection.ping_outstanding());
-    connection.send_ping();
-    connection.on_ping_timeout();
-    assert_eq!(render(&written(&mut connection)), "PING(0) GOAWAY(0,0)");
-    assert!(connection.is_closed());
-}
-
-#[test]
 fn debug_output_holds_no_request_bytes() {
     let mut connection = connected();
     // indexed into the table, so the decoder keeps it

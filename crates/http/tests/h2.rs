@@ -312,23 +312,19 @@ fn a_request_starts_the_idle_time_again() {
     server.joined();
 }
 
+/// As `net/http` without an HTTP/2 configuration: no keepalive ping, however long a request is silent.
 #[test]
-fn a_silent_connection_with_a_request_is_pinged_and_closed_without_an_answer() {
+fn a_silent_connection_is_not_pinged() {
     let server = Running::start(ops());
     let mut client = server.h2();
     client.get(1, "/stuck");
     server.until(|stats| stats.requests() == 1);
+    for _ in 0..3 {
+        client.round_trip();
+        server.timer.advance(secs(60));
+    }
     client.round_trip();
-    server.timer.wait_for_sleepers(1);
-    server.timer.advance(secs(60));
-    assert_eq!(client.word().unwrap(), "PING");
-    server.timer.wait_for_sleepers(1);
-    server.timer.advance(secs(20) - MS);
-    client.round_trip();
-    server.timer.advance(MS);
-    assert_eq!(client.word().unwrap(), "GOAWAY(1,0)");
-    assert_eq!(client.word(), None);
-    server.until(|stats| stats.connections() == 0 && stats.requests() == 0);
+    assert_eq!(server.stats.requests(), 1);
     drop(client);
     server.joined();
 }

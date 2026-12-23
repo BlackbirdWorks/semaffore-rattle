@@ -36,7 +36,6 @@ const REMEMBERED_RESETS: usize = 500;
 const MAX_CONTROL: usize = 64 * 1024;
 const MAX_EVENTS: usize = 4096;
 
-const KEEPALIVE_PING: [u8; 8] = [0x3b, 0x7c, 0xdb, 0x7a, 0x0b, 0x87, 0x16, 0xb4];
 const SHUTDOWN_PING: [u8; 8] = [0x0b, 0x7b, 0xa2, 0xf0, 0x8b, 0x9b, 0xfe, 0x54];
 
 /// What arrived, in order.
@@ -213,7 +212,6 @@ pub struct Connection {
     local_resets: usize,
     empty_data: usize,
     small_data: usize,
-    ping_outstanding: bool,
     peer_leaving: bool,
     draining: Draining,
     life: Life,
@@ -278,7 +276,6 @@ impl Connection {
             local_resets: 0,
             empty_data: 0,
             small_data: 0,
-            ping_outstanding: false,
             peer_leaving: false,
             draining: Draining::No,
             life: Life::Open,
@@ -401,31 +398,6 @@ impl Connection {
         self.write_goaway(MAX_WINDOW, Reason::NO_ERROR, "");
         write_frame(&mut self.control, frame::PING, 0, 0, &SHUTDOWN_PING);
         self.draining = Draining::Announced;
-    }
-
-    /// Queues the keepalive ping, if none is unanswered.
-    pub fn send_ping(&mut self) {
-        if self.life != Life::Open || self.ping_outstanding {
-            return;
-        }
-        write_frame(&mut self.control, frame::PING, 0, 0, &KEEPALIVE_PING);
-        self.ping_outstanding = true;
-    }
-
-    /// Whether a keepalive ping waits for its answer.
-    #[must_use]
-    pub const fn ping_outstanding(&self) -> bool {
-        self.ping_outstanding
-    }
-
-    /// Gives the connection up because the caller's time for the ping answer ran out.
-    pub fn on_ping_timeout(&mut self) {
-        if self.life != Life::Open || !self.ping_outstanding {
-            return;
-        }
-        self.write_goaway(self.last_processed, Reason::NO_ERROR, "");
-        self.life = Life::Closed;
-        self.drop_streams();
     }
 
     /// Whether the connection is over; write what is left, then close the socket.

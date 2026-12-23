@@ -3,6 +3,7 @@
 
 pub mod ratelimit;
 pub mod secret;
+pub mod segments;
 pub mod source;
 pub mod swap;
 pub mod text;

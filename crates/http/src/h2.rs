@@ -157,7 +157,7 @@ fn expects_continue(head: &RequestHead) -> bool {
 /// `HEAD` answer of which nothing is known.
 fn sized(mut headers: HeaderMap, status: u16, head_only: bool, body: &[u8]) -> HeaderMap {
     if !matches!(status, 100..=199 | 204 | 304) && !(head_only && body.is_empty()) {
-        if !headers.contains("content-length") {
+        if !headers.contains("content-length") && !body.is_empty() {
             // digits are always taken
             let _ = headers.append("content-length", body.len().to_string());
         }

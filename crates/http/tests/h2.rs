@@ -50,21 +50,19 @@ fn a_get_and_a_post_are_answered_with_date_and_length() {
         (head.headers["content-length"].as_str(), head.body),
         ("2", vec![])
     );
-    client.get(7, "/empty");
-    let empty = client.answers(1).remove(&7).unwrap();
-    assert_eq!(empty.headers["content-length"], "0");
     drop(client);
     server.until(|stats| stats.connections() == 0);
     server.joined();
 }
 
-/// As the `http2` server of Go: no length for a status without a body, nor for an empty answer to `HEAD`.
+/// No length for a status without a body nor for an empty answer to `HEAD` (Go), and none is added to an empty body
+/// whose route names no length (semaffore's `hyper`).
 #[test]
 fn content_length_is_sent_where_net_http_sends_it() {
     let cases = [
         ("no content", "GET", "/no-content", "204", None),
         ("not modified", "GET", "/not-modified", "304", None),
-        ("empty", "GET", "/empty", "200", Some("0")),
+        ("empty", "GET", "/empty", "200", None),
         ("head", "HEAD", "/", "200", Some("2")),
         ("empty head", "HEAD", "/empty", "200", None),
         ("head of no content", "HEAD", "/no-content", "204", None),

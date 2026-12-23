@@ -322,11 +322,7 @@ fn answer_h2(address: SocketAddr, request: &str) -> String {
 /// `recorded` as this relay answers `row`. The only difference left follows Go's `http2` server (`writeChunk`, AGENTS
 /// "Declared differences" 17): an answer with no content gets no `content-length` when it is a `304` or an answer to
 /// `HEAD`, where semaffore writes `0`.
-fn as_ported(row: &str, request: &str, recorded: &str) -> String {
-    // open: an empty 403 has no length from semaffore
-    if row == "27-api-preflight-refused" {
-        return recorded.replace("date: <date>", "date: <date>\r\ncontent-length: 0");
-    }
+fn as_ported(request: &str, recorded: &str) -> String {
     if request.starts_with("HEAD ") && recorded.contains("\r\ncontent-length: 0\r\n")
         || recorded.starts_with("HTTP/2 304 ")
     {
@@ -355,7 +351,7 @@ fn the_answers_over_http2_are_those_of_semaffore() {
             let request = std::fs::read(format!("{folder}/{row}.req")).unwrap();
             let request = String::from_utf8(fill(&request)).unwrap();
             let want = std::fs::read(format!("{folder}/h2/{row}.res")).unwrap();
-            let want = as_ported(row, &request, &String::from_utf8(want).unwrap());
+            let want = as_ported(&request, &String::from_utf8(want).unwrap());
             let address = if row.contains("-ops-") { ops.0 } else { api.0 };
             let got = answer_h2(address, &request);
             if got != want {

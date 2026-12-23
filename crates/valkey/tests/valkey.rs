@@ -23,20 +23,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use sr_config::{Layout as SetLayout, SegmentsDocument};
+use sr_config::{Layout as SetLayout, MissingKey, SegmentsDocument};
 use sr_core::flush::{FlushSettings, Flusher, OnExhausted, RetrySettings};
-use sr_core::poll::{TimerWaiter, Waiter};
+use sr_core::poll::{Check, Class, TimerWaiter, Waiter};
 use sr_core::segments::{
-    default_key, meta_key, CallBound, Command, ConnStates, Reply, SegmentSetup, Segments, Store,
-    SystemTicker,
+    default_key, meta_key, CallBound, Command, ConnStates, MetaRead, ProbePlan, ProbeSegment,
+    Reply, SegmentSetup, Segments, SnapshotProbe, Store, SystemTicker,
 };
 use sr_core::source::BoxFuture;
 use sr_core::trace::Trace;
 use sr_core::usage::{AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
 use sr_json::Value;
+use sr_log::{Capture, Format, Level, Logger};
 use sr_rt::{Handle, ThreadTimer, Timer};
 use sr_rules::{SegmentLookup, SegmentState, SegmentStatus};
-use sr_valkey::client::{Cluster, ClusterSettings, Connection, Pipeline, Settings};
+use sr_valkey::client::{Cluster, ClusterSettings, Connection, Credentials, Pipeline, Settings};
 use sr_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use sr_valkey::{slot_of, GlideOptions, ReadFrom, ValkeyStore, WriteError};
 use store_support::store_with;
@@ -1377,6 +1378,502 @@ fn cluster_keys_in_different_slots_are_answered_in_one_call() {
             let sink = usage_sink(store, Retention::default());
             assert_eq!(sink.export(&[record("s", "a", 1, NOW)], 0).await, Ok(()));
             drop(sink);
+        }
+    });
+}
+
+#[test]
+fn the_updated_at_of_the_metadata_is_read_as_go_reads_it() {
+    let Some(ports) = ports(ADDRESS) else { return };
+    let _serial = serial();
+    run(|handle, timer| async move {
+        let server = Server::fresh(&handle, &timer, ports[0]).await;
+        let store = server.store("", &GlideOptions::default()).await;
+        let key = meta_key("", "t");
+        for (at, found) in [
+            ("2026-12-20T10:00:00Z", true),
+            ("2026-12-20T10:00:00.123456789+01:00", true),
+            ("2026-12-20 10:00:00Z", false),
+            ("2026-12-20t10:00:00Z", false),
+            ("2026-12-20T10:00:00z", false),
+            ("2026-12-20T10:00:00+0100", false),
+            ("2026-12-20T10:00:00", false),
+        ] {
+            let fields = [
+                "HSET",
+                &key,
+                "version",
+                "1",
+                "updatedAt",
+                at,
+                "layout",
+                "set",
+                "mode",
+                "snapshot",
+            ];
+            server.cli(&fields).await;
+            let read = store.metadata(std::slice::from_ref(&key)).await.unwrap();
+            assert_eq!(
+                matches!(read.first(), Some(MetaRead::Found(_))),
+                found,
+                "{at}"
+            );
+        }
+        store.close().await;
+    });
+}
+
+fn probed(name: &str, snapshot: bool, version_key: Option<&str>) -> ProbeSegment {
+    ProbeSegment {
+        name: name.to_owned(),
+        layout: SetLayout::Set,
+        key: format!("k:{name}"),
+        missing: MissingKey::NotMember,
+        snapshot,
+        version_key: version_key.map(str::to_owned),
+        meta_key: None,
+    }
+}
+
+const NO_TRANSACTION: &str = "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)";
+
+/// The name, the denied commands, the extra settings, the declared segments and the outcome.
+type ProbeRow<'a> = (&'a str, &'a [&'a str], &'a str, &'a [ProbeSegment], Check);
+
+#[test]
+fn the_start_check_probes_the_commands_the_declared_segments_need() {
+    let Some(ports) = ports(ADDRESS) else { return };
+    let _serial = serial();
+    run(|handle, timer| async move {
+        let server = Server::at(&handle, &timer, ports[0]);
+        let lookup = probed("lookup", false, None);
+        let snapshot = probed("snap", true, Some("k:snap:version"));
+        let both = [lookup.clone(), snapshot.clone()];
+        let looked = std::slice::from_ref(&lookup);
+        let held = std::slice::from_ref(&snapshot);
+        let unversioned = [probed("snap", true, None)];
+        let passed = Check::Passed;
+        let denied = |command| Check::Failed(Class::Permission, command);
+        let other = Check::Failed(Class::Other, NO_TRANSACTION);
+        let no_multi: &[&str] = &["-multi", "-exec"];
+        let rows: [ProbeRow<'_>; 9] = [
+            ("all allowed", &[], "", &both, passed),
+            (
+                "no SMISMEMBER with a set lookup",
+                &["-smismember"],
+                "",
+                looked,
+                denied("SMISMEMBER"),
+            ),
+            (
+                "no SSCAN with a snapshot",
+                &["-sscan"],
+                "",
+                held,
+                denied("SSCAN"),
+            ),
+            ("no SSCAN with no snapshot", &["-sscan"], "", looked, passed),
+            (
+                "no GET with a declared version key",
+                &["-get"],
+                "",
+                held,
+                denied("GET"),
+            ),
+            (
+                "no GET with no declared version key",
+                &["-get"],
+                "",
+                &unversioned,
+                passed,
+            ),
+            (
+                "explicit atomic, no MULTI, a lookup",
+                no_multi,
+                ", atomic: true",
+                looked,
+                other,
+            ),
+            (
+                "unset atomic, no MULTI, a lookup",
+                no_multi,
+                "",
+                looked,
+                passed,
+            ),
+            (
+                "explicit atomic, no MULTI, a snapshot",
+                no_multi,
+                ", atomic: true",
+                held,
+                other,
+            ),
+        ];
+        for (name, commands, extra, declared, want) in rows {
+            server.reset().await;
+            for command in commands {
+                server.cli(&["ACL", "SETUSER", "default", command]).await;
+            }
+            let store = server.store(extra, &GlideOptions::default()).await;
+            store.declare(&ProbePlan::of(declared));
+            assert_eq!(store.probe().await, want, "{name}");
+            store.close().await;
+        }
+        server.reset().await;
+    });
+}
+
+#[test]
+fn the_transaction_probe_runs_only_with_a_lookup_command() {
+    let Some(ports) = ports(ADDRESS) else { return };
+    let _serial = serial();
+    run(|handle, timer| async move {
+        let server = Server::fresh(&handle, &timer, ports[0]).await;
+        server
+            .cli(&["ACL", "SETUSER", "default", "-multi", "-exec"])
+            .await;
+        let store = server
+            .store(", atomic: true", &GlideOptions::default())
+            .await;
+        store.declare(&ProbePlan {
+            snapshots: vec![SnapshotProbe::Scan("k:snap".to_owned())],
+            ..ProbePlan::default()
+        });
+        assert_eq!(store.probe().await, Check::Passed);
+        store.declare(&ProbePlan {
+            sets: vec![("k:set".to_owned(), false)],
+            ..ProbePlan::default()
+        });
+        assert!(matches!(
+            store.probe().await,
+            Check::Failed(Class::Other, _)
+        ));
+        assert!(
+            store.transaction_enabled(),
+            "an explicit atomic never falls back"
+        );
+        store.close().await;
+        server.reset().await;
+    });
+}
+
+#[test]
+fn the_start_check_turns_the_transaction_off_with_one_warning_when_atomic_is_unset() {
+    let Some(ports) = ports(ADDRESS) else { return };
+    let _serial = serial();
+    run(|handle, timer| async move {
+        let server = Server::fresh(&handle, &timer, ports[0]).await;
+        server
+            .cli(&["ACL", "SETUSER", "default", "-multi", "-exec"])
+            .await;
+        let lines = Arc::new(Capture::default());
+        let options = GlideOptions {
+            logger: Some(Logger::new(Format::Text, Level::Info, lines.clone())),
+            ..GlideOptions::default()
+        };
+        let store = server.store("", &options).await;
+        store.declare(&ProbePlan::of(&[probed("lookup", false, None)]));
+        assert_eq!(store.probe().await, Check::Passed);
+        assert_eq!(store.probe().await, Check::Passed);
+        assert!(!store.transaction_enabled());
+        assert_eq!(lines.lines_with("MULTI or EXEC permission"), 1);
+        store.close().await;
+        server.reset().await;
+    });
+}
+
+#[test]
+fn a_connection_that_no_segment_uses_is_not_used() {
+    let Some(ports) = ports(ADDRESS) else { return };
+    let _serial = serial();
+    run(|handle, timer| async move {
+        let server = Server::fresh(&handle, &timer, ports[0]).await;
+        let store = server.store("", &GlideOptions::default()).await;
+        assert_eq!(store.probe().await, Check::Failed(Class::NotUsed, ""));
+        store.close().await;
+    });
+}
+
+#[test]
+fn the_start_check_classifies_a_refused_login_as_auth() {
+    let Some(ports) = ports(ADDRESS) else { return };
+    let _serial = serial();
+    run(|handle, timer| async move {
+        let server = Server::fresh(&handle, &timer, ports[0]).await;
+        // built at run time, never a literal
+        let password = format!("auth-{}", std::process::id());
+        assert_eq!(
+            server
+                .cli(&["CONFIG", "SET", "requirepass", &password])
+                .await,
+            "OK"
+        );
+        let mut got = Vec::new();
+        for (name, sent) in [
+            ("wrong password", Some(format!("{password}-wrong"))),
+            ("no password", None),
+            ("right password", Some(password.clone())),
+        ] {
+            let extra = match sent {
+                Some(_) => ", password: {fromEnv: SR_ROW}",
+                None => "",
+            };
+            let conn = store_support::connection(&ports[..1], &format!("{TIMEOUTS}{extra}"));
+            let lookup = move |_: &str| sent.clone();
+            let options = GlideOptions::default();
+            let store = ValkeyStore::connect_with((&handle, &timer), "v", &conn, &options, &lookup)
+                .await
+                .unwrap();
+            got.push((name, store.probe().await));
+            store.close().await;
+        }
+        // the password is taken away before anything is asserted, so a failed row leaves the server open
+        let mut settings = Settings::new("127.0.0.1".to_owned(), ports[0]);
+        settings.credentials = Some(Credentials::new(None, password));
+        let connection = Connection::connect(&handle, Arc::clone(&timer), &settings)
+            .await
+            .unwrap();
+        let mut open = Pipeline::new();
+        open.cmd("CONFIG").arg("SET").arg("requirepass").arg("");
+        assert!(connection.send(&open).await.is_ok());
+        connection.close().await;
+        assert_eq!(
+            got,
+            [
+                ("wrong password", Check::Failed(Class::Auth, "")),
+                ("no password", Check::Failed(Class::Auth, "")),
+                ("right password", Check::Failed(Class::NotUsed, "")),
+            ]
+        );
+    });
+}
+
+#[test]
+fn the_start_check_turns_the_metadata_off_when_hmget_is_denied() {
+    let Some(ports) = ports(ADDRESS) else { return };
+    let _serial = serial();
+    run(|handle, timer| async move {
+        for (name, denied) in [("denied", true), ("allowed", false)] {
+            let server = Server::fresh(&handle, &timer, ports[0]).await;
+            server.cli(&["SADD", &set_key("a"), "alice"]).await;
+            announce(&server, "a", "1").await;
+            if denied {
+                server.cli(&["ACL", "SETUSER", "default", "-hmget"]).await;
+            }
+            let store = server.store("", &GlideOptions::default()).await;
+            let segments = segments(&timer, &store, META_DEFS);
+            segments.declare_uses();
+            let before = server.calls("hmget").await;
+            assert_eq!(store.probe().await, Check::Passed, "{name}");
+            if !denied {
+                assert_eq!(server.calls("hmget").await - before, 1);
+            }
+            assert_eq!(segments.follow_meta().await, 0, "{name}");
+            // a denial known at the check: no read of the metadata is sent, and none followed
+            assert_eq!(segments.stats().meta_reads, u64::from(!denied), "{name}");
+            assert_eq!(segments.meta_of("a").is_some(), !denied, "{name}");
+            if denied {
+                assert_eq!(segments.refresh().await, 0);
+                assert_eq!(state(&segments, "a", "alice").await.0, SegmentState::Member);
+            }
+            store.close().await;
+            server.reset().await;
+        }
+    });
+}
+
+/// Every node of the cluster emptied, its default user as new.
+async fn nodes(handle: &Handle, timer: &Arc<dyn Timer>, ports: &[u16]) -> Vec<Server> {
+    let mut servers = Vec::new();
+    for port in ports {
+        servers.push(Server::fresh(handle, timer, *port).await);
+    }
+    servers
+}
+
+/// The slots of the node, from its own line of `CLUSTER NODES`.
+async fn slots_served(server: &Server) -> (u16, u16) {
+    let text = server.cli(&["CLUSTER", "NODES"]).await;
+    text.lines()
+        .find(|line| line.contains("myself"))
+        .and_then(|line| line.split_whitespace().last())
+        .and_then(|range| range.split_once('-'))
+        .and_then(|(low, high)| Some((low.parse().ok()?, high.parse().ok()?)))
+        .unwrap()
+}
+
+#[test]
+fn a_failed_slot_group_leaves_only_its_own_lookups_unknown() {
+    let Some(ports) = ports(CLUSTER) else { return };
+    let _serial = serial();
+    run(|handle, timer| async move {
+        let servers = nodes(&handle, &timer, &ports).await;
+        let names = ["alpha", "bravo", "charlie", "delta"];
+        for name in names {
+            let add = ["SADD", &set_key(name), "alice"];
+            let mut added = Vec::new();
+            for server in &servers {
+                added.push(server.cli(&add).await);
+            }
+            assert!(added.iter().any(|reply| reply == "1"), "{name}: {added:?}");
+        }
+        for server in &servers {
+            server.cli(&["ACL", "SETUSER", "default", "-exists"]).await;
+        }
+        for (row, unknown, calls) in [
+            ("one group fails", &names[..1], true),
+            ("all groups fail", &names[..], true),
+            ("no group", &names[..0], false),
+        ] {
+            let mut defs = String::from(
+                "segments:\n  - {name: keys, connection: v, mode: lookup, layout: keys}\n",
+            );
+            for name in names {
+                let missing = if unknown.contains(&name) {
+                    ", missingKey: unknown"
+                } else {
+                    ""
+                };
+                writeln!(
+                    defs,
+                    "  - {{name: {name}, connection: v, mode: lookup, onError: unknown{missing}}}"
+                )
+                .unwrap();
+            }
+            let options = GlideOptions {
+                cluster: true,
+                ..GlideOptions::default()
+            };
+            let store = connect(&handle, &timer, &ports, ", atomic: true", &options).await;
+            let segments = segments(&timer, &store, &defs);
+            let wanted: Vec<(&str, &str)> = if calls {
+                names.iter().map(|name| (*name, "alice")).collect()
+            } else {
+                vec![("keys", "")]
+            };
+            let got = segments.prefetch_traced(&wanted, &Trace::off()).await;
+            for (segment, id) in &wanted {
+                let subject = Value::String((*id).to_owned());
+                let want = if unknown.contains(segment) {
+                    (SegmentState::Unknown, true)
+                } else if *segment == "keys" {
+                    // an empty id is answered without a command
+                    (SegmentState::NotMember, false)
+                } else {
+                    (SegmentState::Member, false)
+                };
+                let answered = got.answer(segment, Some(&subject)).status;
+                assert_eq!(
+                    (
+                        got.state(segment, Some(&subject)),
+                        answered == SegmentStatus::StoreError
+                    ),
+                    want,
+                    "{row}: {segment}"
+                );
+            }
+            assert_eq!(got.tally().failed, calls, "{row}: the tally");
+            assert_eq!(
+                segments.stats().round_trips,
+                u64::from(calls),
+                "{row}: calls"
+            );
+            drop(segments);
+            Arc::into_inner(store).unwrap().close().await;
+        }
+        for server in &servers {
+            server.reset().await;
+        }
+    });
+}
+
+/// Hands a slot and its key from one primary to another.
+async fn move_slot(servers: &[Server], from: usize, to: usize, key: &str) {
+    let slot = slot_of(key).to_string();
+    let (from, to) = (&servers[from], &servers[to]);
+    let source = from.cli(&["CLUSTER", "MYID"]).await;
+    let target = to.cli(&["CLUSTER", "MYID"]).await;
+    let port = to.port.to_string();
+    to.cli(&["CLUSTER", "SETSLOT", &slot, "IMPORTING", &source])
+        .await;
+    from.cli(&["CLUSTER", "SETSLOT", &slot, "MIGRATING", &target])
+        .await;
+    from.cli(&["MIGRATE", "127.0.0.1", &port, key, "0", "5000"])
+        .await;
+    for server in [to, from].into_iter().chain(servers) {
+        server
+            .cli(&["CLUSTER", "SETSLOT", &slot, "NODE", &target])
+            .await;
+    }
+}
+
+#[test]
+fn a_slot_that_moved_is_answered_by_its_new_primary() {
+    let Some(ports) = ports(CLUSTER) else { return };
+    let _serial = serial();
+    run(|handle, timer| async move {
+        let servers = nodes(&handle, &timer, &ports).await;
+        let (low, high) = slots_served(&servers[0]).await;
+        let names: Vec<String> = (0..)
+            .map(|n| format!("n{n}"))
+            .filter(|n| (low..=high).contains(&slot_of(&set_key(n))))
+            .take(2)
+            .collect();
+        let mut defs = String::from("segments:\n");
+        for (name, missing) in names.iter().zip(["", ", missingKey: unknown"]) {
+            assert_eq!(
+                servers[0].cli(&["SADD", &set_key(name), "alice"]).await,
+                "1",
+                "{name}"
+            );
+            writeln!(defs, "  - {{name: {name}, connection: v, mode: lookup, onError: unknown, lru: {{enabled: false}}{missing}}}").unwrap();
+        }
+        let wanted: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "alice")).collect();
+        let mut stores = Vec::new();
+        for atomic in [", atomic: true", ", atomic: false"] {
+            let options = GlideOptions {
+                cluster: true,
+                ..GlideOptions::default()
+            };
+            let store = connect(&handle, &timer, &ports, atomic, &options).await;
+            stores.push((atomic, segments(&timer, &store, &defs), store));
+        }
+        for name in &names {
+            move_slot(&servers, 0, 1, &set_key(name)).await;
+            let there = servers[1]
+                .cli(&["SISMEMBER", &set_key(name), "alice"])
+                .await;
+            assert_eq!(there, "1", "{name}: moved");
+        }
+        let subject = Value::String("alice".to_owned());
+        let mut got = Vec::new();
+        for (atomic, segments, _) in &stores {
+            for round in 0..2 {
+                let answered = segments.prefetch_traced(&wanted, &Trace::off()).await;
+                for (segment, _) in &wanted {
+                    got.push((
+                        *atomic,
+                        round,
+                        segment.to_string(),
+                        answered.state(segment, Some(&subject)),
+                    ));
+                }
+            }
+        }
+        // the slots go back before anything is asserted, so the cluster is as the other rows expect it
+        for name in &names {
+            move_slot(&servers, 1, 0, &set_key(name)).await;
+        }
+        for (atomic, round, segment, state) in got {
+            assert_eq!(
+                state,
+                SegmentState::Member,
+                "{atomic}: round {round}: {segment}"
+            );
+        }
+        for (_, segments, store) in stores {
+            drop(segments);
+            Arc::into_inner(store).unwrap().close().await;
         }
     });
 }

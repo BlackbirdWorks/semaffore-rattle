@@ -510,6 +510,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sr-core"
+version = "0.0.0"
+dependencies = [
+ "sr-config",
+ "sr-crypto",
+ "sr-json",
+ "sr-log",
+ "sr-lru",
+ "sr-rt",
+ "sr-rules",
+ "sr-time",
+]
+
+[[package]]
 name = "sr-crypto"
 version = "0.1.0"
 
@@ -538,6 +552,14 @@ version = "0.1.0"
 [[package]]
 name = "sr-json"
 version = "0.1.0"
+
+[[package]]
+name = "sr-log"
+version = "0.0.0"
+dependencies = [
+ "sr-json",
+ "sr-time",
+]
 
 [[package]]
 name = "sr-lru"

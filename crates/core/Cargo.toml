@@ -1,0 +1,19 @@
+[package]
+name = "sr-core"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sr-config = { path = "../config" }
+sr-crypto = { path = "../../lib/crypto" }
+sr-json = { path = "../../lib/json" }
+sr-log = { path = "../../lib/log" }
+sr-lru = { path = "../../lib/lru" }
+sr-rt = { path = "../../lib/rt" }
+sr-rules = { path = "../rules" }
+sr-time = { path = "../../lib/time" }

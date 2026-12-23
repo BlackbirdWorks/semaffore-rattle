@@ -633,6 +633,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sr-otel"
+version = "0.0.0"
+dependencies = [
+ "sr-config",
+ "sr-crypto",
+ "sr-log",
+ "sr-otlp",
+ "sr-sys",
+]
+
+[[package]]
 name = "sr-otlp"
 version = "0.1.0"
 

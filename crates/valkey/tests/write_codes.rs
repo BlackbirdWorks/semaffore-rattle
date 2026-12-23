@@ -9,8 +9,8 @@ use sr_core::segments::StoreError;
 use sr_resp::{Refusal, ServerError};
 use sr_valkey::client::ClientError;
 use sr_valkey::{
-    classify, classify_write, is_denied, is_malformed, is_transaction_denied, reply_code, slot_of,
-    WriteError,
+    classify, classify_write, is_denied, is_malformed, is_transaction_denied, reply_code,
+    slot_groups, slot_of, WriteError,
 };
 
 fn request(text: &str) -> ClientError {
@@ -22,6 +22,16 @@ fn refused(code: &str, command: Option<&str>) -> WriteError {
         code: code.to_owned(),
         command: command.map(str::to_owned),
     }
+}
+
+fn aborted(queued: &str) -> ClientError {
+    ClientError::Refused(Box::new(Refusal {
+        multi: None,
+        queued: vec![(0, ServerError::parse(queued.as_bytes()))],
+        exec: Some(ServerError::parse(
+            b"EXECABORT Transaction discarded because of previous errors.",
+        )),
+    }))
 }
 
 type Row = (&'static str, ClientError, Option<&'static str>, WriteError);
@@ -185,6 +195,21 @@ fn the_store_error_of_each_failure() {
             StoreError::Protocol,
         ),
         ("aborted", ClientError::Aborted, StoreError::Protocol),
+        (
+            "a transaction aborted by a replica",
+            aborted("READONLY You can't write against a read only replica."),
+            StoreError::ReadOnly,
+        ),
+        (
+            "a transaction aborted for another reason",
+            aborted("ERR unknown command"),
+            StoreError::Protocol,
+        ),
+        (
+            "moved",
+            request("MOVED 3999 127.0.0.1:6381"),
+            StoreError::Protocol,
+        ),
     ];
     for (name, err, want) in cases {
         assert_eq!(classify(&err), want, "{name}");
@@ -260,4 +285,42 @@ fn the_text_of_each_client_error() {
     for (err, want) in cases {
         assert_eq!(err.to_string(), want, "{err:?}");
     }
+}
+
+#[test]
+fn the_probe_commands_of_a_cluster_are_grouped_by_the_slot_of_their_key() {
+    let words = |parts: &[&str]| parts.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    // known slots: `foo` 12182, `bar` 5061; a hash tag decides the slot, so the two `{user1000}` keys share one
+    assert_eq!(slot_of("foo"), 12182);
+    assert_eq!(slot_of("bar"), 5061);
+    assert_eq!(
+        slot_of("{user1000}.following"),
+        slot_of("{user1000}.followers")
+    );
+    let commands = vec![
+        words(&["EXISTS", "foo"]),
+        words(&["EXISTS", "{user1000}.following"]),
+        words(&["SMISMEMBER", "bar", "init-probe"]),
+        words(&["EXISTS", "{user1000}.followers"]),
+    ];
+    let keys: Vec<Vec<String>> = slot_groups(&commands)
+        .into_iter()
+        .map(|group| {
+            group
+                .into_iter()
+                .filter_map(|w| w.get(1).cloned())
+                .collect()
+        })
+        .collect();
+    let mut slots = vec![
+        (slot_of("foo"), words(&["foo"])),
+        (slot_of("bar"), words(&["bar"])),
+        (
+            slot_of("{user1000}.following"),
+            words(&["{user1000}.following", "{user1000}.followers"]),
+        ),
+    ];
+    slots.sort_by_key(|(slot, _)| *slot);
+    let want: Vec<Vec<String>> = slots.into_iter().map(|(_, keys)| keys).collect();
+    assert_eq!(keys, want);
 }

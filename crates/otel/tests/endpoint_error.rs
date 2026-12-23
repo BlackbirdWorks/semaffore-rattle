@@ -2,6 +2,7 @@
 
 #![allow(
     clippy::unwrap_used,
+    clippy::expect_used,
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects
 )]
@@ -10,7 +11,7 @@
 mod run;
 
 use run::settings;
-use sr_otel::{OtelTracer, Variables};
+use sr_otel::{OtelTracer, RuntimeMetrics, Variables};
 
 #[test]
 fn an_unusable_endpoint_is_not_quoted() {
@@ -21,7 +22,9 @@ fn an_unusable_endpoint_is_not_quoted() {
     for endpoint in rows {
         run::run(|env, _log| async move {
             let config = settings(Some(endpoint.to_owned()), Variables::default());
-            let text = OtelTracer::otlp(&config, &env).unwrap_err().to_string();
+            let metrics = RuntimeMetrics::otlp(&config, &env).unwrap_err();
+            let traces = OtelTracer::otlp(&config, &env).unwrap_err();
+            let text = format!("{traces} {metrics}");
             for word in ["probe-user", "probe-pass", "probe-token", "bad host"] {
                 assert!(!text.contains(word), "{endpoint}: {text}");
             }
@@ -37,6 +40,10 @@ fn a_host_port_endpoint_builds_with_the_default_endpoint() {
         let tracer = OtelTracer::otlp(&config, &env);
         assert!(tracer.is_ok(), "traces");
         assert_eq!(log.lines_with("is not a URL"), 1);
+        let metrics = RuntimeMetrics::otlp(&config, &env).expect("metrics");
+        assert_eq!(log.lines_with("is not a URL"), 2);
+        // nothing listens at the default endpoint of a test machine, or something does: only the task's end matters
+        let _ended = metrics.shutdown(std::time::Duration::from_secs(30)).await;
     });
 }
 

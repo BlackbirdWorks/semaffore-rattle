@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use sr_awscreds::{
     default_chain, load_timeout, unsupported_profile, AssumeRole, Cached, Context, Credentials,
-    Provide, Static, WebIdentity,
+    Provide, RetryQuota, Static, WebIdentity,
 };
 use sr_config::{ChecksumMode, CredentialsKind, S3Connection, Secret};
 use sr_core::ratelimit::Limit;
@@ -291,7 +291,7 @@ impl S3Source {
             attempts,
             max_backoff,
             request_timeout,
-            quota: Client::full_quota(),
+            quota: RetryQuota::default(),
             skew: AtomicI64::new(0),
             requests: AtomicU64::new(0),
         });

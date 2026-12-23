@@ -9,6 +9,7 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -307,5 +308,70 @@ fn a_connection_that_cannot_work_is_refused_with_its_name() {
         let got = world.connect(&block).expect_err(row);
         assert!(got.to_string().contains(text), "{row}: {got}");
         assert_eq!(got, want, "{row}");
+    }
+}
+
+/// Answers the statuses of a turn over and over while `good` lasts, then only 503.
+struct Turns {
+    turn: &'static [u16],
+    good: usize,
+    asked: AtomicUsize,
+}
+
+impl HttpSend for Turns {
+    fn send(&self, _request: HttpRequest, _deadline: Instant) -> SendFuture<'_> {
+        let at = self.asked.fetch_add(1, Ordering::SeqCst);
+        let status = if at < self.good {
+            self.turn[at % self.turn.len()]
+        } else {
+            503
+        };
+        Box::pin(async move {
+            Ok(HttpResponse {
+                status,
+                headers: HeaderMap::new(),
+                body: Vec::new(),
+            })
+        })
+    }
+}
+
+/// `strategy/standard.rs`: a success gives back what the last retry took, not all the operation took, and a quota
+/// spent stops the retries with the answer of the last attempt.
+#[test]
+fn a_success_gives_back_only_what_the_last_retry_took() {
+    for (name, turn, good, retries) in [
+        // ten operations of two retries cost 14 each: 500 - 140 pays 25 retries
+        ("two retries then success", &[503, 503, 200][..], 30, 25),
+        ("one retry then success", &[503, 200][..], 20, 35),
+    ] {
+        let world = World::new();
+        let http = Arc::new(Turns {
+            turn,
+            good,
+            asked: AtomicUsize::new(0),
+        });
+        let mut context = world.context(&connection("http://h", STATIC));
+        context.http = http.clone();
+        let var = |_: &str| Some("any".to_owned());
+        let store = world
+            .rt
+            .block_on(S3Source::connect(
+                "store",
+                &connection("http://h", STATIC),
+                &var,
+                &world.rt.handle(),
+                context,
+            ))
+            .expect("source");
+        for _ in 0..10 {
+            assert!(world.rt.block_on(store.read("k")).is_ok(), "{name}");
+        }
+        let before = store.stats().requests();
+        for _ in 0..30 {
+            let got = world.rt.block_on(store.read("k"));
+            assert_eq!(got, Err(SourceError::failed("service")), "{name}");
+        }
+        assert_eq!(store.stats().requests() - before, 30 + retries, "{name}");
     }
 }

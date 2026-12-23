@@ -1,10 +1,10 @@
 //! One S3 operation: the address, the signature and the attempts, as the AWS SDK for Rust does them.
 
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use sr_awscreds::{Context, Credentials, Provide};
+use sr_awscreds::{Context, Credentials, Provide, RetryQuota};
 use sr_config::S3Connection;
 use sr_httpclient::{Cause, Config, HttpError, HttpRequest, HttpResponse, Method, Url};
 use sr_rt::sleep;
@@ -22,11 +22,6 @@ pub(crate) const MAX_BACKOFF: Duration = Duration::from_secs(20);
 /// The first wait of the SDK's retry spec 2.1, for a failure that is no throttle, and for one.
 const BACKOFF: Duration = Duration::from_millis(50);
 const THROTTLED_BACKOFF: Duration = Duration::from_secs(1);
-/// The retry quota of the SDK: its size and the price of a retry.
-const QUOTA: u32 = 500;
-const COST: u32 = 14;
-const THROTTLED_COST: u32 = 5;
-
 const THROTTLING_CODES: [&str; 14] = [
     "Throttling",
     "ThrottlingException",
@@ -158,7 +153,7 @@ pub(crate) struct Client {
     pub(crate) attempts: u32,
     pub(crate) max_backoff: Duration,
     pub(crate) request_timeout: Duration,
-    pub(crate) quota: Mutex<u32>,
+    pub(crate) quota: RetryQuota,
     pub(crate) requests: AtomicU64,
     /// Milliseconds the service's clock was ahead of ours at its last answer.
     pub(crate) skew: AtomicI64,
@@ -175,13 +170,11 @@ impl Client {
         max_body: u64,
     ) -> Result<HttpResponse, Failure> {
         let mut attempt = 1_u32;
-        let mut spent = 0_u32;
         loop {
             let (sent, used, skewed) = self.attempt(key, query, checksum_mode, max_body).await?;
             let (failure, retry, retry_after) = match sent {
                 Ok(answer) if (200..300).contains(&answer.status) => {
-                    // what the retries of this operation took is given back; a first success earns one
-                    self.refund(spent.max(u32::from(attempt == 1)));
+                    self.quota.succeeded();
                     return Ok(answer);
                 }
                 Ok(answer) => {
@@ -193,15 +186,14 @@ impl Client {
                 }
                 Err(error) => judge_error(&error, key.is_empty()),
             };
-            let (cost, first) = match retry {
+            let (throttled, first) = match retry {
                 Retry::No => return Err(failure),
-                Retry::Transient => (COST, BACKOFF),
-                Retry::Throttled => (THROTTLED_COST, THROTTLED_BACKOFF),
+                Retry::Transient => (false, BACKOFF),
+                Retry::Throttled => (true, THROTTLED_BACKOFF),
             };
-            if attempt >= self.attempts || !self.spend(cost) {
+            if attempt >= self.attempts || !self.quota.take(throttled) {
                 return Err(failure);
             }
-            spent = spent.saturating_add(cost);
             let wait = self.backoff(first, attempt, retry_after);
             sleep(&*self.context.timer, wait).await;
             attempt = attempt.saturating_add(1);
@@ -220,26 +212,6 @@ impl Client {
         retry_after.map_or(own, |asked| {
             asked.clamp(own, own.saturating_add(Duration::from_secs(5)))
         })
-    }
-
-    fn left(&self) -> MutexGuard<'_, u32> {
-        self.quota.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn spend(&self, cost: u32) -> bool {
-        let mut left = self.left();
-        let after = left.checked_sub(cost);
-        *left = after.unwrap_or(*left);
-        after.is_some()
-    }
-
-    fn refund(&self, amount: u32) {
-        let mut left = self.left();
-        *left = left.saturating_add(amount).min(QUOTA);
-    }
-
-    pub(crate) const fn full_quota() -> Mutex<u32> {
-        Mutex::new(QUOTA)
     }
 
     /// The time to sign with: ours, moved by the skew the service last showed.

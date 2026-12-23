@@ -324,3 +324,19 @@ fn the_token_service_is_that_of_the_region_of_its_partition() {
         assert_eq!(world.url(0), format!("Url({want})"), "{region}");
     }
 }
+
+#[test]
+fn a_client_that_keeps_failing_runs_out_of_quota() {
+    // 500 units: a retry costs 14, of a throttle 5
+    for (name, answer, retries) in [
+        ("transient", (503, "x", None), 35),
+        ("throttled", (400, "Throttling", None), 60),
+    ] {
+        let world = world(&[], &[answer; 200], 0.0);
+        let source = world.web();
+        for _ in 0..30 {
+            assert!(load(&source).is_err(), "{name}");
+        }
+        assert_eq!(world.asked(), 30 + retries, "{name}");
+    }
+}

@@ -1,0 +1,164 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sr_rules",
+    const_eval = True,
+    crate_edition = "2021",
+    visibility = [
+        "//crates/config:__pkg__",
+        "//crates/eval:__pkg__",
+        "//crates/core:__pkg__",
+        "//crates/file:__pkg__",
+        "//crates/http:__pkg__",
+        "//crates/otel:__pkg__",
+        "//crates/s3:__pkg__",
+        "//crates/semaffore:__pkg__",
+        "//crates/valkey:__pkg__",
+    ],
+    deps = [
+        "//lib/json:sr_json",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_library(
+    name = "rules_chains_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/chains.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/chains.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_rules",
+        "//lib/json:sr_json",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "chains_test",
+    crate = ":rules_chains_it",
+)
+
+rattle_library(
+    name = "rules_fold_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/fold.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/fold.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_rules",
+        "//lib/json:sr_json",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "fold_test",
+    crate = ":rules_fold_it",
+)
+
+rattle_library(
+    name = "rules_fuzz_props_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/fuzz_props.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/fuzz_props.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_rules",
+        "//lib/json:sr_json",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "fuzz_props_test",
+    crate = ":rules_fuzz_props_it",
+)
+
+# tests/go_corpus_rows.rs runs under cargo only: its data is a string of 64 KiB or more, which Rattle does not take yet.
+
+rattle_library(
+    name = "rules_go_rows_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/go_rows.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/go_rows.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_rules",
+        "//lib/json:sr_json",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "go_rows_test",
+    crate = ":rules_go_rows_it",
+)
+
+rattle_library(
+    name = "rules_jsonlogic_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/jsonlogic.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/jsonlogic.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_rules",
+        "//lib/json:sr_json",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "jsonlogic_test",
+    crate = ":rules_jsonlogic_it",
+)
+
+# tests/jsonlogic_corpus.rs runs under cargo only: its data is a string of 64 KiB or more, which Rattle does not take yet.
+
+rattle_library(
+    name = "rules_rule_text_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/rule_text.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/rule_text.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_rules",
+        "//lib/json:sr_json",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "rule_text_test",
+    crate = ":rules_rule_text_it",
+)

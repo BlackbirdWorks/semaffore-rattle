@@ -34,23 +34,23 @@ const GO_SEED: &str = include_str!("fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e
 const TARGET_SEEDS: [(&str, &[u8]); 5] = [
     (
         "go_new_evaluator",
-        include_bytes!("fuzz_seeds/rule_expression/go_new_evaluator"),
+        b"                                                                                \x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f\x8f",
     ),
     (
         "jsonlogic",
-        include_bytes!("fuzz_seeds/rule_expression/jsonlogic"),
+        include_str!("fuzz_seeds/rule_expression/jsonlogic").as_bytes(),
     ),
     (
         "jsonlogic_array_ops",
-        include_bytes!("fuzz_seeds/rule_expression/jsonlogic_array_ops"),
+        include_str!("fuzz_seeds/rule_expression/jsonlogic_array_ops").as_bytes(),
     ),
     (
         "jsonlogic_segment",
-        include_bytes!("fuzz_seeds/rule_expression/jsonlogic_segment"),
+        include_str!("fuzz_seeds/rule_expression/jsonlogic_segment").as_bytes(),
     ),
     (
         "simple",
-        include_bytes!("fuzz_seeds/rule_expression/simple"),
+        include_str!("fuzz_seeds/rule_expression/simple").as_bytes(),
     ),
 ];
 

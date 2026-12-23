@@ -212,7 +212,7 @@ impl<'a> Operand<'a> {
     }
 }
 
-const fn from_ordering(op: CompareOp, ord: Ordering) -> Option<bool> {
+fn from_ordering(op: CompareOp, ord: Ordering) -> Option<bool> {
     Some(match op {
         CompareOp::Eq => ord.is_eq(),
         CompareOp::Ne => ord.is_ne(),

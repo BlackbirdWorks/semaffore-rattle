@@ -129,7 +129,7 @@ impl Query {
 
     /// True when the query has `segment()` terms.
     #[must_use]
-    pub const fn has_segments(&self) -> bool {
+    pub fn has_segments(&self) -> bool {
         !self.terms.is_empty()
     }
 }

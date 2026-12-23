@@ -985,7 +985,7 @@ impl Budget {
         }
     }
 
-    const fn usage(&self) -> Usage {
+    fn usage(&self) -> Usage {
         Usage {
             steps: MAX_STEPS.saturating_sub(self.steps.get()),
             bytes: MAX_PRODUCED_BYTES.saturating_sub(self.bytes.get()),

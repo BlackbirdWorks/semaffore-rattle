@@ -1,9 +1,12 @@
-//! The OpenTelemetry adapter: OTLP traces behind the core's tracing port.
+//! The OpenTelemetry adapter: OTLP traces behind the core's tracing port, and process and runtime metrics.
 
 mod client;
 mod export;
 pub mod export_state;
+mod histogram;
 mod ids;
+mod metrics;
+mod proc;
 mod processor;
 mod propagator;
 mod resource;
@@ -18,6 +21,11 @@ pub use export::{
     SpanSink,
 };
 pub use ids::{new_span_id, new_trace_id, IdSource, SystemIds};
+pub use metrics::{
+    encode_metrics, metrics_enabled, otlp_metric_exporter, InMemoryMetricExporter, MetricExport,
+    MetricsData, RuntimeMetrics,
+};
+pub use proc::{cpu_seconds, status as process_status, ticks_to_f64, Status as ProcessStatus};
 pub use propagator::{build_propagator, propagator_fields};
 pub use resource::{build_resource, parse_resource_attributes};
 pub use settings::{enabled, signal_on, SdkSettings, Settings};

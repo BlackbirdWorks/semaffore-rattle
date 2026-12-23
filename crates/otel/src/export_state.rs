@@ -14,6 +14,7 @@ use sr_log::{Logger, Value};
 use sr_tls::TlsError;
 
 use crate::export::{ExportFuture, SpanData, SpanExport};
+use crate::metrics::{MetricExport, MetricsData};
 
 const TARGET: &str = "semaffore_otel::export_state";
 const REMIND_EVERY: Duration = Duration::from_secs(15 * 60);
@@ -151,59 +152,69 @@ struct Inner {
     failing: bool,
 }
 
-/// A span exporter that tells the state of the export. A failed batch is told here and returned as delivered, so that
-/// nothing else logs it again for every batch.
-pub struct StateSpanExporter<E> {
-    inner: E,
-    observed: Arc<Observed>,
-    clock: Arc<dyn Elapsed>,
-    log: Logger,
-    state: Mutex<Inner>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Signal {
+    Traces,
+    Metrics,
 }
 
-impl<E> std::fmt::Debug for StateSpanExporter<E> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StateSpanExporter")
-            .field("observed", &self.observed)
-            .finish_non_exhaustive()
+impl Signal {
+    fn field(self) -> (&'static str, Value) {
+        let name = match self {
+            Self::Traces => "traces",
+            Self::Metrics => "metrics",
+        };
+        ("signal", Value::from(name))
     }
 }
 
-impl<E> StateSpanExporter<E> {
-    /// Wrap `inner`; `clock` times the reminders.
-    #[must_use]
-    pub fn with_clock(
-        inner: E,
-        observed: Arc<Observed>,
-        clock: Arc<dyn Elapsed>,
-        log: &Logger,
-    ) -> Self {
+/// What the exports of one signal tell, once per change.
+struct State {
+    signal: Signal,
+    observed: Arc<Observed>,
+    clock: Arc<dyn Elapsed>,
+    log: Logger,
+    inner: Mutex<Inner>,
+}
+
+impl State {
+    fn new(signal: Signal, observed: Arc<Observed>, clock: Arc<dyn Elapsed>, log: &Logger) -> Self {
         Self {
-            inner,
+            signal,
             observed,
             clock,
             log: log.at(TARGET),
-            state: Mutex::new(Inner::default()),
+            inner: Mutex::default(),
         }
     }
 
     fn note(&self, items: usize, failed: bool) {
         let items = u64::try_from(items).unwrap_or(u64::MAX);
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if !failed {
             if state.failing {
-                self.log.info(
-                    "trace export recovered",
-                    &[
-                        ("failedBatches", Value::from(state.failed)),
-                        ("spans", Value::from(items)),
-                    ],
-                );
+                let failed = ("failedBatches", Value::from(state.failed));
+                match self.signal {
+                    Signal::Traces => self.log.info(
+                        "trace export recovered",
+                        &[failed, ("spans", Value::from(items))],
+                    ),
+                    Signal::Metrics => self.log.info(
+                        "metric export recovered",
+                        &[self.signal.field(), failed, ("items", Value::from(items))],
+                    ),
+                }
             } else if !state.working {
-                self.log.info(
-                    "trace export delivered its first batch",
-                    &[("spans", Value::from(items))],
-                );
+                match self.signal {
+                    Signal::Traces => self.log.info(
+                        "trace export delivered its first batch",
+                        &[("spans", Value::from(items))],
+                    ),
+                    Signal::Metrics => self.log.info(
+                        "metric export delivered its first batch",
+                        &[self.signal.field(), ("items", Value::from(items))],
+                    ),
+                }
             }
             *state = Inner {
                 working: true,
@@ -224,18 +235,84 @@ impl<E> StateSpanExporter<E> {
         state.last_told = Some(now);
         let class = Class::from_code(self.observed.class.load(Ordering::Relaxed));
         let status = self.observed.status.load(Ordering::Relaxed);
-        let mut fields = vec![
+        let mut fields = Vec::with_capacity(5);
+        if self.signal == Signal::Metrics {
+            fields.push(self.signal.field());
+        }
+        fields.extend([
             ("error", Value::from(class.name())),
             ("cause", Value::from(class.cause())),
             ("failedBatches", Value::from(state.failed)),
-        ];
+        ]);
         if status != 0 {
             fields.push(("httpStatus", Value::from(u32::from(status))));
         }
-        self.log.warn(
-            "trace export is failing: spans are dropped until it recovers",
-            &fields,
-        );
+        let message = match self.signal {
+            Signal::Traces => "trace export is failing: spans are dropped until it recovers",
+            Signal::Metrics => "metric export is failing: metrics are dropped until it recovers",
+        };
+        self.log.warn(message, &fields);
+    }
+}
+
+/// A span exporter that tells the state of the export. A failed batch is told here and returned as delivered, so that
+/// nothing else logs it again for every batch.
+pub struct StateSpanExporter<E> {
+    inner: E,
+    state: State,
+}
+
+impl<E> std::fmt::Debug for StateSpanExporter<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StateSpanExporter")
+            .field("observed", &self.state.observed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<E> StateSpanExporter<E> {
+    /// Wrap `inner`; `clock` times the reminders.
+    #[must_use]
+    pub fn with_clock(
+        inner: E,
+        observed: Arc<Observed>,
+        clock: Arc<dyn Elapsed>,
+        log: &Logger,
+    ) -> Self {
+        Self {
+            inner,
+            state: State::new(Signal::Traces, observed, clock, log),
+        }
+    }
+}
+
+/// The same for the metric exporter.
+pub struct StateMetricExporter<E> {
+    inner: E,
+    state: State,
+}
+
+impl<E> std::fmt::Debug for StateMetricExporter<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StateMetricExporter")
+            .field("observed", &self.state.observed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<E> StateMetricExporter<E> {
+    /// Wrap `inner`; `clock` times the reminders.
+    #[must_use]
+    pub fn with_clock(
+        inner: E,
+        observed: Arc<Observed>,
+        clock: Arc<dyn Elapsed>,
+        log: &Logger,
+    ) -> Self {
+        Self {
+            inner,
+            state: State::new(Signal::Metrics, observed, clock, log),
+        }
     }
 }
 
@@ -244,7 +321,17 @@ impl<E: SpanExport> SpanExport for StateSpanExporter<E> {
         Box::pin(async move {
             let items = batch.len();
             let result = self.inner.export(batch).await;
-            self.note(items, result.is_err());
+            self.state.note(items, result.is_err());
+            Ok(())
+        })
+    }
+}
+
+impl<E: MetricExport> MetricExport for StateMetricExporter<E> {
+    fn export(&self, data: MetricsData) -> ExportFuture<'_> {
+        Box::pin(async move {
+            let result = self.inner.export(data).await;
+            self.state.note(1, result.is_err());
             Ok(())
         })
     }

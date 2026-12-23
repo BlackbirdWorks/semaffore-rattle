@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sr_core::ratelimit::Monotonic;
+use sr_core::ratelimit::{Elapsed, Monotonic};
 use sr_core::trace::{
     Attr, Component, Parent, ServerStart, Span, SpanEnd, SpanKind as PortKind, SpanLink, Trace,
     Tracer,
@@ -12,6 +12,7 @@ use sr_core::trace::{
 use sr_httpclient::{Config, HttpClient, HttpSend};
 use sr_log::Logger;
 use sr_otlp::common::{KeyValue, Value};
+use sr_otlp::env::Signal;
 use sr_otlp::propagation::Propagators;
 use sr_otlp::sampler::SamplerChoice;
 use sr_otlp::span::{SpanContext, SpanId, TraceId, SAMPLED};
@@ -22,7 +23,9 @@ use sr_tls::{ClientSettings, Rustls, TlsBackend, Version};
 use crate::client::{Client, Endpoint, OtlpSpanExporter};
 use crate::export::{EventData, SpanData, SpanExport, SpanSink};
 use crate::export_state::{Observed, StateSpanExporter};
+use crate::histogram::Durations;
 use crate::ids::{new_span_id, new_trace_id, IdSource, SystemIds};
+use crate::metrics::RuntimeMetrics;
 use crate::processor::Batch;
 use crate::settings::{SdkSettings, Settings};
 use crate::userinfo::Target;
@@ -47,6 +50,30 @@ pub struct Env {
 enum Processor {
     Simple(Arc<dyn SpanSink>),
     Batch(Batch),
+}
+
+/// What the duration of a request is recorded with.
+struct ServerMetric {
+    durations: Arc<Durations>,
+    clock: Arc<dyn Elapsed>,
+    started: Duration,
+    attributes: Vec<KeyValue>,
+}
+
+impl ServerMetric {
+    fn record(mut self, status: Option<u16>) {
+        let took = self.clock.elapsed().saturating_sub(self.started);
+        if let Some(code) = status {
+            let number = Value::Int(i64::from(code));
+            self.attributes
+                .push(KeyValue::new("http.response.status_code", number));
+            if code >= 500 || !(100..600).contains(&code) {
+                let text = Value::String(code.to_string());
+                self.attributes.push(KeyValue::new("error.type", text));
+            }
+        }
+        self.durations.record(took, self.attributes);
+    }
 }
 
 struct Core {
@@ -90,6 +117,8 @@ pub struct OtelTracer {
     export_timeout: Duration,
     trusted: bool,
     skip: SkipPaths,
+    durations: Option<Arc<Durations>>,
+    clock: Arc<dyn Elapsed>,
 }
 
 impl std::fmt::Debug for OtelTracer {
@@ -106,10 +135,11 @@ impl std::fmt::Debug for OtelTracer {
 /// request.
 fn resolve_target(
     file: Option<&str>,
+    signal: Signal,
     variables: &Variables,
     log: &Logger,
 ) -> Result<Option<Target>, OtelError> {
-    use sr_otlp::env::{signal_endpoint, usable_endpoint, Signal};
+    use sr_otlp::env::{signal_endpoint, usable_endpoint};
     let refused = || OtelError::endpoint();
     if file.is_some_and(|e| usable_endpoint(Some(e)).is_none()) {
         log.at("semaffore_otel").warn(
@@ -117,25 +147,66 @@ fn resolve_target(
             &[],
         );
     }
-    let url = match signal_endpoint(file, Signal::Traces, variables) {
+    let url = match signal_endpoint(file, signal, variables) {
         Some(url) => url,
         // what is left in the variables is no URL: the SDK reads them itself
         None => {
-            if let Some(own) = variables.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") {
+            let name = match signal {
+                Signal::Traces => "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+                Signal::Metrics => "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+            };
+            if let Some(own) = variables.get(name) {
                 let authority = own.bytes().all(|b| b.is_ascii_graphic() && b != b'/');
                 return if authority { Ok(None) } else { Err(refused()) };
             }
             if variables.get("OTEL_EXPORTER_OTLP_ENDPOINT").is_some() {
                 return Err(refused());
             }
-            "http://localhost:4318/v1/traces".to_owned()
+            format!("http://localhost:4318/{}", signal.path())
         }
     };
     Target::parse(&url).map(Some).ok_or_else(refused)
 }
 
-fn traces_timeout(variables: &Variables) -> Duration {
-    sr_otlp::env::timeout(sr_otlp::env::Signal::Traces, variables)
+/// The HTTP client of both exporters: rustls with the system roots, plus the CA certificate of the settings.
+pub(crate) fn http_client(settings: &Settings, env: &Env) -> Result<Arc<dyn HttpSend>, OtelError> {
+    let ca = settings.ca_pem.as_deref().unwrap_or_default();
+    let tls = Rustls
+        .client(&ClientSettings::new(true, ca, &[], Version::Tls13))
+        .map_err(|_| OtelError::client(!ca.is_empty()))?;
+    Ok(Arc::new(HttpClient::new(
+        env.handle.clone(),
+        Arc::clone(&env.timer),
+        Some(tls),
+        Config::default(),
+    )))
+}
+
+/// The sender of one signal to its endpoint, and what it sees of each answer.
+pub(crate) fn otlp_client(
+    settings: &Settings,
+    env: &Env,
+    http: Arc<dyn HttpSend>,
+    signal: Signal,
+) -> Result<(Client, Arc<Observed>), OtelError> {
+    let target = resolve_target(
+        settings.endpoint.as_deref(),
+        signal,
+        &settings.variables,
+        &env.log,
+    )?;
+    let observed = Arc::new(Observed::default());
+    let client = Client {
+        http,
+        endpoint: Endpoint {
+            target,
+            headers: sr_otlp::env::export_headers(signal, &settings.variables),
+            timeout: sr_otlp::env::timeout(signal, &settings.variables),
+        },
+        timer: Arc::clone(&env.timer),
+        observed: Arc::clone(&observed),
+    };
+    Ok((client, observed))
 }
 
 /// The OTLP/HTTP exporter of the traces over `http`, without batches and state lines, and what it sees of each answer.
@@ -147,22 +218,9 @@ pub fn otlp_exporter(
     env: &Env,
     http: Arc<dyn HttpSend>,
 ) -> Result<(Arc<dyn SpanExport>, Arc<Observed>), OtelError> {
-    let target = resolve_target(settings.endpoint.as_deref(), &settings.variables, &env.log)?;
-    let observed = Arc::new(Observed::default());
+    let (client, observed) = otlp_client(settings, env, http, Signal::Traces)?;
     let exporter = OtlpSpanExporter {
-        client: Client {
-            http,
-            endpoint: Endpoint {
-                target,
-                headers: sr_otlp::env::export_headers(
-                    sr_otlp::env::Signal::Traces,
-                    &settings.variables,
-                ),
-                timeout: traces_timeout(&settings.variables),
-            },
-            timer: Arc::clone(&env.timer),
-            observed: Arc::clone(&observed),
-        },
+        client,
         resource: build_resource(
             settings.service_name.as_deref(),
             &settings.version,
@@ -178,16 +236,7 @@ impl OtelTracer {
     /// # Errors
     /// [`OtelError::Exporter`] when the exporter cannot be built.
     pub fn otlp(settings: &Settings, env: &Env) -> Result<Self, OtelError> {
-        let ca = settings.ca_pem.as_deref().unwrap_or_default();
-        let tls = Rustls
-            .client(&ClientSettings::new(true, ca, &[], Version::Tls13))
-            .map_err(|_| OtelError::client(!ca.is_empty()))?;
-        let http: Arc<dyn HttpSend> = Arc::new(HttpClient::new(
-            env.handle.clone(),
-            Arc::clone(&env.timer),
-            Some(tls),
-            Config::default(),
-        ));
+        let http = http_client(settings, env)?;
         let (exporter, observed) = otlp_exporter(settings, env, http)?;
         let exporter = StateSpanExporter::with_clock(
             exporter,
@@ -196,7 +245,7 @@ impl OtelTracer {
             &env.log,
         );
         let mut tracer = Self::with_exporter(settings, env, Arc::new(exporter));
-        tracer.export_timeout = traces_timeout(&settings.variables);
+        tracer.export_timeout = sr_otlp::env::timeout(Signal::Traces, &settings.variables);
         Ok(tracer)
     }
 
@@ -233,7 +282,23 @@ impl OtelTracer {
             export_timeout: crate::DEFAULT_EXPORT_TIMEOUT,
             trusted: settings.trusted_caller,
             skip: SkipPaths::new(&settings.skip_paths),
+            durations: None,
+            clock: Arc::new(Monotonic::start()),
         }
+    }
+
+    /// Record `http.server.request.duration` into the metrics of `metrics`.
+    #[must_use]
+    pub fn with_meter_provider(mut self, metrics: &RuntimeMetrics) -> Self {
+        self.durations = Some(metrics.durations());
+        self
+    }
+
+    /// Measure the durations of requests with `clock`.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Elapsed>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// The export timeout of the OTLP exporter.
@@ -287,7 +352,7 @@ impl OtelTracer {
     }
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -314,7 +379,7 @@ fn capped<T>(mut items: Vec<T>, limit: u32) -> (Vec<T>, u32) {
 }
 
 impl Core {
-    fn start(self: &Arc<Self>, start: Start) -> Box<dyn Span> {
+    fn start(self: &Arc<Self>, start: Start) -> Box<OtelSpan> {
         let parent = start.parent.filter(SpanContext::is_valid);
         let ids = parent
             .as_ref()
@@ -354,6 +419,7 @@ impl Core {
             context,
             data: Mutex::new(data),
             ended: false,
+            metric: None,
         })
     }
 
@@ -383,6 +449,7 @@ struct OtelSpan {
     /// `None` when the span does not record, or has ended.
     data: Mutex<Option<SpanData>>,
     ended: bool,
+    metric: Option<ServerMetric>,
 }
 
 /// The context that children start from.
@@ -447,6 +514,9 @@ impl Span for OtelSpan {
             return;
         }
         self.ended = true;
+        if let Some(metric) = self.metric.take() {
+            metric.record(end.status);
+        }
         for (key, bytes) in [
             ("http.request.body.size", end.request_body),
             ("http.response.body.size", end.response_body),
@@ -614,6 +684,22 @@ fn server_attributes(start: &ServerStart<'_>) -> Vec<KeyValue> {
     attrs
 }
 
+/// The attributes of the duration metric: no path and no address, which a caller chooses.
+fn metric_attributes(start: &ServerStart<'_>, span: &[KeyValue]) -> Vec<KeyValue> {
+    let text = |key: &str, value: &str| KeyValue::new(key, Value::String(value.to_owned()));
+    let mut attributes: Vec<KeyValue> = span
+        .iter()
+        .filter(|kv| kv.key() == "http.request.method")
+        .cloned()
+        .collect();
+    attributes.push(text("url.scheme", "http"));
+    attributes.push(text("network.protocol.version", start.http_version));
+    if let Some(route) = start.route {
+        attributes.push(text("http.route", route));
+    }
+    attributes
+}
+
 impl Tracer for OtelTracer {
     fn trusted_caller(&self) -> bool {
         self.trusted
@@ -644,14 +730,23 @@ impl Tracer for OtelTracer {
             (None, remote.into_iter().collect())
         };
         // children of this request span use the relay scope (`semaphore`), as in Go
-        self.core.start(Start {
+        let attributes = server_attributes(start);
+        let metric = self.durations.as_ref().map(|durations| ServerMetric {
+            durations: Arc::clone(durations),
+            clock: Arc::clone(&self.clock),
+            started: self.clock.elapsed(),
+            attributes: metric_attributes(start, &attributes),
+        });
+        let mut span = self.core.start(Start {
             name,
             kind: SpanKind::Server,
             scope: SERVER_SCOPE,
-            attributes: server_attributes(start),
+            attributes,
             links,
             parent,
-        })
+        });
+        span.metric = metric;
+        span
     }
 
     fn dial(&self, name: &'static str) -> Option<Box<dyn Span>> {

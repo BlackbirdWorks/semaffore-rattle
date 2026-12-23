@@ -28,9 +28,7 @@ fn without_userinfo(text: &str) -> String {
         return text.to_owned();
     };
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let Some((authority, tail)) = rest.split_at_checked(end) else {
-        return text.to_owned();
-    };
+    let (authority, tail) = rest.split_at_checked(end).unwrap_or((rest, ""));
     match authority.rsplit_once('@') {
         Some((_, host)) => format!("{scheme}://{host}{tail}"),
         None => text.to_owned(),

@@ -186,3 +186,65 @@ fn instrumentation_scope_name_is_semaphore() {
         });
     }
 }
+
+#[test]
+fn export_timeout_is_read_from_variables_for_both_signals() {
+    type Row<'a> = (&'a str, [Option<&'a str>; 3], u64, u64);
+    let rows: [Row<'static>; 5] = [
+        ("defaults", [None, None, None], 10_000, 10_000),
+        ("general", [Some("2500"), None, None], 2500, 2500),
+        (
+            "signal wins",
+            [Some("5000"), Some("150"), Some("400")],
+            150,
+            400,
+        ),
+        (
+            "invalid signal",
+            [Some("3000"), Some("not-a-number"), Some("2s")],
+            3000,
+            3000,
+        ),
+        (
+            "zero signal",
+            [Some("1800"), Some("0"), Some("0")],
+            1800,
+            1800,
+        ),
+    ];
+    for (name, values, traces, metrics) in rows {
+        let names = [
+            "OTEL_EXPORTER_OTLP_TIMEOUT",
+            "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT",
+            "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT",
+        ];
+        let pairs: Vec<(&str, &str)> = names
+            .into_iter()
+            .zip(values)
+            .filter_map(|(key, value)| Some((key, value?)))
+            .collect();
+        let variables = support::vars(&pairs);
+        run::run(|env, _log| async move {
+            let endpoint = Some("http://127.0.0.1:4318".to_owned());
+            let config = run::settings(endpoint, variables);
+            let tracer = sr_otel::OtelTracer::otlp(&config, &env).unwrap();
+            assert_eq!(
+                tracer.export_timeout(),
+                std::time::Duration::from_millis(traces),
+                "{name}"
+            );
+            tracer
+                .shutdown(std::time::Duration::from_secs(30))
+                .await
+                .unwrap();
+            let runtime = sr_otel::RuntimeMetrics::otlp(&config, &env).unwrap();
+            assert_eq!(
+                runtime.export_timeout(),
+                std::time::Duration::from_millis(metrics),
+                "{name}"
+            );
+            // nothing listens: only the end of the task matters here
+            let _ended = runtime.shutdown(std::time::Duration::from_secs(30)).await;
+        });
+    }
+}

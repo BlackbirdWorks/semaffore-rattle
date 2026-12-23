@@ -15,6 +15,7 @@ pub struct SdkSettings {
     max_attributes: u32,
     max_events: u32,
     max_links: u32,
+    metric_interval: Duration,
 }
 
 impl Default for SdkSettings {
@@ -43,6 +44,11 @@ impl SdkSettings {
             max_attributes: count("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT"),
             max_events: count("OTEL_SPAN_EVENT_COUNT_LIMIT"),
             max_links: count("OTEL_SPAN_LINK_COUNT_LIMIT"),
+            // zero would collect without end
+            metric_interval: lookup("OTEL_METRIC_EXPORT_INTERVAL")
+                .and_then(|v| v.parse().ok())
+                .filter(|millis| *millis > 0)
+                .map_or(Duration::from_secs(60), Duration::from_millis),
         }
     }
 
@@ -62,6 +68,12 @@ impl SdkSettings {
     #[must_use]
     pub const fn schedule_delay(&self) -> Duration {
         self.schedule_delay
+    }
+
+    /// The time between two collections of the metrics.
+    #[must_use]
+    pub const fn metric_interval(&self) -> Duration {
+        self.metric_interval
     }
 
     /// Attributes, events and links of one span.

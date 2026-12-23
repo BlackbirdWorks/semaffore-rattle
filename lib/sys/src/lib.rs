@@ -1,0 +1,61 @@
+//! The system calls under the reactor that `std` does not have, each behind an owning type.
+//!
+//! There are two implementations of one API: [`cargo`](self) over `libc` (feature `host`) and `rattle/` over
+//! `std::os::linux`. Reads, writes, accepts and socket options stay on `std::net`, which both worlds have.
+
+#[cfg(feature = "host")]
+#[path = "cargo.rs"]
+mod imp;
+#[cfg(not(feature = "host"))]
+#[path = "rattle/mod.rs"]
+mod imp;
+
+pub use imp::{connect, random, set_backlog, EventFd, Poller, Signals};
+
+/// What a descriptor is ready for. A hang up or an error makes it ready for both, so that the next call reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Event {
+    /// The token that the descriptor was added with.
+    pub token: u64,
+    /// A read, or an accept, will not block.
+    pub readable: bool,
+    /// A write will not block, or a connect has ended.
+    pub writable: bool,
+}
+
+/// The signals that the relay listens to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    /// `SIGHUP`
+    Hangup,
+    /// `SIGINT`
+    Interrupt,
+    /// `SIGTERM`
+    Terminate,
+}
+
+const EPOLLIN: u32 = 0x1;
+const EPOLLOUT: u32 = 0x4;
+const EPOLLERR: u32 = 0x8;
+const EPOLLHUP: u32 = 0x10;
+const EPOLLRDHUP: u32 = 0x2000;
+const EPOLLET: u32 = 1 << 31;
+/// Both directions, once per change.
+const INTEREST: u32 = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET;
+/// The events taken by one wait.
+const BATCH: u32 = 256;
+
+fn event(flags: u32, token: u64) -> Event {
+    Event {
+        token,
+        readable: flags & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR) != 0,
+        writable: flags & (EPOLLOUT | EPOLLHUP | EPOLLERR) != 0,
+    }
+}
+
+/// Linux counts whole milliseconds and takes -1 for no limit. A wait is never cut short.
+fn milliseconds(timeout: Option<std::time::Duration>) -> i32 {
+    timeout.map_or(-1, |timeout| {
+        i32::try_from(timeout.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
+    })
+}

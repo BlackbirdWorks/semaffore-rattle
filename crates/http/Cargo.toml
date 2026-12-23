@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 sr-core = { path = "../core" }
 sr-eval = { path = "../eval" }
+sr-http1 = { path = "../../lib/http1" }
 sr-log = { path = "../../lib/log" }
 sr-rt = { path = "../../lib/rt" }
 sr-time = { path = "../../lib/time" }

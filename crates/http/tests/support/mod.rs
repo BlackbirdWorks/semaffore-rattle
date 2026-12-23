@@ -86,3 +86,5 @@ pub fn logger() -> (Logger, Capture) {
     let logger = Logger::new(Format::Text, Level::Debug, Arc::new(capture.clone()));
     (logger, capture)
 }
+
+pub mod server;

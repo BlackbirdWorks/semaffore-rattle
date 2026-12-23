@@ -674,6 +674,7 @@ version = "0.0.0"
 name = "sr-tls"
 version = "0.1.0"
 dependencies = [
+ "sr-rt",
  "sr-tls-ffi",
 ]
 

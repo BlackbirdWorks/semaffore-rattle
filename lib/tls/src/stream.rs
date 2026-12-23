@@ -1,13 +1,12 @@
 //! A [`TlsSession`] over a TCP stream: it moves the ciphertext between the two, for either side of a connection.
 
-// TODO(sr-tls): move, the listener needs the same pump.
-
 use std::error::Error;
 use std::fmt;
 use std::io::ErrorKind;
 
 use sr_rt::net::TcpStream;
-use sr_tls::{PlainRead, TlsError, TlsSession};
+
+use crate::{PlainRead, TlsError, TlsSession};
 
 const CHUNK: usize = 16 * 1024;
 

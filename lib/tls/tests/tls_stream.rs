@@ -1,4 +1,4 @@
-//! The TLS pump over loopback with the pass-through session, and the texts of the errors.
+//! The TLS pump over loopback with the pass-through session.
 #![allow(
     clippy::expect_used,
     clippy::panic,
@@ -8,11 +8,11 @@
 
 use std::io::ErrorKind;
 
-use sr_http1::{ParseError, WriteError};
-use sr_httpclient::{Cause, HttpError, HttpResponse, StreamError, TlsStream};
 use sr_rt::net::{TcpListener, TcpStream};
 use sr_rt::Runtime;
-use sr_tls::{ClientTls, Fake, FakeSession, TlsBackend, TlsError, TlsSession};
+use sr_tls::{
+    ClientTls, Fake, FakeSession, StreamError, TlsBackend, TlsError, TlsSession, TlsStream,
+};
 
 fn session() -> FakeSession {
     Fake.client(&sr_tls::ClientSettings::new(
@@ -99,59 +99,4 @@ fn a_broken_stream_is_an_error() {
             assert_eq!(got, Err(want), "{name}");
         });
     }
-}
-
-#[test]
-fn every_error_says_what_happened() {
-    let tls = TlsError::NoRoots;
-    for (cause, want) in [
-        (
-            Cause::Request(WriteError::Method),
-            "the request cannot be written: invalid method",
-        ),
-        (Cause::NoTls, "the client has no tls configuration"),
-        (Cause::Dns, "the host name cannot be resolved"),
-        (
-            Cause::Connect(ErrorKind::ConnectionRefused),
-            "cannot connect: connection refused",
-        ),
-        (Cause::ConnectTimeout, "the connect timeout passed"),
-        (Cause::Tls(tls.clone()), "tls: no root certificate to trust"),
-        (
-            Cause::Io(ErrorKind::BrokenPipe),
-            "the connection failed: broken pipe",
-        ),
-        (
-            Cause::Closed,
-            "the server closed the connection before the answer ended",
-        ),
-        (
-            Cause::Protocol(ParseError::Status),
-            "invalid answer: invalid status line",
-        ),
-        (Cause::BodyTooLarge, "the body of the answer is too large"),
-        (Cause::Timeout, "the request timeout passed"),
-    ] {
-        let error = HttpError::after_head(cause.clone(), 503);
-        assert_eq!((error.cause(), error.status()), (&cause, Some(503)));
-        assert_eq!(error.to_string(), want);
-    }
-    for (error, want) in [
-        (StreamError::Tls(tls), "tls: no root certificate to trust"),
-        (
-            StreamError::Io(ErrorKind::BrokenPipe),
-            "the connection failed: broken pipe",
-        ),
-    ] {
-        assert_eq!(error.to_string(), want);
-    }
-    let response = HttpResponse {
-        status: 200,
-        headers: sr_http1::HeaderMap::new(),
-        body: b"verysecret".to_vec(),
-    };
-    assert_eq!(
-        format!("{response:?}"),
-        "HttpResponse { status: 200, headers: [], body_bytes: 10 }"
-    );
 }

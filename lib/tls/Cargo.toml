@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+sr-rt = { path = "../rt" }
 sr-tls-ffi = { path = "../../ffi/tls" }
 
 [dev-dependencies]

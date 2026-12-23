@@ -9,12 +9,11 @@ use std::time::{Duration, Instant};
 use sr_http1::{BodyLength, Event, Limits, Request, ResponseHead, ResponseParser};
 use sr_rt::net::{lookup_host, TcpStream};
 use sr_rt::{timeout_at, Handle, Timer};
-use sr_tls::{ClientTls, RustlsClient};
+use sr_tls::{ClientTls, RustlsClient, StreamError, TlsStream};
 
 use crate::error::{Cause, HttpError};
 use crate::pool::{Counted, Key, Pool};
 use crate::port::{HttpRequest, HttpResponse, HttpSend, RequestHook, SendFuture};
-use crate::tls_stream::{StreamError, TlsStream};
 
 const READ_CHUNK: usize = 16 * 1024;
 

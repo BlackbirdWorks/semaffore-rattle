@@ -8,11 +8,10 @@ mod client;
 mod error;
 mod pool;
 mod port;
-mod tls_stream;
 mod url;
 
 pub use client::{Config, HttpClient};
 pub use error::{Cause, HttpError};
 pub use port::{HttpRequest, HttpResponse, HttpSend, Method, RequestHook, RequestSpan, SendFuture};
-pub use tls_stream::{StreamError, TlsStream};
+pub use sr_tls::{StreamError, TlsStream};
 pub use url::{Url, UrlError};

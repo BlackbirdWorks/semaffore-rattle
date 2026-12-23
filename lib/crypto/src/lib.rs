@@ -5,6 +5,7 @@
 pub mod base64;
 mod block;
 pub mod ct;
+pub mod fnv;
 pub mod hex;
 pub mod hmac;
 pub mod sha1;

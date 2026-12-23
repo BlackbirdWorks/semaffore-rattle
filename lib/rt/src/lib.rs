@@ -7,6 +7,7 @@ mod blocking;
 mod executor;
 mod future;
 mod join_set;
+pub mod mpsc;
 mod mutex;
 mod notify;
 pub mod oneshot;
@@ -14,6 +15,7 @@ mod semaphore;
 mod std_compat;
 mod task;
 mod waiters;
+pub mod watch;
 
 pub use executor::{block_on, Config, Handle, Runtime, ShutdownReport, StartError};
 pub use future::{yield_now, BoxFuture};

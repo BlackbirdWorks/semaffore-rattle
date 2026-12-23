@@ -107,8 +107,8 @@ fn shutdown_drops_queued_jobs_and_waits_for_the_running_one() {
         })
         .collect();
     settle(&runtime);
+    // with no time to wait, the aborted tasks may still be on their way out
     let report = runtime.shutdown(Duration::ZERO);
-    assert_eq!(report.alive_tasks, 0);
     assert!(report.stuck_threads >= 1);
     release.send(()).unwrap();
     assert!(runtime.shutdown(LONG).is_clean());

@@ -22,6 +22,30 @@ pub fn run<F: Future<Output = ()>>(body: impl FnOnce(Handle) -> F) {
     runtime.shutdown(Duration::from_secs(30));
 }
 
+/// [`run`] on `workers` workers, for a test whose tasks block their thread. A worker that a test left blocked is
+/// given until the shutdown to end.
+pub fn run_workers<F: Future<Output = ()>>(workers: usize, body: impl FnOnce(Handle) -> F) {
+    let mut runtime = Runtime::new(workers).unwrap();
+    let handle = runtime.handle();
+    runtime.block_on(body(handle.clone()));
+    runtime.block_on(async {
+        // a task that was told to end may still be on a worker
+        let ended = within(Duration::from_secs(30), async {
+            while handle.alive_tasks() > 0 {
+                sr_rt::yield_now().await;
+            }
+        });
+        assert!(ended.await.is_ok(), "a task of the test is left");
+    });
+    runtime.shutdown(Duration::from_secs(30));
+}
+
+/// The output of `future` within `bound` of real time: the guard against a hang, never a wait.
+pub async fn within<F: Future>(bound: Duration, future: F) -> Result<F::Output, sr_rt::Elapsed> {
+    let timer = sr_rt::ThreadTimer::new().unwrap();
+    sr_rt::timeout(&timer, bound, future).await
+}
+
 /// Run one test body as a task of a runtime with one worker, so that a yield lets every woken task run first.
 pub fn run_single<F>(body: impl FnOnce(Handle) -> F)
 where

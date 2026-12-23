@@ -551,6 +551,16 @@ name = "sr-http1"
 version = "0.1.0"
 
 [[package]]
+name = "sr-httpclient"
+version = "0.1.0"
+dependencies = [
+ "sr-http1",
+ "sr-rt",
+ "sr-tls",
+ "sr-tls-ffi",
+]
+
+[[package]]
 name = "sr-json"
 version = "0.1.0"
 

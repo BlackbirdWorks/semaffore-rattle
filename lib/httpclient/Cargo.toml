@@ -1,0 +1,17 @@
+[package]
+name = "sr-httpclient"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sr-http1 = { path = "../http1" }
+sr-rt = { path = "../rt" }
+sr-tls = { path = "../tls" }
+
+[dev-dependencies]
+sr-tls-ffi = { path = "../../ffi/tls", features = ["test-support"] }
+
+[lints]
+workspace = true

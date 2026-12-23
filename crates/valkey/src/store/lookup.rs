@@ -334,6 +334,10 @@ impl ValkeyStore {
                     @ (StoreError::Unavailable | StoreError::Unreached(_) | StoreError::Timeout),
                 )) => {
                     self.note(false);
+                    // a primary that does not answer may have been replaced
+                    if let Some(Client::Cluster(client)) = self.endpoint.client.load().as_ref() {
+                        client.doubt();
+                    }
                     last = Failure::Batch(err);
                 }
                 Err(

@@ -450,6 +450,11 @@ impl Cluster {
         }
     }
 
+    /// Asks for a read of the slots: a caller that gave up on a node before its request timed out tells so.
+    pub fn doubt(&self) {
+        self.inner.wanted.notify_one();
+    }
+
     /// The primaries of the last read of the slots.
     #[must_use]
     pub fn primaries(&self) -> Vec<(String, u16)> {

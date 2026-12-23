@@ -555,6 +555,39 @@ fn a_silent_node_leaves_the_plain_lookups_of_the_other_node_answered() {
     }
 }
 
+/// A node that does not answer may have been replaced: the slots are read again, though the call's own bound ended
+/// the wait before the client's did.
+#[test]
+fn an_unanswered_cluster_lookup_has_the_slots_read_again() {
+    run(|handle, timer| async move {
+        let server = Scripted::start(&handle, true);
+        let settings = format!("{SILENT_TIMEOUTS}, atomic: false");
+        let store = store(&handle, &timer, &[server.port()], &settings, true).await;
+        let reads = || {
+            let words = server.fake.log.words();
+            words.iter().filter(|word| *word == "CLUSTER SLOTS").count()
+        };
+        let before = reads();
+        server.set(Script {
+            mute: true,
+            ..Script::default()
+        });
+        let got = store
+            .round_trip(&store_support::members("k"))
+            .await
+            .unwrap();
+        assert!(got.iter().all(Result::is_err), "{got:?}");
+        // far under the period of the reads that no request asks for
+        let start = std::time::Instant::now();
+        while reads() == before && start.elapsed() < Duration::from_secs(20) {
+            sr_rt::yield_now().await;
+        }
+        assert!(reads() > before, "the slots were not read again");
+        store.close().await;
+        server.stop().await;
+    });
+}
+
 /// The try of a refused transaction is a task of the store: the close ends it and waits for it, so the try has ended
 /// (and is counted) when the close returns.
 #[test]

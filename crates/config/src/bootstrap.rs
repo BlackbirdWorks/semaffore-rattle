@@ -1,4 +1,1343 @@
-//! The bootstrap file.
+//! The bootstrap file, `version: 2` (port of semaphore's `internal/relay/bootstrap`), restricted to the S3 and Valkey
+//! use case. Keys that semaphore knows and semaffore does not implement are ignored and listed in
+//! [`Bootstrap::ignored`]; one the relay cannot run without is refused.
+
+use std::collections::BTreeMap;
+
+use crate::apikey::ApiKey;
+use crate::connection::Connection;
+use crate::de::{self, De};
+use crate::error::ConfigError;
+use crate::ignored::{IgnoredKey, Unread};
+use crate::overrides::Overrides;
+use crate::rules::SourceEntry;
+use crate::scalar::{ByteSize, DelayOrZero, Duration};
+use crate::spanattr::{check_header_name, check_span_header};
+use crate::value::Value;
+
+mod read;
+
+pub(crate) use read::{
+    checksum_mode, credentials, pipelining, redis_flag_file, retry, secret, startup, store_retry,
+    store_sentinel, store_tls, timeouts, valkey_timeouts,
+};
+
+/// The only schema version of the bootstrap file.
+pub const VERSION: i64 = 2;
+
+/// The shortest `flagSets.pollInterval` and `server.configSync.minInterval` (`MinPollInterval`).
+pub const MIN_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The longest a request waits for a check it asked for, and so the largest `server.configSync.minInterval`
+/// (`configsync.Wait`).
+pub const CONFIG_SYNC_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The default `server.configSync.minInterval` (`configsync.MinInterval`).
+pub const DEFAULT_CONFIG_SYNC_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The exclusive upper bound of `flagSets.jitter` (`MaxJitterFraction`).
+const MAX_JITTER: f64 = 1.0;
+
+/// A secret reference: exactly one of an environment variable, a base64 variable or a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Secret {
+    /// Name of an environment variable.
+    pub from_env: Option<String>,
+    /// Name of an environment variable holding base64.
+    pub from_env_b64: Option<String>,
+    /// Path of a file.
+    pub from_file: Option<String>,
+}
+
+impl Secret {
+    pub(crate) fn check(&self, path: &str) -> Result<(), ConfigError> {
+        // `parseSecretRef` (`secret.go`): one key with a non-empty value; a second key is refused even when empty
+        let given = [&self.from_env, &self.from_env_b64, &self.from_file];
+        let set = given.iter().filter(|v| v.is_some()).count();
+        let filled = given
+            .iter()
+            .any(|v| v.as_deref().is_some_and(|s| !s.is_empty()));
+        if set != 1 || !filled {
+            return Err(ConfigError::invalid(
+                path,
+                "a secret takes exactly one of fromEnv, fromEnvB64, fromFile",
+            ));
+        }
+        // `secretRefInvalid` (`validate.go`): the name of a variable, reported at the key of the reference
+        for (key, name) in [
+            ("fromEnv", &self.from_env),
+            ("fromEnvB64", &self.from_env_b64),
+        ] {
+            if name.as_deref().is_some_and(|name| !valid_env_name(name)) {
+                return Err(ConfigError::invalid(
+                    format!("{path}.{key}"),
+                    "invalid secret: not a valid environment variable name",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `envNameRE`: `^[A-Za-z_][A-Za-z0-9_]*$`.
+fn valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// An admin key: a plain string or a secret reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdminKey {
+    /// A plain key.
+    Plain(String),
+    /// A reference.
+    Secret(Secret),
+}
+
+/// The `auth` block.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Auth {
+    /// Admin keys.
+    pub admin_keys: Vec<AdminKey>,
+}
+
+/// The `evaluation` block.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Evaluation {
+    /// Merged into the context of every evaluation (user data by nature).
+    pub context_enrichment: BTreeMap<String, Value>,
+    /// Added to the enrichment under the key `env`.
+    pub environment: Option<String>,
+    /// Keeps `semaphore_cacheable` out of the OFREP metadata.
+    pub disable_semaphore_metadata: bool,
+}
+
+/// What the start does with a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Startup {
+    /// Fail the start at `startTimeout` when the connection is not up.
+    Wait,
+    /// Only check; never block the start (also written as the empty string, which semaphore reads as unset).
+    Skip,
+}
+
+/// AWS credentials of a connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Credentials {
+    /// Provider: `chain` (default), `static`, `assumeRole`, `webIdentity`.
+    pub kind: Option<CredentialsKind>,
+    /// Role to assume.
+    pub role_arn: Option<String>,
+    /// Session name of the assumed role.
+    pub session_name: Option<String>,
+    /// External id of the assumed role.
+    pub external_id: Option<Secret>,
+    /// Token file of a web identity.
+    pub token_file: Option<String>,
+    /// The token service of `assumeRole` and `webIdentity`, in place of the one of the region.
+    pub sts_endpoint: Option<String>,
+    /// Static access key id.
+    pub access_key_id: Option<Secret>,
+    /// Static secret access key.
+    pub secret_access_key: Option<Secret>,
+    /// Static session token.
+    pub session_token: Option<Secret>,
+}
+
+/// The credential provider kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialsKind {
+    /// Default provider chain (also written as the empty string).
+    Chain,
+    /// Static keys.
+    Static,
+    /// Assume a role.
+    AssumeRole,
+    /// Web identity token.
+    WebIdentity,
+}
+
+/// Connect and request timeouts of an S3 connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Timeouts {
+    /// Connect timeout.
+    pub connect: Option<Duration>,
+    /// Request timeout.
+    pub request: Option<Duration>,
+}
+
+/// Retry of an AWS client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Retry {
+    /// Attempts, 1 to 20 (default 3).
+    pub max_attempts: Option<i64>,
+    /// Longest backoff.
+    pub max_backoff: Option<Duration>,
+}
+
+/// Checksum mode of the AWS SDK.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChecksumMode {
+    /// Default.
+    WhenSupported,
+    /// Only when the operation requires it.
+    WhenRequired,
+}
+
+/// TLS settings of a store connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StoreTls {
+    /// Server name.
+    pub server_name: Option<String>,
+    /// CA bundle file.
+    pub ca_bundle_file: Option<String>,
+    /// Turn TLS on.
+    pub enable: bool,
+}
+
+/// Valkey timeouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ValkeyTimeouts {
+    /// Connect timeout.
+    pub connect: Option<Duration>,
+    /// Read and write timeout.
+    pub io: Option<Duration>,
+}
+
+/// The `retry` block of a Valkey connection (semaphore `StoreRetry`).
+///
+/// Both keys are checked as semaphore checks them,
+/// and for a Valkey connection, whose only reader here is the segment store, the block does one thing: it turns the
+/// network retry of a lookup on or off. A lookup that failed on the network is sent again, after a pause of `2^n`
+/// microseconds up to one second, until its `lookupTimeout` runs out; this holds only without a transaction
+/// (`atomic: false`), because a `MULTI`/`EXEC` batch is never sent again. Neither key sets a count or a pause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StoreRetry {
+    /// 0 to 10, refused outside it. `0` turns the network retry off; any other value, or no value, turns it on. The
+    /// number itself is not used: the `lookupTimeout` bounds the tries.
+    pub attempts: Option<i64>,
+    /// Up to 10 s, refused above it. Accepted and not used: the pause between two tries is fixed (see above).
+    pub backoff: Option<Duration>,
+}
+
+/// Sentinel settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StoreSentinel {
+    /// Sentinel addresses `host:port`.
+    pub addresses: Vec<String>,
+    /// Name of the master.
+    pub master_name: String,
+    /// User name.
+    pub username: Option<String>,
+    /// Password reference.
+    pub password: Option<Secret>,
+}
+
+/// Pipelining mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pipelining {
+    /// Always pipeline.
+    Always,
+    /// Decide by load (default); the empty string means the same.
+    Auto,
+}
+
+/// One flag file held in a Valkey key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RedisFlagFile {
+    /// Key.
+    pub key: String,
+    /// Prefix.
+    pub prefix: Option<String>,
+}
+
+/// A flag or segments entry of the default flag set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FlagEntry {
+    /// Connection name.
+    pub connection: String,
+    /// One object.
+    pub key: Option<String>,
+    /// Every object below a prefix.
+    pub prefix: Option<String>,
+}
+
+/// The `flags` block: the flag set named `default`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DefaultFlagSet {
+    /// Flag files.
+    pub sources: Vec<FlagEntry>,
+    /// Segments files.
+    pub segments: Vec<FlagEntry>,
+    /// Plain string API keys; none means public.
+    pub api_keys: Vec<ApiKey>,
+}
+
+/// A place that holds flag set files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FlagSetSource {
+    /// Connection name.
+    pub connection: String,
+    /// Key prefix.
+    pub prefix: Option<String>,
+    /// One object.
+    pub key: Option<String>,
+}
+
+/// The `flagSets` block.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct FlagSets {
+    /// Time between two looks at the sources.
+    pub poll_interval: Option<Duration>,
+    /// Poll spread, 0 up to (not including) 1; default 0.1.
+    pub jitter: Option<f64>,
+    /// Object budget of one source per look.
+    pub max_objects: Option<i64>,
+    /// Ignored: the sources are only polled.
+    pub event_accelerator: Unread,
+    /// Sources.
+    pub sources: Vec<FlagSetSource>,
+}
+
+/// LRU settings of lookup segments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LruSettings {
+    /// Cached answers, 1 or more.
+    pub max_entries: Option<i64>,
+    /// Locks, 1 or more.
+    pub shards: Option<i64>,
+    /// Time a member is cached.
+    pub ttl: Option<Duration>,
+    /// Time a non-member is cached.
+    pub negative_ttl: Option<Duration>,
+}
+
+/// Segment normalisation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Normalize {
+    /// Ids as they are.
+    None,
+    /// Trim and lower-case.
+    TrimLower,
+}
+
+/// Circuit breaker tuning of the segment resolver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SegmentTuning {
+    /// Cooldown.
+    pub breaker_cooldown: Option<Duration>,
+    /// Failures that open it, 1 or more.
+    pub breaker_failures: Option<i64>,
+    /// No breaker.
+    pub no_breaker: bool,
+    /// Normalisation.
+    pub normalize: Option<Normalize>,
+}
+
+/// The segment resolver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SegmentResolver {
+    /// Timeout of one call.
+    pub call_timeout: Option<Duration>,
+    /// Grace at shutdown.
+    pub shutdown_grace: Option<Duration>,
+    /// Overdue limit.
+    pub max_overdue: Option<i64>,
+    /// Longest id.
+    pub max_id_bytes: Option<i64>,
+    /// Default tuning.
+    pub default: Option<SegmentTuning>,
+}
+
+/// The `segments` block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Segments {
+    /// Whether `/readyz` waits for the first dial of each segment store in use (default true).
+    pub wait_for_stores: Option<bool>,
+    /// Cache defaults.
+    pub lru: Option<LruSettings>,
+    /// Resolver.
+    pub resolver: Option<SegmentResolver>,
+}
+
+/// Listener role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Role {
+    /// Client API (default).
+    Api,
+    /// Probes, metrics.
+    Ops,
+}
+
+/// Listener protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    /// HTTP/1.1.
+    Http1,
+    /// HTTP/2 cleartext.
+    H2c,
+    /// HTTP/2 over TLS.
+    H2,
+}
+
+/// Self-signed certificate hosts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SelfSigned {
+    /// Hosts.
+    pub hosts: Vec<String>,
+}
+
+/// TLS of a listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tls {
+    /// Self-signed.
+    pub self_signed: Option<SelfSigned>,
+    /// Certificate file.
+    pub cert_file: Option<String>,
+    /// Key file.
+    pub key_file: Option<String>,
+    /// `1.2` or `1.3`.
+    pub min_version: Option<String>,
+    /// Certificate reference.
+    pub cert: Option<Secret>,
+    /// Key reference.
+    pub key: Option<Secret>,
+}
+
+/// One listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Listener {
+    /// TLS.
+    pub tls: Option<Tls>,
+    /// Name, `^[a-z][a-z0-9-]{0,62}$`.
+    pub name: String,
+    /// Address `host:port`.
+    pub address: Option<String>,
+    /// Role.
+    pub role: Option<Role>,
+    /// Protocols.
+    pub protocols: Vec<Protocol>,
+}
+
+/// Shutdown tuning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Shutdown {
+    /// Delay before the hard stop (may be `0`).
+    pub drain_delay: Option<DelayOrZero>,
+    /// Timeout.
+    pub timeout: Option<Duration>,
+}
+
+/// pprof settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Pprof {
+    /// On the ops listener.
+    pub enabled: bool,
+}
+
+/// Ops listener tuning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Ops {
+    /// pprof.
+    pub pprof: Option<Pprof>,
+}
+
+/// Body limit of the evaluation endpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EvaluationEndpoints {
+    /// Largest body.
+    pub max_body_size: Option<ByteSize>,
+}
+
+/// Config sync limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ConfigSync {
+    /// Shortest time between two syncs asked by clients.
+    pub min_interval: Option<Duration>,
+}
+
+/// The `server` block.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Server {
+    /// Ignored: no such endpoint here.
+    pub in_process_evaluation: Unread,
+    /// Ignored: no change streams here.
+    pub streams: Unread,
+    /// Ignored: no change streams here.
+    pub ofrep_event_stream: Unread,
+    /// Ignored: no such endpoint here.
+    pub validate_flags: Unread,
+    /// Ignored: no such endpoint here.
+    pub collector: Unread,
+    /// Unix socket of the api.
+    pub unix_socket_path: Option<String>,
+    /// Octal mode of the socket (default `0660`).
+    pub unix_socket_mode: Option<String>,
+    /// Listeners.
+    pub listeners: Vec<Listener>,
+    /// Shutdown.
+    pub shutdown: Option<Shutdown>,
+    /// Ops.
+    pub ops: Option<Ops>,
+    /// Evaluation endpoint limits.
+    pub evaluation: Option<EvaluationEndpoints>,
+    /// Config sync.
+    pub config_sync: Option<ConfigSync>,
+    /// Let clients move the clock of their evaluation (default true).
+    pub allow_context_date_time: Option<bool>,
+    /// Send the version headers (default true).
+    pub version_header: Option<bool>,
+    /// Hide the banner.
+    pub hide_banner: bool,
+}
+
+/// Log level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogLevel {
+    /// Debug.
+    Debug,
+    /// Info (default).
+    Info,
+    /// Warn.
+    Warn,
+    /// Error.
+    Error,
+}
+
+/// Log format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFormat {
+    /// JSON (default).
+    Json,
+    /// Text.
+    Text,
+}
+
+/// The `logging` block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Logging {
+    /// Level.
+    pub level: Option<LogLevel>,
+    /// Format.
+    pub format: Option<LogFormat>,
+}
+
+/// The `metrics` block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Metrics {
+    /// On (default true).
+    pub enabled: Option<bool>,
+    /// Also the legacy `gofeatureflag_` names.
+    pub legacy_names: bool,
+    /// Per-flag labels.
+    pub per_flag_labels: bool,
+    /// Per-segment labels.
+    pub per_segment_labels: bool,
+    /// Bound of segment labels.
+    pub max_segment_labels: Option<i32>,
+}
+
+/// Span attribute lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SpanAttributes {
+    /// Request headers to record.
+    pub request_headers: Vec<String>,
+    /// Flag metadata keys to record.
+    pub flag_metadata: Vec<String>,
+    /// Headers never recorded.
+    pub refused_headers: Vec<String>,
+}
+
+/// OpenTelemetry sampler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sampler {
+    /// Always on.
+    AlwaysOn,
+    /// Always off.
+    AlwaysOff,
+    /// By trace id ratio.
+    Traceidratio,
+    /// Parent based, on.
+    ParentbasedAlwaysOn,
+    /// Parent based, off.
+    ParentbasedAlwaysOff,
+    /// Parent based, ratio.
+    ParentbasedTraceidratio,
+}
+
+/// The `tracing` block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Tracing {
+    /// OTLP endpoint.
+    pub otlp_endpoint: Option<String>,
+    /// Service name.
+    pub service_name: Option<String>,
+    /// Sampler.
+    pub sampler: Option<Sampler>,
+    /// Paths that start no span.
+    pub skip_paths: Vec<String>,
+    /// Span attributes.
+    pub span_attributes: Option<SpanAttributes>,
+    /// Trust the trace context of the caller.
+    pub trusted_caller: bool,
+}
+
+impl Tracing {
+    // Go `validator.observability`: skipPaths entries start with `/`; `otlpEndpoint` is an `http` or `https` URL with a
+    // host, no user name or password (the text of the error never quotes it).
+    fn validate(&self) -> Result<(), ConfigError> {
+        for (index, entry) in self.skip_paths.iter().enumerate() {
+            if !entry.starts_with('/') {
+                return Err(ConfigError::invalid(
+                    format!("observability.tracing.skipPaths[{index}]"),
+                    "expected a path that starts with /, an entry ending in * is a prefix",
+                ));
+            }
+        }
+        let endpoint = self.otlp_endpoint.as_deref().filter(|e| !e.is_empty());
+        if let Some(reason) = endpoint.and_then(otlp_endpoint_problem) {
+            return Err(ConfigError::invalid(
+                "observability.tracing.otlpEndpoint",
+                reason,
+            ));
+        }
+        if let Some(attributes) = &self.span_attributes {
+            attributes.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl SpanAttributes {
+    // Go `spanAttributesRule`: a refused name is a header name, an entry can go on a span; every bad entry is told.
+    fn validate(&self) -> Result<(), ConfigError> {
+        let invalid = |list: &str, index: usize, reason: String| {
+            ConfigError::invalid(
+                format!("observability.tracing.spanAttributes.{list}[{index}]"),
+                reason,
+            )
+        };
+        let mut errs = Vec::new();
+        for (index, name) in self.refused_headers.iter().enumerate() {
+            if let Err(err) = check_header_name(name) {
+                errs.push(invalid("refusedHeaders", index, err.to_string()));
+            }
+        }
+        for (index, name) in self.request_headers.iter().enumerate() {
+            if let Err(err) = check_span_header(name, &self.refused_headers) {
+                errs.push(invalid("requestHeaders", index, err.to_string()));
+            }
+        }
+        for (index, key) in self.flag_metadata.iter().enumerate() {
+            if key.is_empty() {
+                errs.push(invalid(
+                    "flagMetadata",
+                    index,
+                    "empty metadata key".to_owned(),
+                ));
+            }
+        }
+        ConfigError::collect(errs)
+    }
+}
+
+/// The `endpoint` rule of semaphore (`pkgs/validate`): a URL (it has `://`) is an http or https URL with a host and no
+/// user name or password; anything else is a `host:port` without credentials, the port written in plain digits.
+fn otlp_endpoint_problem(endpoint: &str) -> Option<&'static str> {
+    if endpoint.contains("://") {
+        return if valid_otlp_url(endpoint) {
+            None
+        } else {
+            Some("expected an http or https URL with a host and no user name or password")
+        };
+    }
+    if endpoint.contains('@') {
+        return Some("credentials in the address are not allowed");
+    }
+    let plain_port = |port: &str| {
+        !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && (port == "0" || !port.starts_with('0'))
+            && port.parse::<u16>().is_ok_and(|p| p > 0)
+    };
+    match endpoint.rsplit_once(':') {
+        Some((host, port))
+            if !host.is_empty()
+                && plain_port(port)
+                && (host.starts_with('[') && host.ends_with(']')
+                    || !host.contains([':', '[', ']'])) =>
+        {
+            None
+        }
+        _ => Some("expected host:port"),
+    }
+}
+
+fn valid_otlp_url(endpoint: &str) -> bool {
+    let Some(rest) = endpoint
+        .strip_prefix("http://")
+        .or_else(|| endpoint.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let port_ok = |port: &str| port.parse::<u16>().is_ok_and(|p| p > 0);
+    let host_ok = match authority.rsplit_once(':') {
+        Some((host, port)) if !authority.ends_with(']') => !host.is_empty() && port_ok(port),
+        _ => !authority.is_empty(),
+    };
+    host_ok
+        && !authority.contains('@')
+        && !authority.contains(char::is_whitespace)
+        && !rest.contains(char::is_whitespace)
+}
+
+/// The `observability` block.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct Observability {
+    /// Logging.
+    pub logging: Option<Logging>,
+    /// Metrics.
+    pub metrics: Option<Metrics>,
+    /// Tracing.
+    pub tracing: Option<Tracing>,
+}
+
+/// Exporter kinds semaffore implements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExporterKind {
+    /// Usage counters in Valkey, in semaphore's key layout.
+    Valkey,
+}
+
+/// Overflow policy of an exporter queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverflowPolicy {
+    /// Drop the new event (default).
+    DropNewest,
+    /// Drop the oldest event.
+    DropOldest,
+    /// Block the producer.
+    Block,
+}
+
+/// What to do with a batch when retries are over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnExhausted {
+    /// Keep (default).
+    Keep,
+    /// Drop.
+    Drop,
+}
+
+/// Retry of an exporter flush.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ExporterRetry {
+    /// Attempts, 1 to 20 (default 5).
+    pub max_attempts: Option<i64>,
+    /// First backoff.
+    pub initial_backoff: Option<Duration>,
+    /// Largest backoff.
+    pub max_backoff: Option<Duration>,
+    /// Longest total time.
+    pub max_elapsed: Option<Duration>,
+    /// After the last attempt.
+    pub on_exhausted: Option<OnExhausted>,
+}
+
+/// An exporter of the `valkey` kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Exporter {
+    /// Kind.
+    pub kind: ExporterKind,
+    /// Connection name of a Valkey connection.
+    pub connection: Option<String>,
+    /// Read connection name (semaphore: the connection of the usage read route of its ops port; semaffore has no such
+    /// route, so the relay refuses to start with it).
+    pub read_connection: Option<String>,
+    /// Free text pairs of the exporter. semaphore sends them only from its webhook exporter; a usage exporter on
+    /// Valkey does nothing with them, here as there.
+    pub meta: BTreeMap<String, String>,
+    /// Key prefix.
+    pub key_prefix: Option<String>,
+    /// Event type the exporter takes.
+    pub event_type: Option<String>,
+    /// Flush interval.
+    pub flush_interval: Option<Duration>,
+    /// Events held in memory (default 100000).
+    pub max_event_in_memory: Option<i64>,
+    /// Retry.
+    pub retry: Option<ExporterRetry>,
+    /// Queue bytes.
+    pub max_bytes: Option<ByteSize>,
+    /// Block timeout.
+    pub block_timeout: Option<Duration>,
+    /// Drain timeout.
+    pub drain_timeout: Option<Duration>,
+    /// Overflow policy.
+    pub overflow_policy: Option<OverflowPolicy>,
+    /// Hourly counters retention.
+    pub hourly_retention: Option<Duration>,
+    /// Daily counters retention.
+    pub daily_retention: Option<Duration>,
+    /// Last-used retention (`0` or a duration).
+    pub last_used_retention: Option<DelayOrZero>,
+    /// Hourly buckets (default on; `false` turns them off).
+    pub hourly_buckets: Option<bool>,
+    /// Daily buckets (default on; `false` turns them off).
+    pub daily_buckets: Option<bool>,
+    /// Roll up.
+    pub roll_up: Option<bool>,
+}
+
+/// The bootstrap file.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Bootstrap {
+    /// Connections by name.
+    pub connections: BTreeMap<String, Connection>,
+    /// The exporters of a kind with an adapter here, by name.
+    pub exporters: BTreeMap<String, Exporter>,
+    /// Directory for the optional disk cache.
+    pub cache_dir: Option<String>,
+    /// Bound of the start of everything that must come up.
+    pub start_timeout: Option<Duration>,
+    /// The default flag set.
+    pub flags: Option<DefaultFlagSet>,
+    /// Flag set sources.
+    pub flag_sets: Option<FlagSets>,
+    /// Segments settings.
+    pub segments: Option<Segments>,
+    /// Server.
+    pub server: Server,
+    /// Observability.
+    pub observability: Observability,
+    /// Evaluation.
+    pub evaluation: Evaluation,
+    /// Auth.
+    pub auth: Auth,
+    /// Ignored: nothing notifies.
+    pub notifiers: Unread,
+    /// Schema version, must be 2.
+    pub version: i64,
+    /// The keys of the file that this relay ignores, in the order the start log names them.
+    pub ignored: Vec<IgnoredKey>,
+    /// The connections of a type with no adapter here, name to type.
+    pub unusable_connections: BTreeMap<String, String>,
+}
+
+impl Bootstrap {
+    /// Read and validate a bootstrap file.
+    ///
+    /// # Errors
+    /// [`ConfigError::NotSupported`] for a setting the relay cannot run without, a YAML error for a syntax, unknown key
+    /// or type problem, [`ConfigError::Invalid`] for a broken rule.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sr_config::Bootstrap;
+    ///
+    /// let yaml = "
+    /// version: 2
+    /// connections:
+    ///   control: {type: file, path: flags}
+    /// flagSets:
+    ///   sources:
+    ///     - {connection: control, prefix: flagsets/}
+    /// ";
+    /// let bootstrap = Bootstrap::from_yaml(yaml)?;
+    /// assert!(bootstrap.connections.contains_key("control"));
+    /// # Ok::<(), sr_config::ConfigError>(())
+    /// ```
+    pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
+        Self::from_yaml_with(text, &Overrides::default())
+    }
+
+    /// Read and validate a bootstrap file, with the command line flags and variables applied over it (semaphore
+    /// `bootstrap.Parse`): a value from there that is refused names its source in the error.
+    ///
+    /// # Errors
+    /// As [`Bootstrap::from_yaml`]; an overridden value that is not allowed is [`ConfigError::Invalid`].
+    pub fn from_yaml_with(text: &str, overrides: &Overrides) -> Result<Self, ConfigError> {
+        let empty = || ConfigError::invalid("version", "version 2 required");
+        // a connection that cannot be served is told before the typed reading, which may refuse the file for something
+        // else first. A tree too deep for this reading is left to the typed one, which names the unknown key as
+        // semaphore does.
+        let tree = ConfigError::read_bootstrap(text, |node| node.any_keyed(de::value));
+        if let Ok(Some(tree)) = &tree {
+            refuse_unusable(tree)?;
+        }
+        let mut parsed: Self =
+            ConfigError::read_bootstrap(text, |node| read::bootstrap(node))?.ok_or_else(empty)?;
+        let tree = tree?.ok_or_else(empty)?;
+        let (mut errs, sources) = overrides.apply(&mut parsed);
+        match parsed.validate() {
+            Ok(()) => {}
+            Err(ConfigError::Many(many)) => errs.extend(many),
+            Err(one) => errs.push(one),
+        }
+        let errs = errs
+            .into_iter()
+            .map(|error| error.naming(&sources))
+            .collect();
+        ConfigError::collect(errs)?;
+        if !parsed.has_flag_sources() {
+            return Err(ConfigError::invalid(
+                "flagSets",
+                "the bootstrap file has neither flagSets.sources nor flags.sources",
+            ));
+        }
+        parsed.ignored = IgnoredKey::collect(&tree, &parsed);
+        parsed.unusable_connections = Connection::unusable(&tree);
+        Ok(parsed)
+    }
+
+    /// `HasFlagSources`: the file names a place to read flags from. semaphore's `Load` refuses a file without one.
+    fn has_flag_sources(&self) -> bool {
+        self.flag_sets
+            .as_ref()
+            .is_some_and(|f| !f.sources.is_empty())
+            || self.flags.as_ref().is_some_and(|f| !f.sources.is_empty())
+    }
+
+    /// Every failure, in the order of the checks, as semaphore's `validate` collects them (`v.failf`).
+    fn validate(&self) -> Result<(), ConfigError> {
+        let mut errs: Vec<ConfigError> = Vec::new();
+        if self.version != VERSION {
+            errs.push(ConfigError::invalid("version", "version 2 required"));
+        }
+        let known = |name: &str| self.connections.contains_key(name);
+        for (name, connection) in &self.connections {
+            if !valid_name(name) {
+                errs.push(ConfigError::invalid(
+                    format!("connections.{name}"),
+                    "name does not match ^[a-z][a-z0-9-]{0,62}$",
+                ));
+            }
+            connection.check_declared(name, &mut errs)?;
+        }
+        let entries = self
+            .flags
+            .iter()
+            .flat_map(|f| f.sources.iter().chain(f.segments.iter()))
+            .map(|e| e.connection.as_str())
+            .chain(
+                self.flag_sets
+                    .iter()
+                    .flat_map(|f| f.sources.iter().map(|s| s.connection.as_str())),
+            )
+            .chain(
+                self.exporters
+                    .values()
+                    .flat_map(|e| {
+                        e.connection
+                            .iter()
+                            .chain(e.read_connection.iter().filter(|c| !c.is_empty()))
+                    })
+                    .map(String::as_str),
+            );
+        for connection in entries {
+            if !known(connection) {
+                errs.push(ConfigError::invalid(
+                    "connection",
+                    format!("{connection:?} is not a connection of the file"),
+                ));
+            }
+        }
+        self.validate_sections(&mut errs);
+        self.validate_flag_sets(&mut errs);
+        self.validate_config_sync(&mut errs);
+        for (index, listener) in self.server.listeners.iter().enumerate() {
+            if !valid_name(&listener.name) {
+                errs.push(ConfigError::invalid(
+                    format!("server.listeners[{index}].name"),
+                    "name does not match ^[a-z][a-z0-9-]{0,62}$",
+                ));
+            }
+        }
+        self.validate_served_keys(&mut errs);
+        for (index, key) in self.auth.admin_keys.iter().enumerate() {
+            match key {
+                AdminKey::Plain(text) if text.is_empty() => {
+                    errs.push(ConfigError::invalid(
+                        format!("auth.adminKeys[{index}]"),
+                        "an admin key is not empty",
+                    ));
+                }
+                AdminKey::Secret(secret) => {
+                    if let Err(err) = secret.check(&format!("auth.adminKeys[{index}]")) {
+                        errs.push(err);
+                    }
+                }
+                AdminKey::Plain(_) => {}
+            }
+        }
+        ConfigError::collect(errs)
+    }
+
+    /// `flagSets`: the polling bounds and the sources (`validate_refs.go`: `pollingBounds`, `flagSets`, `sourceKey`).
+    fn validate_flag_sets(&self, errs: &mut Vec<ConfigError>) {
+        let Some(sets) = &self.flag_sets else {
+            return;
+        };
+        if sets
+            .jitter
+            .is_some_and(|jitter| !(0.0..MAX_JITTER).contains(&jitter))
+        {
+            errs.push(ConfigError::invalid(
+                "flagSets.jitter",
+                "expected a number from 0 up to, not including, 1",
+            ));
+        }
+        if sets
+            .poll_interval
+            .is_some_and(|interval| interval.get() < MIN_POLL_INTERVAL)
+        {
+            errs.push(ConfigError::invalid(
+                "flagSets.pollInterval",
+                "expected at least 1s",
+            ));
+        }
+        if sets.max_objects.is_some_and(|n| n < 1) {
+            errs.push(ConfigError::invalid(
+                "flagSets.maxObjects",
+                "expected a positive integer",
+            ));
+        }
+        if sets.sources.is_empty() && self.flags.is_none() {
+            errs.push(ConfigError::invalid(
+                "flagSets.sources",
+                "name at least one source: a connection and a prefix",
+            ));
+        }
+        for (index, source) in sets.sources.iter().enumerate() {
+            let base = format!("flagSets.sources[{index}]");
+            // semaphore keeps a plain string: an empty key or prefix is an unset one
+            let (key, prefix) = (
+                place_of(source.key.as_deref()),
+                place_of(source.prefix.as_deref()),
+            );
+            if let Some(connection) = self.connections.get(&source.connection) {
+                let entry = SourceEntry {
+                    base: &base,
+                    connection: &source.connection,
+                    key,
+                    prefix,
+                };
+                connection.check_source(&entry, errs);
+            }
+            if prefix.is_some_and(|prefix| {
+                prefix.starts_with('/') || prefix.contains('\0') || prefix.contains("..")
+            }) {
+                errs.push(ConfigError::invalid(
+                    format!("{base}.prefix"),
+                    "expected a key prefix without a leading slash and without ..",
+                ));
+            }
+            if let Some(first) = sets.sources.iter().take(index).position(|s| {
+                s.connection == source.connection
+                    && place_of(s.key.as_deref()) == key
+                    && place_of(s.prefix.as_deref()) == prefix
+            }) {
+                errs.push(ConfigError::invalid(
+                    base,
+                    format!("same connection and prefix as flagSets.sources[{first}]"),
+                ));
+            }
+        }
+    }
+
+    /// The tracing section and the server keys that this relay does not serve.
+    fn validate_served_keys(&self, errs: &mut Vec<ConfigError>) {
+        let tracing = self.observability.tracing.as_ref();
+        if let Some(Err(err)) = tracing.map(Tracing::validate) {
+            match err {
+                ConfigError::Many(many) => errs.extend(many),
+                one @ (ConfigError::Yaml(_)
+                | ConfigError::Read(_)
+                | ConfigError::NotSupported { .. }
+                | ConfigError::Invalid { .. }) => errs.push(one),
+            }
+        }
+        if let Err(err) = self.refuse_unserved_server_keys() {
+            errs.push(err);
+        }
+    }
+
+    /// `server.configSync.minInterval` (`server_settings.go`: `configSync`): from 1s, at most the wait of a request,
+    /// at most `flagSets.pollInterval`.
+    fn validate_config_sync(&self, errs: &mut Vec<ConfigError>) {
+        const PATH: &str = "server.configSync.minInterval";
+        let Some(min) = self.server.config_sync.and_then(|c| c.min_interval) else {
+            return;
+        };
+        let min = min.get();
+        if min < MIN_POLL_INTERVAL {
+            errs.push(ConfigError::invalid(PATH, "expected at least 1s"));
+        }
+        if min > CONFIG_SYNC_WAIT {
+            errs.push(ConfigError::invalid(
+                PATH,
+                "expected at most 2s, the longest a request waits for a check",
+            ));
+        }
+        let poll = self.flag_sets.as_ref().and_then(|s| s.poll_interval);
+        if let Some(interval) = poll.filter(|interval| min > interval.get()) {
+            errs.push(ConfigError::invalid(
+                PATH,
+                format!(
+                    "expected at most flagSets.pollInterval ({})",
+                    humantime(interval.get())
+                ),
+            ));
+        }
+    }
+}
+
+/// A duration as semaphore words it (`bootstrap.Duration.String`): whole seconds as `60s`, any other in the standard
+/// form of Go (`1.5s`, `500ms`, `1m30.5s`).
+fn humantime(d: std::time::Duration) -> String {
+    if d.subsec_nanos() == 0 {
+        return format!("{}s", d.as_secs());
+    }
+    let nanos = d.as_nanos();
+    if nanos < 1_000_000 {
+        return if nanos < 1_000 {
+            format!("{nanos}ns")
+        } else {
+            format!("{}µs", trim_fraction(nanos, 1_000))
+        };
+    }
+    if nanos < 1_000_000_000 {
+        return format!("{}ms", trim_fraction(nanos, 1_000_000));
+    }
+    let secs = d.as_secs();
+    let (hours, minutes, whole) = (secs / 3600, secs / 60 % 60, secs % 60);
+    let seconds = trim_fraction(
+        u128::from(whole)
+            .saturating_mul(1_000_000_000)
+            .saturating_add(u128::from(d.subsec_nanos())),
+        1_000_000_000,
+    );
+    match (hours, minutes) {
+        (0, 0) => format!("{seconds}s"),
+        (0, m) => format!("{m}m{seconds}s"),
+        (h, m) => format!("{h}h{m}m{seconds}s"),
+    }
+}
+
+/// `value / unit` with its fraction, no trailing zeros.
+fn trim_fraction(value: u128, unit: u128) -> String {
+    let whole = value.checked_div(unit).unwrap_or(0);
+    let rest = value.checked_rem(unit).unwrap_or(0);
+    if rest == 0 {
+        return whole.to_string();
+    }
+    let width = unit.to_string().len().saturating_sub(1);
+    let fraction = format!("{rest:0width$}");
+    format!("{whole}.{}", fraction.trim_end_matches('0'))
+}
+
+impl Bootstrap {
+    /// A `server` key that semaphore serves and semaffore does not is refused by its path, never ignored: an operator who
+    /// asked for a unix socket must not get a plain TCP listener. The text holds the path, never a value.
+    fn refuse_unserved_server_keys(&self) -> Result<(), ConfigError> {
+        let server = &self.server;
+        for (set, key) in [
+            (server.unix_socket_path.is_some(), "server.unixSocketPath"),
+            (server.unix_socket_mode.is_some(), "server.unixSocketMode"),
+        ] {
+            if set {
+                return Err(ConfigError::not_supported(key));
+            }
+        }
+        for (index, listener) in server.listeners.iter().enumerate() {
+            listener.validate_tls(&format!("server.listeners[{index}]"))?;
+        }
+        Ok(())
+    }
+}
+
+/// The most hosts of `tls.selfSigned.hosts` (`maxSelfSignedHosts`).
+const MAX_SELF_SIGNED_HOSTS: usize = 32;
+
+/// The longest DNS name of a certificate (`maxHostNameLength`).
+const MAX_HOST_NAME_BYTES: usize = 253;
+
+/// A DNS name of labels of at most 63 letters, digits and hyphens, with an optional wildcard first label (`hostNameRE`).
+fn valid_host_name(host: &str) -> bool {
+    if host.len() > MAX_HOST_NAME_BYTES {
+        return false;
+    }
+    let name = host.strip_prefix("*.").unwrap_or(host);
+    !name.is_empty()
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+}
+
+impl Secret {
+    fn is_set(&self) -> bool {
+        [&self.from_env, &self.from_env_b64, &self.from_file]
+            .iter()
+            .any(|v| v.is_some())
+    }
+}
+
+impl Listener {
+    /// The protocols and the `tls` block (`validate_listener_tls.go`): `h2` is TLS (with a generated certificate when the
+    /// listener gives none), `h2c` is cleartext and refuses both. The first failure is returned, never a value.
+    fn validate_tls(&self, base: &str) -> Result<(), ConfigError> {
+        let with_h2 = self.protocols.contains(&Protocol::H2);
+        for (index, proto) in self.protocols.iter().enumerate() {
+            let path = format!("{base}.protocols[{index}]");
+            let first = self.protocols.iter().position(|p| p == proto);
+            if let Some(first) = first.filter(|first| *first != index) {
+                return Err(ConfigError::invalid(
+                    path,
+                    format!("same protocol as protocols[{first}]"),
+                ));
+            }
+            if *proto == Protocol::H2c && (self.tls.is_some() || with_h2) {
+                return Err(ConfigError::invalid(
+                    path,
+                    "h2c is HTTP/2 over cleartext: not with tls or h2 (use h2)",
+                ));
+            }
+        }
+        self.tls
+            .as_ref()
+            .map_or(Ok(()), |tls| tls.validate(&format!("{base}.tls")))
+    }
+}
+
+impl Tls {
+    fn validate(&self, base: &str) -> Result<(), ConfigError> {
+        let files = self.cert_file.as_deref().is_some_and(|f| !f.is_empty())
+            || self.key_file.as_deref().is_some_and(|f| !f.is_empty());
+        let refs = self.cert.as_ref().is_some_and(Secret::is_set)
+            || self.key.as_ref().is_some_and(Secret::is_set);
+        if files && refs {
+            return Err(ConfigError::invalid(
+                base,
+                "one source only: certFile and keyFile, or cert and key, or none for a self-signed certificate",
+            ));
+        }
+        let cert_file = self.cert_file.as_deref().is_some_and(|f| !f.is_empty());
+        let key_file = self.key_file.as_deref().is_some_and(|f| !f.is_empty());
+        if cert_file != key_file {
+            let missing = if cert_file { "keyFile" } else { "certFile" };
+            return Err(ConfigError::invalid(
+                format!("{base}.{missing}"),
+                "certFile and keyFile go together",
+            ));
+        }
+        let cert = self.cert.as_ref().is_some_and(Secret::is_set);
+        let key = self.key.as_ref().is_some_and(Secret::is_set);
+        if cert != key {
+            let missing = if cert { "key" } else { "cert" };
+            return Err(ConfigError::invalid(
+                format!("{base}.{missing}"),
+                "cert and key go together",
+            ));
+        }
+        for (name, secret) in [("cert", &self.cert), ("key", &self.key)] {
+            if let Some(secret) = secret {
+                let path = format!("{base}.{name}");
+                secret.check(&path)?;
+                if secret.from_file.as_deref().is_some_and(|f| !f.is_empty()) {
+                    return Err(ConfigError::invalid(
+                        path,
+                        "fromFile is not accepted here: use certFile and keyFile, which are read again when the files change",
+                    ));
+                }
+            }
+        }
+        if let Some(self_signed) = &self.self_signed {
+            if files || refs {
+                return Err(ConfigError::invalid(
+                    format!("{base}.selfSigned"),
+                    "only without certFile, keyFile, cert and key",
+                ));
+            }
+            self_signed.validate(&format!("{base}.selfSigned.hosts"))?;
+        }
+        // `applyDefaults` (`defaults.go`) turns an empty minVersion into 1.2 before the check
+        let version = self.min_version.as_deref().filter(|v| !v.is_empty());
+        if version.is_some_and(|version| !matches!(version, "1.2" | "1.3")) {
+            return Err(ConfigError::invalid(
+                format!("{base}.minVersion"),
+                "expected one of: 1.2, 1.3",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl SelfSigned {
+    fn validate(&self, path: &str) -> Result<(), ConfigError> {
+        if self.hosts.len() > MAX_SELF_SIGNED_HOSTS {
+            return Err(ConfigError::invalid(
+                path,
+                format!("expected at most {MAX_SELF_SIGNED_HOSTS} hosts"),
+            ));
+        }
+        for (index, host) in self.hosts.iter().enumerate() {
+            if host.parse::<std::net::IpAddr>().is_err() && !valid_host_name(host) {
+                return Err(ConfigError::invalid(
+                    format!("{path}[{index}]"),
+                    "expected a DNS name or an IP address",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn place_of(text: Option<&str>) -> Option<&str> {
+    text.filter(|t| !t.is_empty())
+}
 
 /// Whether `name` matches `^[a-z][a-z0-9-]{0,62}$`, the name rule of semaphore (`flagspec.ValidName`) for flag sets,
 /// connections and segments. The name `@public` of the merged public flag set can never match.
@@ -8,4 +1347,40 @@ pub fn valid_name(name: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && name.len() <= 63
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// The connections that flags, segments files or usage counts go through.
+fn used_connections(root: &Value) -> Vec<&str> {
+    let flags = [
+        ["flags", "sources"],
+        ["flags", "segments"],
+        ["flagSets", "sources"],
+    ]
+    .into_iter()
+    .filter_map(|[block, key]| IgnoredKey::get(IgnoredKey::get(root, block)?, key)?.as_sequence())
+    .flatten();
+    let exporters = IgnoredKey::get(root, "exporters")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flatten()
+        .map(|(_, exporter)| exporter)
+        .filter(|exporter| !IgnoredKey::unserved_exporter(exporter));
+    flags
+        .chain(exporters)
+        .filter_map(|entry| IgnoredKey::get(entry, "connection")?.as_str())
+        .collect()
+}
+
+// A connection of a type with no adapter cannot be ignored when flags or usage counts need it: the relay would serve
+// without those flags, or lose the counts, while it reports ready.
+fn refuse_unusable(root: &Value) -> Result<(), ConfigError> {
+    let used = used_connections(root);
+    for (name, kind) in Connection::unusable(root) {
+        if used.contains(&name.as_str()) {
+            return Err(ConfigError::not_supported(format!(
+                "connections.{name}.type: {kind}"
+            )));
+        }
+    }
+    Ok(())
 }

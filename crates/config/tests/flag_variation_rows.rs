@@ -68,7 +68,7 @@ fn differs(row: &Value) -> bool {
 fn variation_rows_agree_with_the_go_relay() {
     let gaps: BTreeMap<String, String> = GAPS
         .lines()
-        .filter_map(|line| common::parse(line))
+        .filter_map(common::parse)
         .map(|row| {
             (
                 row.at("yaml").as_str().unwrap_or_default().to_owned(),

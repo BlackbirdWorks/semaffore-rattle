@@ -965,6 +965,13 @@ impl<'a> De for Reader<'a> {
         self.string()
     }
 
+    fn any_keyed<T>(self, read: impl FnOnce(Self) -> Result<T, ReadError>) -> Result<T, ReadError> {
+        let before = self.tree.any_keys.replace(true);
+        let out = read(self);
+        self.tree.any_keys.set(before);
+        out
+    }
+
     fn ignored(self) {
         self.tree.note_unknown();
     }
@@ -1043,17 +1050,6 @@ impl<'a> Reader<'a> {
                 Err(ReadError::expected(expected))
             }
         }
-    }
-
-    /// Read any free value, from here, with the keys of any scalar type.
-    pub(crate) fn with_any_keys<T>(
-        self,
-        read: impl FnOnce(Self) -> Result<T, ReadError>,
-    ) -> Result<T, ReadError> {
-        let before = self.tree.any_keys.replace(true);
-        let out = read(self);
-        self.tree.any_keys.set(before);
-        out
     }
 }
 

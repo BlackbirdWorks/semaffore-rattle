@@ -133,6 +133,18 @@ impl From<&str> for Value {
 #[derive(Debug, Clone, Default)]
 pub struct Mapping(Vec<(String, Value)>);
 
+impl From<Vec<(String, Value)>> for Mapping {
+    /// The entries in their order; of two entries with one key the last wins.
+    fn from(entries: Vec<(String, Value)>) -> Self {
+        let mut held = Vec::<(String, Value)>::with_capacity(entries.len());
+        for (key, value) in entries {
+            held.retain(|(known, _)| *known != key);
+            held.push((key, value));
+        }
+        Self(held)
+    }
+}
+
 impl Mapping {
     /// A mapping of entries whose keys differ.
     pub(crate) const fn from_unique(entries: Vec<(String, Value)>) -> Self {
@@ -175,3 +187,15 @@ impl PartialEq for Mapping {
 }
 
 impl Eq for Mapping {}
+
+impl<'a> IntoIterator for &'a Mapping {
+    type Item = (&'a str, &'a Value);
+    type IntoIter = std::iter::Map<
+        std::slice::Iter<'a, (String, Value)>,
+        fn(&'a (String, Value)) -> (&'a str, &'a Value),
+    >;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter().map(|(key, value)| (key.as_str(), value))
+    }
+}

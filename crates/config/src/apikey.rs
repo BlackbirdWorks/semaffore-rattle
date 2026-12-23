@@ -3,6 +3,13 @@
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
+use crate::de::{strict_string, De, ReadError};
+
+/// A key is a YAML string: a number or a boolean is refused, as semaphore refuses it (`expected a string`).
+pub(crate) fn api_key<D: De>(node: D) -> Result<ApiKey, ReadError> {
+    strict_string(node).map(ApiKey)
+}
+
 /// A plain string API key. `Debug` and `Display` print a fixed placeholder, so a key cannot reach a log by accident.
 ///
 /// # Examples

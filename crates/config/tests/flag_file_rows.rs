@@ -73,7 +73,7 @@ fn differs(want: &Value, got: Option<&BTreeMap<String, Value>>) -> bool {
 fn flag_file_rows_agree_with_the_go_relay() {
     let gaps: BTreeMap<String, String> = GAPS
         .lines()
-        .filter_map(|line| common::parse(line))
+        .filter_map(common::parse)
         .map(|row| {
             (
                 row.at("yaml").as_str().unwrap_or_default().to_owned(),
@@ -93,7 +93,7 @@ fn flag_file_rows_agree_with_the_go_relay() {
         }
         let input = row.at("yaml").as_str().unwrap_or_default().to_owned();
         let got = read(&input);
-        let differs = differs(&row.at("want"), got.as_ref());
+        let differs = differs(row.at("want"), got.as_ref());
         match (differs, gaps.contains_key(&input)) {
             (true, false) => unexpected.push(format!(
                 "[{}] {input:?} go {} rust {got:?}",
@@ -120,10 +120,6 @@ fn flag_file_rows_agree_with_the_go_relay() {
 /// The two rows of the Go run that are too large for a fixture: a hundred thousand anchors and a 600 000 byte scalar are
 /// served by the Go relay, and so by this reader, which holds each file once.
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "reads files of hundreds of kilobytes, too slow for Miri; natively checked"
-)]
 fn large_flag_files_are_served_as_the_go_relay_serves_them() {
     let anchors = (0..100_000)
         .map(|n| format!("&a{n} 1"))
@@ -167,10 +163,6 @@ fn busy_flag(key: &str) -> String {
 /// debug build reads 8 MiB (above the old bound, which refused 6 MiB of this shape) to keep the test fast; a release
 /// build reads the whole 16 MiB.
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "reads a file of megabytes, too slow for Miri; natively checked"
-)]
 fn a_valid_flag_file_of_the_size_limit_is_read() {
     let limit = if cfg!(debug_assertions) {
         8 * 1024 * 1024

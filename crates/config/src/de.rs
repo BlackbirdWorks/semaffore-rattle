@@ -155,6 +155,10 @@ pub(crate) trait De: Copy {
     }
     /// The value of a key no field knows.
     fn ignored(self) {}
+    /// Read with every scalar taken for a key of a free value below this node.
+    fn any_keyed<T>(self, read: impl FnOnce(Self) -> Result<T, ReadError>) -> Result<T, ReadError> {
+        read(self)
+    }
     /// Refuse a block that `yaml.v3` does not decode.
     fn block(self) -> Result<(), ReadError> {
         Ok(())

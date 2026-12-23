@@ -1,33 +1,50 @@
 //! YAML document model of semaffore: the bootstrap file, flag set files, flag files and segments files of
 //! semaphore, read into typed structs. JSON and TOML forms are refused.
 
-// TODO: remove with the bootstrap slice, which uses the rest.
-#![allow(dead_code, unused_imports)]
-
 mod apikey;
 mod bootstrap;
+mod connection;
 mod date;
 mod de;
 mod error;
 mod flags;
+mod ignored;
+mod overrides;
+mod rules;
 mod scalar;
 mod segments;
+mod setfile;
 mod spanattr;
 mod value;
 
 pub use apikey::{constant_time_eq, ApiKey};
-pub use bootstrap::valid_name;
+pub use bootstrap::{
+    valid_name, AdminKey, Auth, Bootstrap, ChecksumMode, ConfigSync, Credentials, CredentialsKind,
+    DefaultFlagSet, Evaluation, EvaluationEndpoints, Exporter, ExporterKind, ExporterRetry,
+    FlagEntry, FlagSetSource, FlagSets, Listener, LogFormat, LogLevel, Logging, LruSettings,
+    Metrics, Normalize, Observability, OnExhausted, Ops, OverflowPolicy, Pipelining, Pprof,
+    Protocol, RedisFlagFile, Retry, Role, Sampler, Secret, SegmentResolver, SegmentTuning,
+    Segments, SelfSigned, Server, Shutdown, SpanAttributes, Startup, StoreRetry, StoreSentinel,
+    StoreTls, Timeouts, Tls, Tracing, ValkeyTimeouts, CONFIG_SYNC_WAIT,
+    DEFAULT_CONFIG_SYNC_MIN_INTERVAL, MIN_POLL_INTERVAL, VERSION,
+};
+pub use connection::{
+    semaphore_serves, Connection, FileConnection, S3Connection, Serves, ValkeyConnection,
+};
 pub use date::{parse_current_date_time, UtcTime};
 pub use error::{ConfigError, Location, ReadFault, YamlError};
 pub use flags::{
-    Experimentation, Flag, FlagSpanAttributes, Flags, OnError, ProgressiveRollout,
-    ProgressiveRolloutStep, Rule, ScheduledStep, UnknownKeys, Variations,
+    Experimentation, Flag, Flags, OnError, ProgressiveRollout, ProgressiveRolloutStep, Rule,
+    ScheduledStep, UnknownKeys, Variations,
 };
+pub use ignored::{IgnoredKey, Unread};
+pub use overrides::{Given, Overrides, DEFAULT_API_ADDRESS};
 pub use scalar::{ByteSize, DelayOrZero, Duration, ScalarError};
 pub use segments::{
     Layout, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError, SegmentVersion,
     SegmentsDocument,
 };
+pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile};
 pub use spanattr::{check_header_name, check_span_header, SpanHeaderError};
 pub use value::{Mapping, Number, Value};
 

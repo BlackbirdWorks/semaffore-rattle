@@ -3,7 +3,7 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
-pub use sr_json::{Map, Number, Value};
+pub use sr_json::{Map, Value};
 
 const NULL: Value = Value::Null;
 
@@ -103,4 +103,50 @@ pub fn sample<T>(rows: Vec<T>) -> Vec<T> {
 /// The JSON text of a value, for messages.
 pub fn show(value: &Value) -> String {
     sr_json::to_string(value)
+}
+
+/// A plain reading of the first document of a YAML text, for a test that sorts documents into kinds: a plain scalar that
+/// is an integer is a number, every other scalar a text; aliases are left out.
+pub fn yaml(text: &str) -> Option<sr_config::Value> {
+    use sr_config::Value as Doc;
+    let mut parser = sr_yaml::Parser::new(text.as_bytes()).ok()?;
+    let mut open: Vec<(bool, Vec<Doc>)> = Vec::new();
+    while let Some(marked) = parser.next_event().ok()? {
+        let done = match marked.event {
+            sr_yaml::Event::MappingStart { .. } => {
+                open.push((true, Vec::new()));
+                continue;
+            }
+            sr_yaml::Event::SequenceStart { .. } => {
+                open.push((false, Vec::new()));
+                continue;
+            }
+            sr_yaml::Event::MappingEnd | sr_yaml::Event::SequenceEnd => {
+                let (mapping, items) = open.pop()?;
+                if mapping {
+                    let entries: Vec<(String, Doc)> = items
+                        .chunks(2)
+                        .filter_map(|pair| {
+                            Some((pair.first()?.as_str()?.to_owned(), pair.get(1)?.clone()))
+                        })
+                        .collect();
+                    Doc::Mapping(entries.into())
+                } else {
+                    Doc::Sequence(items)
+                }
+            }
+            sr_yaml::Event::Scalar { value, style, .. } => value
+                .parse::<i64>()
+                .ok()
+                .filter(|_| style == sr_yaml::ScalarStyle::Plain)
+                .map_or(Doc::String(value), Doc::from),
+            sr_yaml::Event::Alias { .. } => Doc::Null,
+            _ => continue,
+        };
+        match open.last_mut() {
+            Some((_, items)) => items.push(done),
+            None => return Some(done),
+        }
+    }
+    None
 }

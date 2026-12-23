@@ -79,7 +79,7 @@ fn request_lines() {
             name: "h2 preface",
             input: b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n",
             want: H2Preface,
-            status: None,
+            status: Some(400),
         },
     ]);
 }

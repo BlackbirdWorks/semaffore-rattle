@@ -57,6 +57,29 @@ fn a_get_and_a_post_are_answered_with_date_and_length() {
     server.joined();
 }
 
+/// As the `http2` server of Go: no length for a status without a body, nor for an empty answer to `HEAD`.
+#[test]
+fn content_length_is_sent_where_net_http_sends_it() {
+    let cases = [
+        ("no content", "GET", "/no-content", "204", None),
+        ("not modified", "GET", "/not-modified", "304", None),
+        ("empty", "GET", "/empty", "200", Some("0")),
+        ("head", "HEAD", "/", "200", Some("2")),
+        ("empty head", "HEAD", "/empty", "200", None),
+        ("head of no content", "HEAD", "/no-content", "204", None),
+    ];
+    let server = Running::start(api());
+    let mut client = server.h2();
+    for (stream, (name, method, path, status, length)) in (1_u32..).step_by(2).zip(cases) {
+        client.request(stream, method, path, true);
+        let answer = client.answers(1).remove(&stream).unwrap();
+        let got = answer.headers.get("content-length").map(String::as_str);
+        assert_eq!((answer.status.as_str(), got), (status, length), "{name}");
+    }
+    drop(client);
+    server.joined();
+}
+
 #[test]
 fn a_body_larger_than_the_window_goes_both_ways() {
     let server = Running::start(api());
@@ -473,6 +496,36 @@ fn a_listener_with_h2c_still_answers_http1() {
         client.send(&request[..1]);
         client.send(&request[1..]);
         assert!(client.rest().ends_with(b"ok"));
+    }
+    server.joined();
+}
+
+/// As `net/http`: only the whole preface is HTTP/2; anything else is read as HTTP/1.1.
+#[test]
+fn a_wrong_preface_is_read_as_http1() {
+    let cases: [(&str, &[u8], &str); 3] = [
+        (
+            "wrong from the fifth byte",
+            b"PRI * HTTP/1.9\r\nhost: x\r\n\r\n",
+            "HTTP/1.1 400 Bad Request\r\n",
+        ),
+        (
+            "wrong after the request line",
+            b"PRI * HTTP/2.0\r\n\r\nXX\r\n\r\n",
+            "HTTP/1.1 400 Bad Request\r\n",
+        ),
+        (
+            "an HTTP/1.1 method",
+            b"PRI / HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n",
+        ),
+    ];
+    let server = Running::start(api());
+    for (name, request, want) in cases {
+        let mut client = server.client();
+        client.send(request);
+        let rest = String::from_utf8_lossy(&client.rest()).into_owned();
+        assert!(rest.starts_with(want), "{name}: {rest:?}");
     }
     server.joined();
 }

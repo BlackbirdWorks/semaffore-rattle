@@ -40,6 +40,8 @@ impl Service for Routes {
                 "/stuck" => std::future::pending().await,
                 "/words" => answer.body = WORDS.to_vec(),
                 "/empty" => answer.status = 200,
+                "/no-content" => answer.status = 204,
+                "/not-modified" => answer.status = 304,
                 "/peer" => {
                     answer.body = format!("{} {}", request.head.peer.ip(), request.head.no_delay)
                         .into_bytes();

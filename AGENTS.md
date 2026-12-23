@@ -125,6 +125,10 @@ These cannot be closed in Rattle today.
 16. The `date` header is formatted per response (hyper caches it per second).
 17. While a request is answered at most 64 KiB of pipelined bytes are read ahead (hyper reads up to its head cap).
 18. Log targets of the segment lines are `semaffore_core::segments`, not the submodule that wrote them.
+19. Follows Go, differs from semaffore: a cleartext connection is HTTP/2 only with the whole preface (else HTTP/1.1), and
+    the preface on an HTTP/1.1 connection is answered `400`.
+20. Follows Go, differs from semaffore: HTTP/2 answers `204`, `304` and an empty answer to `HEAD` carry no
+    `content-length`.
 
 Anything else found during the port is stopped and reported, not added here silently.
 

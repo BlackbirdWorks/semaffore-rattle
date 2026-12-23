@@ -82,7 +82,7 @@ fn a_refusal_leaves_the_body_unread_and_closes() {
 }
 
 #[test]
-fn what_is_no_request_is_answered_as_hyper_does() {
+fn what_is_no_request_is_refused() {
     let cases: [(&str, Vec<u8>, &str); 3] = [
         (
             "bad line",
@@ -94,7 +94,11 @@ fn what_is_no_request_is_answered_as_hyper_does() {
             format!("GET / HTTP/1.1\r\n{}\r\n", "a: b\r\n".repeat(501)).into_bytes(),
             "HTTP/1.1 431 Request Header Fields Too Large\r\n",
         ),
-        ("h2 preface", b"PRI * HTTP/2.0\r\n\r\n".to_vec(), ""),
+        (
+            "h2 preface",
+            b"PRI * HTTP/2.0\r\n\r\n".to_vec(),
+            "HTTP/1.1 400 Bad Request\r\n",
+        ),
     ];
     let server = Running::start(api());
     for (name, request, want) in cases {

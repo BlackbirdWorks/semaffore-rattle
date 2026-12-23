@@ -73,10 +73,11 @@ impl ParseError {
             | Self::ChunkExtensionsTooLong
             | Self::TrailersTooLarge
             | Self::Trailer
-            | Self::BodyTooLarge => Some(400),
+            | Self::BodyTooLarge
+            | Self::H2Preface => Some(400),
             Self::UriTooLong => Some(414),
             Self::TooManyHeaders | Self::HeadTooLarge | Self::ContentLengthTooLarge => Some(431),
-            Self::H2Preface | Self::Status | Self::TooManyInterim | Self::Incomplete => None,
+            Self::Status | Self::TooManyInterim | Self::Incomplete => None,
         }
     }
 }

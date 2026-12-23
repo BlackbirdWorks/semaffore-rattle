@@ -40,8 +40,8 @@ const MAX_PENDING_HANDSHAKES: usize = 1024;
 /// The age from which a handshake gives way to a connection that waits for its place.
 const HANDSHAKE_GRACE: Duration = Duration::from_secs(3);
 const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
-/// The octets of the HTTP/2 preface that tell it from an HTTP/1.1 request.
-const PREFACE_TELLS: usize = 4;
+/// As `net/http`: only the whole preface makes a cleartext connection HTTP/2.
+const PREFACE_TELLS: usize = PREFACE.len();
 
 /// The time limits of one listener.
 #[derive(Debug, Clone, Copy)]

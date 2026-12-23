@@ -134,6 +134,29 @@ fn too_many_values(head: &RequestHead) -> bool {
     fields > MAX_HEADER_VALUES || announced > MAX_HEADER_VALUES
 }
 
+/// The headers with a length where the `http2` server of Go gives one: not for a status that has no body, and not for
+/// a `HEAD` answer of which nothing is known. A route names the place of the length among its headers.
+fn sized(mut headers: HeaderMap, status: u16, head_only: bool, body: &[u8]) -> HeaderMap {
+    if !matches!(status, 100..=199 | 204 | 304) && !(head_only && body.is_empty()) {
+        if !headers.contains("content-length") {
+            // digits are always taken
+            let _ = headers.append("content-length", body.len().to_string());
+        }
+        return headers;
+    }
+    if !headers.contains("content-length") {
+        return headers;
+    }
+    let mut bare = HeaderMap::new();
+    for (name, value) in headers.iter() {
+        if !name.eq_ignore_ascii_case("content-length") {
+            // taken once already
+            let _ = bare.append(name, value);
+        }
+    }
+    bare
+}
+
 fn headers_refused() -> Response {
     let mut headers = HeaderMap::new();
     // a fixed name and value are always taken
@@ -267,13 +290,14 @@ impl Driver<'_> {
         let Some(stream) = self.streams.get_mut(&id) else {
             return;
         };
-        let mut headers = response.headers;
-        // the service gives no date, and both values are always taken
+        let mut headers = sized(
+            response.headers,
+            response.status,
+            stream.head_only,
+            &response.body,
+        );
+        // the service gives no date, and the value is always taken
         let _ = headers.append("date", http_date());
-        // a route names the place of the length among its headers
-        if !headers.contains("content-length") {
-            let _ = headers.append("content-length", response.body.len().to_string());
-        }
         let done = stream.head_only || response.body.is_empty();
         stream.answer = if done {
             Answer::Ending

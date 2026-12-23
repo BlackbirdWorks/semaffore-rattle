@@ -1,0 +1,456 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sr_rt",
+    const_eval = True,
+    crate_edition = "2021",
+    deps = [
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_library(
+    name = "rt_blocking_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/blocking.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/blocking.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "blocking_test",
+    crate = ":rt_blocking_it",
+)
+
+rattle_library(
+    name = "rt_churn_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/churn.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/churn.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "churn_test",
+    crate = ":rt_churn_it",
+)
+
+rattle_library(
+    name = "rt_files_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/files.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/files.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "files_test",
+    crate = ":rt_files_it",
+)
+
+rattle_library(
+    name = "rt_future_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/future.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/future.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "future_test",
+    crate = ":rt_future_it",
+)
+
+rattle_library(
+    name = "rt_join_set_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/join_set.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/join_set.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "join_set_test",
+    crate = ":rt_join_set_it",
+)
+
+rattle_library(
+    name = "rt_leaks_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/leaks.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/leaks.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "leaks_test",
+    crate = ":rt_leaks_it",
+)
+
+rattle_library(
+    name = "rt_leaks_io_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/leaks_io.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/leaks_io.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "leaks_io_test",
+    crate = ":rt_leaks_io_it",
+)
+
+rattle_library(
+    name = "rt_mpsc_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/mpsc.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/mpsc.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "mpsc_test",
+    crate = ":rt_mpsc_it",
+)
+
+rattle_library(
+    name = "rt_mutex_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/mutex.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/mutex.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "mutex_test",
+    crate = ":rt_mutex_it",
+)
+
+# Manual: Rattle's typing step refuses this file's build without its tests (a compiler bug: `run`'s closure or a future
+# that no caller makes). `net_test` builds and proves the same sources with their tests.
+rattle_library(
+    name = "rt_net_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/net.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/net.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "net_test",
+    crate = ":rt_net_it",
+)
+
+rattle_library(
+    name = "rt_notify_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/notify.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/notify.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "notify_test",
+    crate = ":rt_notify_it",
+)
+
+rattle_library(
+    name = "rt_oneshot_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/oneshot.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/oneshot.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "oneshot_test",
+    crate = ":rt_oneshot_it",
+)
+
+rattle_library(
+    name = "rt_parity_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/parity.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/parity.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "parity_test",
+    crate = ":rt_parity_it",
+)
+
+rattle_library(
+    name = "rt_runtime_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/runtime.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/runtime.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "runtime_test",
+    crate = ":rt_runtime_it",
+)
+
+rattle_library(
+    name = "rt_semaphore_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/semaphore.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/semaphore.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "semaphore_test",
+    crate = ":rt_semaphore_it",
+)
+
+# tests/signal.rs runs under cargo only: it sends itself a signal with std::process::Command, which Rattle's std lacks.
+
+rattle_library(
+    name = "rt_stress_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/stress.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/stress.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "stress_test",
+    crate = ":rt_stress_it",
+)
+
+rattle_library(
+    name = "rt_text_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/text.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/text.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "text_test",
+    crate = ":rt_text_it",
+)
+
+rattle_library(
+    name = "rt_threads_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/threads.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/threads.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "threads_test",
+    crate = ":rt_threads_it",
+)
+
+rattle_library(
+    name = "rt_time_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/time.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/time.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "time_test",
+    crate = ":rt_time_it",
+)
+
+rattle_library(
+    name = "rt_watch_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/watch.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/watch.rs",
+    deps = [
+        ":sr_rt",
+        "//lib/sys:sr_sys",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "watch_test",
+    crate = ":rt_watch_it",
+)

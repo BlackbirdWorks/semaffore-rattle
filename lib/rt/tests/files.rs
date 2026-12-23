@@ -7,6 +7,8 @@ use sr_rt::{block_on, fs, Runtime};
 #[test]
 fn files_round_trip() {
     let root = std::env::temp_dir().join(format!("sr-rt-files-{}", std::process::id()));
+    // A test that panics under Rattle aborts and leaves its directory, and a sandbox gives process ids again.
+    let _ = std::fs::remove_dir_all(&root);
     let runtime = Runtime::new(2).unwrap();
     let handle = runtime.handle();
     block_on(async {

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sr_resp::{Decoder, Limits, ServerError, Value};
 use sr_rt::net::{lookup_host, TcpStream};
-use sr_rt::{mpsc, oneshot, watch, BoxFuture, Handle, JoinHandle, Notify, Race2, Race3};
+use sr_rt::{mpsc, oneshot, watch, Handle, JoinHandle, Notify, Race2};
 use sr_rt::{OwnedPermit, Semaphore, Timer};
 use sr_tls::{ClientTls, RustlsClient};
 
@@ -58,7 +58,7 @@ pub struct Settings {
     pub replica: bool,
     /// The bound of the dial and the handshake.
     pub connect_timeout: Duration,
-    /// The bound of one call, and of a reply that is awaited.
+    /// The bound of one call; a later reply is read and discarded.
     pub io_timeout: Duration,
 }
 
@@ -107,8 +107,6 @@ struct Shared {
     in_flight: Mutex<InFlight>,
     /// Set once, when the connection has failed.
     broken: watch::Sender<bool>,
-    /// A request entered an empty queue of the reader.
-    written: Notify,
     /// The TLS session owes bytes that only the writer may send.
     owes: Notify,
 }
@@ -185,17 +183,11 @@ impl Connection {
             transport,
             in_flight: Mutex::new(InFlight::default()),
             broken: watch::channel(false).0,
-            written: Notify::new(),
             owes: Notify::new(),
         });
         let (queue, jobs) = mpsc::channel(IN_FLIGHT);
         let writer = handle.spawn(write(Arc::clone(&shared), jobs));
-        let reader = handle.spawn(read(
-            Arc::clone(&shared),
-            decoder,
-            Arc::clone(&timer),
-            settings.io_timeout,
-        ));
+        let reader = handle.spawn(read(Arc::clone(&shared), decoder));
         Ok(Self {
             shared,
             queue,
@@ -416,7 +408,6 @@ async fn write(shared: Arc<Shared>, mut jobs: mpsc::Receiver<Job>) {
                     _slot: slot,
                 });
             }
-            shared.written.notify_one();
             if let Err(error) = shared.transport.send(&job.bytes).await {
                 return error;
             }
@@ -427,14 +418,13 @@ async fn write(shared: Arc<Shared>, mut jobs: mpsc::Receiver<Job>) {
     }
 }
 
-/// Gives the replies that are complete to their requests. True when one request was completed.
-fn deliver(shared: &Shared, decoder: &mut Decoder) -> Result<bool, ClientError> {
-    let mut completed = false;
+/// Gives the replies that are complete to their requests.
+fn deliver(shared: &Shared, decoder: &mut Decoder) -> Result<(), ClientError> {
     loop {
         let value = match decoder.next_value() {
             Ok(Some(Value::Push(_))) => continue,
             Ok(Some(value)) => value,
-            Ok(None) => return Ok(completed),
+            Ok(None) => return Ok(()),
             Err(error) => return Err(ClientError::Malformed(Some(error))),
         };
         let done = {
@@ -450,59 +440,29 @@ fn deliver(shared: &Shared, decoder: &mut Decoder) -> Result<bool, ClientError> 
             }
         };
         if let Some(done) = done {
-            completed = true;
             // a caller that gave up no longer listens: its replies end here
             drop(done.answer.send(Ok(done.got)));
         }
     }
 }
 
-/// The reader task. It reads also while nothing is in flight, so that a close is seen at once, and fails the connection
-/// when the oldest request has waited for the I/O timeout.
-async fn read(
-    shared: Arc<Shared>,
-    mut decoder: Decoder,
-    timer: Arc<dyn Timer>,
-    io_timeout: Duration,
-) {
+/// The reader task. It reads also while nothing is in flight, so that a close is seen at once. A reply that is late
+/// fails nothing: as GLIDE, only its caller times out, and the adapter replaces a connection that stays silent.
+async fn read(shared: Arc<Shared>, mut decoder: Decoder) {
     let mut buffer = vec![0_u8; 16 * 1024];
-    let mut stall: Option<BoxFuture<()>> = None;
     let error = loop {
-        if shared.in_flight().pending.is_empty() {
-            stall = None;
-        } else if stall.is_none() {
-            stall = Some(sr_rt::sleep(&*timer, io_timeout));
-        }
-        let stalled = async {
-            match stall.as_mut() {
-                Some(sleep) => sleep.await,
-                None => std::future::pending().await,
-            }
+        let length = match shared.transport.receive(&mut buffer).await {
+            Ok(length) => length,
+            Err(error) => break error,
         };
-        let event = sr_rt::race3(
-            shared.transport.receive(&mut buffer),
-            shared.written.notified(),
-            stalled,
-        )
-        .await;
-        match event {
-            Race3::First(Err(error)) => break error,
-            Race3::First(Ok(length)) => {
-                let wire = buffer.get(..length).unwrap_or_default();
-                match shared.transport.open(wire, &mut decoder) {
-                    Ok(true) => shared.owes.notify_one(),
-                    Ok(false) => {}
-                    Err(error) => break error,
-                }
-                match deliver(&shared, &mut decoder) {
-                    // the next request in line has its own time
-                    Ok(true) => stall = None,
-                    Ok(false) => {}
-                    Err(error) => break error,
-                }
-            }
-            Race3::Second(()) => {}
-            Race3::Third(()) => break ClientError::Timeout,
+        let wire = buffer.get(..length).unwrap_or_default();
+        match shared.transport.open(wire, &mut decoder) {
+            Ok(true) => shared.owes.notify_one(),
+            Ok(false) => {}
+            Err(error) => break error,
+        }
+        if let Err(error) = deliver(&shared, &mut decoder) {
+            break error;
         }
     };
     shared.fail(&error);

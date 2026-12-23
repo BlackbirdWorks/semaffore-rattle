@@ -8,6 +8,7 @@
 
 mod support;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -295,34 +296,85 @@ fn a_reply_that_is_no_protocol_fails_the_connection_as_malformed() {
     });
 }
 
+// GLIDE times out the one request: the connection stays, and the late reply is read and discarded.
 #[test]
-fn a_silent_server_times_the_call_out_and_fails_the_connection() {
+fn a_stalled_reply_times_out_its_request_only() {
+    run(|handle| async move {
+        let gate = Arc::new(Semaphore::new(0));
+        let held = Arc::clone(&gate);
+        let fake = Fake::start(&handle, move |_, words| match words {
+            [name, key] if name == "GET" && key == "slow" => {
+                Act::Wait(Arc::clone(&held), bulk("slow").into_bytes())
+            }
+            _ => usual(words),
+        });
+        let (connection, timer) = open(&handle, &settings(&fake)).await;
+        let (slow, next) = (get("slow"), get("next"));
+        let start_next = AtomicBool::new(false);
+        let gave_up = AtomicBool::new(false);
+        let (first, (second, ())) = sr_rt::join2(
+            async {
+                let result = connection.send(&slow).await;
+                gave_up.store(true, Ordering::SeqCst);
+                result
+            },
+            sr_rt::join2(
+                async {
+                    until("the second call may start", || {
+                        start_next.load(Ordering::SeqCst)
+                    })
+                    .await;
+                    connection.send(&next).await
+                },
+                async {
+                    until("the slow get arrived", || {
+                        fake.log.words().iter().any(|c| c == "GET slow")
+                    })
+                    .await;
+                    until("the first bound", || timer.sleepers() >= 1).await;
+                    timer.advance(Duration::from_millis(500));
+                    let before = timer.sleepers();
+                    start_next.store(true, Ordering::SeqCst);
+                    until("the second bound", || timer.sleepers() > before).await;
+                    timer.advance(Duration::from_millis(500));
+                    until("the first call gave up", || gave_up.load(Ordering::SeqCst)).await;
+                    // the reply of the first call is late, not lost
+                    gate.add_permits(1);
+                },
+            ),
+        )
+        .await;
+        assert_eq!(first, Err(ClientError::Timeout));
+        assert_eq!(second, Ok(vec![Value::Bulk(b"next".to_vec())]));
+        assert!(!connection.is_broken());
+        assert_eq!((fake.log.accepted(), fake.log.closed()), (1, 0));
+        connection.close().await;
+        fake.stop().await;
+    });
+}
+
+#[test]
+fn a_server_that_never_answers_times_every_call_out() {
     run(|handle| async move {
         let fake = Fake::start(&handle, |_, words| match words[0].as_str() {
             "GET" => Act::Mute,
             _ => usual(words),
         });
         let (connection, timer) = open(&handle, &settings(&fake)).await;
-        let pipeline = get("k");
-        let (result, ()) = sr_rt::join2(connection.send(&pipeline), async {
-            until("the get arrived", || {
-                fake.log.words().iter().any(|c| c == "GET k")
+        for turn in 1..=3 {
+            let pipeline = get("k");
+            let (result, ()) = sr_rt::join2(connection.send(&pipeline), async {
+                until("the get arrived", || {
+                    fake.log.words().iter().filter(|c| *c == "GET k").count() == turn
+                })
+                .await;
+                until("the bound", || timer.sleepers() >= 1).await;
+                timer.advance(Duration::from_secs(1));
             })
             .await;
-            // the caller's bound and the stall watch of the reader
-            until("both waits", || timer.sleepers() >= 2).await;
-            timer.advance(Duration::from_secs(1));
-        })
-        .await;
-        assert!(
-            matches!(
-                result,
-                Err(ClientError::Timeout | ClientError::Connection(_))
-            ),
-            "{result:?}"
-        );
-        connection.broken().await;
-        until("the server saw the close", || fake.log.closed() == 1).await;
+            assert_eq!(result, Err(ClientError::Timeout), "turn {turn}");
+        }
+        assert!(!connection.is_broken());
         connection.close().await;
         fake.stop().await;
     });

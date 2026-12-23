@@ -1,7 +1,7 @@
 use crate::SignError;
 
 /// An access key, its secret and the token of a session. `Debug` shows none of them.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Credentials {
     access_key_id: String,
     secret: String,

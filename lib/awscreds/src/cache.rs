@@ -1,7 +1,7 @@
 //! The chain of sources, and the cache in front of one.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as Lock, PoisonError};
 use std::time::Duration;
 
 use sr_rt::{timeout, Mutex};
@@ -54,6 +54,8 @@ pub struct Cached {
     source: Arc<dyn Provide>,
     context: Context,
     entry: Mutex<Option<Entry>>,
+    /// The keys last called expired: not given again, loaded anew instead.
+    rejected: Lock<Option<sr_sigv4::Credentials>>,
 }
 
 impl Cached {
@@ -64,6 +66,7 @@ impl Cached {
             source,
             context,
             entry: Mutex::new(None),
+            rejected: Lock::new(None),
         }
     }
 
@@ -79,12 +82,23 @@ impl Cached {
 }
 
 impl Provide for Cached {
+    fn invalidate(&self, rejected: &Credentials) {
+        *self.rejected.lock().unwrap_or_else(PoisonError::into_inner) = Some(rejected.keys.clone());
+    }
+
     fn load(&self) -> ProvideFuture<'_> {
         Box::pin(async move {
             // held over the load: that is what makes it one load
             let mut entry = self.entry.lock().await;
             if let Some(kept) = entry.as_ref() {
-                if self.context.clock.now() < kept.refresh_at {
+                let rejected = self
+                    .rejected
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                if rejected.as_ref() != Some(&kept.credentials.keys)
+                    && self.context.clock.now() < kept.refresh_at
+                {
                     return Ok(kept.credentials.clone());
                 }
             }

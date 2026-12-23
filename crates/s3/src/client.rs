@@ -1,14 +1,15 @@
 //! One S3 operation: the address, the signature and the attempts, as the AWS SDK for Rust does them.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use sr_awscreds::{Context, Provide};
+use sr_awscreds::{Context, Credentials, Provide};
 use sr_config::S3Connection;
 use sr_httpclient::{Cause, Config, HttpError, HttpRequest, HttpResponse, Method, Url};
 use sr_rt::sleep;
 use sr_sigv4::{sign, Payload, Request, Scope};
+use sr_time::Timestamp;
 use sr_xml::Element;
 
 /// Default connect timeout (semaphore `DefaultConnectTimeout`).
@@ -42,7 +43,22 @@ const THROTTLING_CODES: [&str; 14] = [
     "PriorRequestNotComplete",
     "EC2ThrottledException",
 ];
-const TRANSIENT_CODES: [&str; 2] = ["RequestTimeout", "RequestTimeoutException"];
+/// `InternalError` is added by the S3 operations.
+const TRANSIENT_CODES: [&str; 3] = ["RequestTimeout", "RequestTimeoutException", "InternalError"];
+/// The service no longer takes the keys: asked again with new ones (behaviour version 2026-12-14).
+const EXPIRED_CODES: [&str; 2] = ["ExpiredToken", "ExpiredTokenException"];
+/// What a clock that is off may be answered with (`aws-runtime` `service_clock_skew.rs`).
+const SKEW_CODES: [&str; 5] = [
+    "InvalidSignatureException",
+    "SignatureDoesNotMatch",
+    "AuthFailure",
+    "RequestTimeTooSkewed",
+    "AccessDeniedException",
+];
+/// A skew up to this is not worth a retry.
+const SKEW_THRESHOLD: i64 = 4 * 60 * 1000;
+/// A slower exchange says nothing sure about the clock.
+const SKEW_TRUSTED: Duration = Duration::from_secs(15 * 60);
 
 /// The settings of the HTTP client that serves `connection`.
 #[must_use]
@@ -102,16 +118,22 @@ impl Address {
     }
 }
 
-/// Whether the bucket can be a part of a host name. Dots would break the certificate of an `https` host.
+/// Whether the bucket can be a part of a host name (`is_virtual_hostable_s3_bucket`). Dots would break the
+/// certificate of an `https` host; over `http` every part between them is a label of its own.
 fn hostable(bucket: &str, dots: bool) -> bool {
+    if dots {
+        bucket.split('.').all(label)
+    } else {
+        !bucket.contains('.') && label(bucket)
+    }
+}
+
+fn label(part: &str) -> bool {
     let ends = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
-    (3..=63).contains(&bucket.len())
-        && bucket
-            .bytes()
-            .all(|byte| ends(byte) || byte == b'-' || (dots && byte == b'.'))
-        && bucket.bytes().next().is_some_and(ends)
-        && bucket.bytes().last().is_some_and(ends)
-        && bucket.parse::<std::net::Ipv4Addr>().is_err()
+    (3..=63).contains(&part.len())
+        && part.bytes().all(|byte| ends(byte) || byte == b'-')
+        && part.bytes().next().is_some_and(ends)
+        && part.bytes().last().is_some_and(ends)
 }
 
 /// Why an operation has no answer of success.
@@ -138,6 +160,8 @@ pub(crate) struct Client {
     pub(crate) request_timeout: Duration,
     pub(crate) quota: Mutex<u32>,
     pub(crate) requests: AtomicU64,
+    /// Milliseconds the service's clock was ahead of ours at its last answer.
+    pub(crate) skew: AtomicI64,
 }
 
 impl Client {
@@ -153,14 +177,20 @@ impl Client {
         let mut attempt = 1_u32;
         let mut spent = 0_u32;
         loop {
-            let sent = self.attempt(key, query, checksum_mode, max_body).await?;
+            let (sent, used, skewed) = self.attempt(key, query, checksum_mode, max_body).await?;
             let (failure, retry, retry_after) = match sent {
                 Ok(answer) if (200..300).contains(&answer.status) => {
                     // what the retries of this operation took is given back; a first success earns one
                     self.refund(spent.max(u32::from(attempt == 1)));
                     return Ok(answer);
                 }
-                Ok(answer) => judge_answer(&answer),
+                Ok(answer) => {
+                    let judged = judge_answer(&answer, skewed);
+                    if expired(&judged.0) {
+                        self.credentials.invalidate(&used);
+                    }
+                    judged
+                }
                 Err(error) => judge_error(&error, key.is_empty()),
             };
             let (cost, first) = match retry {
@@ -212,14 +242,54 @@ impl Client {
         Mutex::new(QUOTA)
     }
 
-    /// The outer error ends the operation at once; the inner result is that of the exchange.
+    /// The time to sign with: ours, moved by the skew the service last showed.
+    fn signing_time(&self) -> Timestamp {
+        let now = self.context.clock.now();
+        let skew = self.skew.load(Ordering::Acquire);
+        let span = Duration::from_millis(skew.unsigned_abs());
+        if skew < 0 {
+            now.checked_sub(span)
+        } else {
+            now.checked_add(span)
+        }
+        .unwrap_or(now)
+    }
+
+    /// Keeps the skew the `Date` of `answer` shows, and says whether it is large. A cached answer (`Age`) and a slow
+    /// one tell nothing.
+    fn measure(&self, answer: &HttpResponse, sent: Instant) -> bool {
+        if answer.headers.get("age").is_some()
+            || self.context.timer.now().saturating_duration_since(sent) > SKEW_TRUSTED
+        {
+            return false;
+        }
+        let Some(date) = answer
+            .headers
+            .get("date")
+            .and_then(|date| std::str::from_utf8(date).ok())
+            .and_then(|date| Timestamp::parse_http_date(date).ok())
+        else {
+            return false;
+        };
+        let nanos = date
+            .unix_nanos()
+            .saturating_sub(self.context.clock.now().unix_nanos());
+        let Ok(millis) = i64::try_from(nanos / 1_000_000) else {
+            return false;
+        };
+        self.skew.store(millis, Ordering::Release);
+        millis.saturating_abs() > SKEW_THRESHOLD
+    }
+
+    /// The outer error ends the operation at once; the inner result is that of the exchange, with the keys that
+    /// signed it and whether its answer showed a large skew.
     async fn attempt(
         &self,
         key: &str,
         query: &[(&str, &str)],
         checksum_mode: bool,
         max_body: u64,
-    ) -> Result<Result<HttpResponse, HttpError>, Failure> {
+    ) -> Result<(Result<HttpResponse, HttpError>, Credentials, bool), Failure> {
         // as the SDK: credentials that cannot be had are a failed dispatch
         let credentials = self
             .credentials
@@ -232,7 +302,9 @@ impl Client {
         self.requests.fetch_add(1, Ordering::AcqRel);
         let now = self.context.timer.now();
         let deadline = now.checked_add(self.request_timeout).unwrap_or(now);
-        Ok(self.context.http.send(request, deadline).await)
+        let sent = self.context.http.send(request, deadline).await;
+        let skewed = sent.as_ref().is_ok_and(|answer| self.measure(answer, now));
+        Ok((sent, credentials, skewed))
     }
 
     fn request(
@@ -257,7 +329,7 @@ impl Client {
                 region: &self.context.region,
                 service: "s3",
             },
-            self.context.clock.now(),
+            self.signing_time(),
             &Request {
                 method: "GET",
                 path: &path,
@@ -287,14 +359,22 @@ impl Client {
     }
 }
 
-fn judge_answer(answer: &HttpResponse) -> (Failure, Retry, Option<Duration>) {
+fn expired(failure: &Failure) -> bool {
+    matches!(failure, Failure::Answer(_, Some(code)) if EXPIRED_CODES.contains(&code.as_str()))
+}
+
+fn judge_answer(answer: &HttpResponse, skewed: bool) -> (Failure, Retry, Option<Duration>) {
     let code = Element::parse(&answer.body, answer.body.len())
         .ok()
         .and_then(|root| root.child_text("Code").map(str::to_owned));
     let named = |codes: &[&str]| code.as_deref().is_some_and(|code| codes.contains(&code));
     let retry = if named(&THROTTLING_CODES) {
         Retry::Throttled
-    } else if named(&TRANSIENT_CODES) || matches!(answer.status, 500 | 502 | 503 | 504) {
+    } else if named(&TRANSIENT_CODES) || named(&EXPIRED_CODES) || (skewed && named(&SKEW_CODES)) {
+        Retry::Transient
+    } else if answer.status == 429 {
+        Retry::Throttled
+    } else if matches!(answer.status, 500 | 502 | 503 | 504) {
         Retry::Transient
     } else {
         Retry::No

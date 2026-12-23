@@ -51,6 +51,11 @@ pub trait Provide: Send + Sync {
     /// # Errors
     /// [`CredsError::NotConfigured`] if the source is not set up; any other error stops a chain.
     fn load(&self) -> ProvideFuture<'_>;
+
+    /// The service called `rejected` expired: what is kept of them is not given again.
+    fn invalidate(&self, rejected: &Credentials) {
+        let _ = rejected;
+    }
 }
 
 /// Environment variables.

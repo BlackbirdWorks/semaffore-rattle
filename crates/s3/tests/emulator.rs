@@ -150,7 +150,8 @@ fn the_s3_source_passes_the_source_rows() {
     admin.settled();
 }
 
-/// Keys that XML or a query string cannot carry plainly come back as they were written.
+/// Keys that XML or a query string escape come back as they were written. A control character is left out: S3 sends it
+/// as a reference, which no XML reader takes, and gopherstack sends `U+FFFD` in its place.
 #[test]
 fn a_key_with_odd_characters_is_listed_and_read() {
     let Some(address) = emulator() else { return };
@@ -161,7 +162,6 @@ fn a_key_with_odd_characters_is_listed_and_read() {
         ("a percent", "odd/100%.yaml"),
         ("markup", "odd/<&>.yaml"),
         ("not ascii", "odd/é€.yaml"),
-        ("a control character", "odd/a\u{1}b.yaml"),
         ("a line break", "odd/a\nb.yaml"),
         ("query marks", "odd/a?b=c#d.yaml"),
     ];

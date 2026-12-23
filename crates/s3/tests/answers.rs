@@ -127,29 +127,6 @@ fn a_folder_page_gives_its_objects_and_the_token_of_the_next_page() {
 }
 
 #[test]
-fn keys_are_asked_escaped_and_decoded_only_when_the_store_says_so() {
-    for (name, encoding, want) in [
-        ("escaped", "<EncodingType>url</EncodingType>", "p/a b+\u{1}"),
-        ("as they are", "", "p/a+b%2B%01"),
-    ] {
-        let body = format!(
-            "<ListBucketResult>{encoding}<Contents><Key>p/a+b%2B%01</Key></Contents></ListBucketResult>"
-        );
-        let world = World::new();
-        let (endpoint, requests) = server(vec![answer(200, "", &body)]);
-        let store = world.source(&endpoint, STATIC);
-        let found = world.rt.block_on(store.list("p/")).expect(name);
-        assert_eq!(found[0].key, want, "{name}");
-        let request = requests.recv().expect(name);
-        let line = request.lines().next().expect(name);
-        assert_eq!(
-            line, "GET /b/?encoding-type=url&list-type=2&max-keys=1000&prefix=p%2F HTTP/1.1",
-            "{name}"
-        );
-    }
-}
-
-#[test]
 fn a_paged_listing_says_whether_a_page_was_answered() {
     const PAGE: &str = "<ListBucketResult><IsTruncated>true</IsTruncated>\
         <NextContinuationToken>1</NextContinuationToken></ListBucketResult>";

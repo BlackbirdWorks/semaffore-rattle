@@ -112,8 +112,15 @@ fn the_bucket_goes_into_the_host_where_the_sdk_puts_it() {
             "an endpoint",
             Some("http://store:9000"),
             false,
+            "abc.def",
+            "http://abc.def.store:9000",
+        ),
+        (
+            "a short part between dots",
+            Some("http://store:9000"),
+            false,
             "a.bc",
-            "http://a.bc.store:9000",
+            "http://store:9000",
         ),
         (
             "an address",

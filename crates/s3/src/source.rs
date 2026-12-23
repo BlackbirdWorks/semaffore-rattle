@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -16,7 +16,6 @@ use sr_core::source::{
     BoxFuture, FolderPage, Object, ObjectInfo, Source, SourceError, Version, MAX_OBJECT_BYTES,
 };
 use sr_core::trace::{Attr, Child, PassTrace, SpanKind};
-use sr_http1::query_unescape;
 use sr_rt::Handle;
 use sr_time::Timestamp;
 use sr_xml::Element;
@@ -252,6 +251,7 @@ impl S3Source {
                 .and_then(|timeouts| timeouts.request)
                 .map_or(REQUEST_TIMEOUT, sr_config::Duration::get),
             quota: Client::full_quota(),
+            skew: AtomicI64::new(0),
             requests: AtomicU64::new(0),
         });
         Ok(Self {
@@ -324,13 +324,8 @@ impl S3Source {
         self.stats.lists.fetch_add(1, Ordering::AcqRel);
         let span = self.span("S3.ListObjectsV2", "ListObjectsV2");
         let size = self.page_size.to_string();
-        // keys may hold characters that XML cannot carry
-        let mut query = vec![
-            ("list-type", "2"),
-            ("encoding-type", "url"),
-            ("max-keys", &size),
-            ("prefix", prefix),
-        ];
+        // no `encoding-type`, as the SDK: a key that XML cannot carry fails the listing
+        let mut query = vec![("list-type", "2"), ("max-keys", &size), ("prefix", prefix)];
         if let Some(delimiter) = delimiter {
             query.push(("delimiter", delimiter));
         }
@@ -457,15 +452,6 @@ fn parse_page(body: &[u8]) -> Option<Page> {
     if root.name() != "ListBucketResult" {
         return None;
     }
-    // a store that does not escape says nothing, and its keys are taken as they are
-    let escaped = root.child_text("EncodingType") == Some("url");
-    let key = |text: &str| {
-        if escaped {
-            String::from_utf8(query_unescape(text)?).ok()
-        } else {
-            Some(text.to_owned())
-        }
-    };
     let entries = root
         .children("Contents")
         .filter_map(|content| {
@@ -473,7 +459,7 @@ fn parse_page(body: &[u8]) -> Option<Page> {
                 .child_text("Size")
                 .and_then(|size| size.parse().ok());
             Some(ObjectInfo {
-                key: key(content.child_text("Key")?)?,
+                key: content.child_text("Key")?.to_owned(),
                 version: version_of(content.child_text("ETag"), size),
                 size,
                 modified: content.child_text("LastModified").and_then(modified),

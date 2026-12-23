@@ -518,3 +518,22 @@ fn connections_killed_two_thousand_times_leave_nothing_behind() {
         fake.stop().await;
     });
 }
+
+/// A caller that was told of the loss must not find the connection usable, or it would send on it again instead of
+/// waiting for the next one.
+#[test]
+fn a_caller_told_of_the_loss_finds_the_connection_broken() {
+    run(|handle| async move {
+        let fake = Fake::start(&handle, |_, words| match words[0].as_str() {
+            "GET" => Act::Close(Vec::new()),
+            _ => usual(words),
+        });
+        for turn in 0..500 {
+            let (connection, _timer) = open(&handle, &settings(&fake)).await;
+            assert!(connection.send(&get("k")).await.is_err(), "{turn}");
+            assert!(connection.is_broken(), "{turn}");
+            connection.close().await;
+        }
+        fake.stop().await;
+    });
+}

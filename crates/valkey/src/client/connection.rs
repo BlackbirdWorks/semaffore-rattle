@@ -127,12 +127,13 @@ impl Shared {
             }
             std::mem::take(&mut in_flight.pending)
         };
+        // before any caller learns of the loss: one that asks again at once must wait for the next connection
+        self.broken.send_replace(true);
         for pending in waiting {
             // a caller that gave up no longer listens
             drop(pending.answer.send(Err(error.clone())));
         }
         self.transport.shutdown();
-        self.broken.send_replace(true);
     }
 
     fn failure(&self) -> ClientError {

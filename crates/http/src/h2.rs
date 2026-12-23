@@ -268,9 +268,12 @@ impl Driver<'_> {
             return;
         };
         let mut headers = response.headers;
-        // the service gives neither, and both values are always taken
+        // the service gives no date, and both values are always taken
         let _ = headers.append("date", http_date());
-        let _ = headers.append("content-length", response.body.len().to_string());
+        // a route names the place of the length among its headers
+        if !headers.contains("content-length") {
+            let _ = headers.append("content-length", response.body.len().to_string());
+        }
         let done = stream.head_only || response.body.is_empty();
         stream.answer = if done {
             Answer::Ending

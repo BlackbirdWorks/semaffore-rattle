@@ -354,12 +354,33 @@ impl Conn {
         let date = http_date();
         let mut out = Vec::new();
         let is_head = head.method() == "HEAD";
-        let written = Writer::new(response.status, &response.headers, length)
+        // a route names the place of the length among its headers; the writer makes the line itself
+        let place = response
+            .headers
+            .iter()
+            .position(|(name, _)| name.eq_ignore_ascii_case("content-length"));
+        let mut rest = HeaderMap::new();
+        if place.is_some() {
+            for (name, value) in response.headers.iter() {
+                if !name.eq_ignore_ascii_case("content-length") {
+                    let _ = rest.append(name, value);
+                }
+            }
+        }
+        let headers = if place.is_some() {
+            &rest
+        } else {
+            &response.headers
+        };
+        let written = Writer::new(response.status, headers, length)
             .to_request(head.version(), is_head)
             .keep_alive(keep)
             .date(&date)
             .write(&mut out);
         let ended = written.and_then(|mut body| {
+            if let Some(place) = place {
+                move_length(&mut out, place);
+            }
             if !is_head {
                 body.data(&mut out, &response.body)?;
                 body.finish(&mut out)?;
@@ -426,4 +447,35 @@ pub(crate) fn http_date() -> String {
     Timestamp::from_system_time(SystemTime::now())
         .map(Timestamp::http_date)
         .unwrap_or_default()
+}
+
+/// Move the `content-length` line of a written head behind the first `place` header lines.
+fn move_length(head: &mut [u8], place: usize) {
+    // the offsets of the lines: the status line first, then one a header, then the empty line
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(
+            head.windows(2)
+                .enumerate()
+                .filter(|(_, pair)| *pair == b"\r\n")
+                .map(|(at, _)| at.saturating_add(2)),
+        )
+        .collect();
+    let found = starts.iter().enumerate().skip(1).find(|(_, &at)| {
+        head.get(at..)
+            .is_some_and(|line| line.starts_with(b"content-length:"))
+    });
+    let Some((index, &from)) = found else {
+        return;
+    };
+    let Some(&end) = starts.get(index.saturating_add(1)) else {
+        return;
+    };
+    let Some(&to) = starts.get(place.saturating_add(1)) else {
+        return;
+    };
+    if let Some(span) = head.get_mut(to.min(from)..end) {
+        if to < from {
+            span.rotate_right(end.saturating_sub(from));
+        }
+    }
 }

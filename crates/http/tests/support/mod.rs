@@ -88,4 +88,7 @@ pub fn logger() -> (Logger, Capture) {
 }
 
 pub mod h2;
+pub mod requests;
+#[allow(unused_imports)]
+pub use requests::{request, run, Chunks};
 pub mod server;

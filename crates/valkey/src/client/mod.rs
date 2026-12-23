@@ -1,4 +1,4 @@
-//! What GLIDE did underneath the adapter: connections with pipelining and the handshake.
+//! What GLIDE did underneath the adapter: connections, the primary of a standalone server and the slots of a cluster.
 
 mod cluster;
 mod connection;

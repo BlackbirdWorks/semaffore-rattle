@@ -1,0 +1,70 @@
+//! Replay of a corpus recorded from the Go library.
+//!
+//! `jsonlogic_corpus.json` was recorded once from `jsonlogic.ApplyInterface` of `github.com/diegoholiveira/jsonlogic/v3`
+//! at v3.12.1 (the library semaphore uses), by a throwaway Go program that generated the rules and contexts
+//! deterministically. Each row holds a rule, a context and the outcome as semaphore sees it: the truthiness of the
+//! result (`isJSONLogicTruthy`) or `"error"` where the library fails (a panic it recovers, an unknown operator) or `"invalid"` where `jsonlogic.IsValid` refuses the document, which
+//! the relay does when the flags are loaded (the throwaway program checked `IsValid` first, as the relay does). Rows
+//! noted `value` wrap the rule in `===` against the exact scalar the library returned, so they pin the value, not
+//! only its truthiness. The context carries `anonymous`, `key` and `targetingKey` as semaphore sets them.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+mod support;
+
+use sr_json::Value;
+use sr_rules::{EvalContext, Query};
+use support::JsonExt;
+
+/// What the relay does with a row: refuse the document when the flags are loaded, fail the evaluation, or answer.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Invalid,
+    Error,
+    Value(bool),
+}
+
+fn outcome(rule: &Value, context: &Value) -> Outcome {
+    let text = sr_json::to_string(rule);
+    let Ok(query) = Query::parse(&text) else {
+        return Outcome::Invalid;
+    };
+    let attributes = support::attributes(context);
+    query
+        .matches(&EvalContext::new(&attributes, "user", false))
+        .map_or(Outcome::Error, Outcome::Value)
+}
+
+#[test]
+fn corpus_recorded_from_the_library() {
+    let rows = support::rows(include_str!("jsonlogic_corpus.json"));
+    assert!(rows.len() > 500, "corpus has {} rows", rows.len());
+    let mut failures = Vec::new();
+    for row in &rows {
+        let rule = row.at("rule");
+        let context = row.at("context");
+        let got = outcome(rule, context);
+        let want = match row.at("want") {
+            Value::Bool(answer) => Outcome::Value(*answer),
+            Value::String(text) if text == "invalid" => Outcome::Invalid,
+            _ => Outcome::Error,
+        };
+        if got != want {
+            let (rule, context) = (sr_json::to_string(rule), sr_json::to_string(context));
+            failures.push(format!("{rule} {context}: want {want:?} got {got:?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} rows differ:\n{}",
+        failures.len(),
+        rows.len(),
+        failures.join("\n")
+    );
+}

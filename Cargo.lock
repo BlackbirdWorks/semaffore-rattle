@@ -21,6 +21,9 @@ version = "0.1.0"
 [[package]]
 name = "sr-rules"
 version = "0.1.0"
+dependencies = [
+ "sr-json",
+]
 
 [[package]]
 name = "sr-time"

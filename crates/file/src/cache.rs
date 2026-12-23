@@ -4,12 +4,12 @@
 //! hold the API keys, as in semaphore.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{DirBuilder, File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::fs::{DirBuilder, OpenOptions};
+use std::io::{self, ErrorKind};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use sr_config::{ApiKey, FlagSetDocument};
 use sr_core::cache::{Clock, ObjectRecord, SetRecord, SnapshotCache};
@@ -17,19 +17,19 @@ use sr_core::source::BoxFuture;
 use sr_crypto::base64::Encoding;
 use sr_crypto::sha256::sha256;
 use sr_log::{Logger, Value};
-use sr_rt::Handle;
-use sr_sys::{flags, lock_exclusive, open_at, remove_dir_at, remove_file_at, rename_at};
+use sr_rt::{Handle, Semaphore};
+use sr_sys::{flags, remove_dir_at, remove_file_at};
 use sr_time::Timestamp;
 
 use crate::at;
 use crate::envelope::{digest, Envelope, ObjectRef};
+use crate::steps::{is_temporary, read_small, Held, Owned, Step, StepHook};
 use crate::yaml::{self, Node, Tree};
 
 const VERSION_FILE: &str = "VERSION";
 const LOCK_FILE: &str = "LOCK";
 const SNAPSHOT_FILE: &str = "snapshot.json";
 const OBJECTS_DIR: &str = "objects";
-const TMP_PREFIX: &str = ".tmp-";
 const VERSION_CONTENT: &[u8] = b"semaphore-snapshot-state 1\n";
 const MAX_SNAPSHOT: u64 = 16 << 20;
 const MAX_OBJECT: u64 = 16 << 20;
@@ -50,6 +50,9 @@ pub struct StateDir {
     owned: Option<Arc<Owned>>,
     refused: bool,
     generation: Generation,
+    hook: Option<StepHook>,
+    /// One open, restore or save at a time: a step that outlived its caller holds it until it has ended.
+    turn: Arc<Semaphore>,
 }
 
 impl std::fmt::Debug for StateDir {
@@ -85,6 +88,8 @@ impl StateDir {
             owned: None,
             refused: false,
             generation: Generation::default(),
+            hook: None,
+            turn: Arc::new(Semaphore::new(1)),
         }
     }
 
@@ -95,44 +100,58 @@ impl StateDir {
         self
     }
 
-    /// The directory that is held; none when it is refused.
-    async fn open(&mut self) -> Option<Arc<Owned>> {
+    /// The same directory that calls `hook` before each step.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_step_hook(mut self, hook: Arc<dyn Fn(Step) + Send + Sync>) -> Self {
+        self.hook = Some(hook);
+        self
+    }
+
+    /// The directory that is held, once no step of an earlier call runs; none when it is refused.
+    async fn open(&mut self) -> Option<Held> {
+        let turn = Arc::clone(&self.turn).acquire_owned().await.ok()?;
         if let Some(owned) = &self.owned {
-            return Some(Arc::clone(owned));
+            let owned = Arc::clone(owned);
+            return Some(Held::new(&self.handle, self.hook.clone(), owned, turn));
         }
         if self.refused {
             return None;
         }
         let dir = self.dir.clone();
+        let hook = self.hook.clone();
+        // the pair is dropped in order when the caller goes: the lock first, then the turn
         let opened = self
             .handle
-            .spawn_blocking(move || open_owned(&dir))
-            .await
-            .unwrap_or(Err("error"));
-        match opened {
-            Ok(owned) => {
+            .spawn_blocking(move || {
+                if let Some(hook) = hook {
+                    hook(Step::Open);
+                }
+                (open_owned(&dir), turn)
+            })
+            .await;
+        let reason = match opened {
+            Ok((Ok(owned), turn)) => {
                 let owned = Arc::new(owned);
                 self.owned = Some(Arc::clone(&owned));
-                Some(owned)
+                return Some(Held::new(&self.handle, self.hook.clone(), owned, turn));
             }
-            Err(reason) => {
-                self.log.error(
-                    "cache directory refused: the relay runs without one",
-                    &[("reason", Value::from(reason))],
-                );
-                self.refused = true;
-                None
-            }
-        }
+            Ok((Err(reason), _)) => reason,
+            Err(_) => "error",
+        };
+        self.log.error(
+            "cache directory refused: the relay runs without one",
+            &[("reason", Value::from(reason))],
+        );
+        self.refused = true;
+        None
     }
 
     async fn load(&mut self) -> Vec<Arc<SetRecord>> {
-        let Some(owned) = self.open().await else {
+        let Some(held) = self.open().await else {
             return Vec::new();
         };
-        let log = self.log.clone();
-        let read = self.handle.spawn_blocking(move || load(&owned, &log)).await;
-        match read {
+        match load(held, &self.log).await {
             Ok(Some((records, generation))) => {
                 self.generation = generation;
                 records
@@ -142,18 +161,25 @@ impl StateDir {
     }
 
     /// The reason for the log line when the save fails.
-    async fn store(&mut self, owned: Arc<Owned>, sets: &[Arc<SetRecord>]) -> io::Result<()> {
+    async fn store(&mut self, held: Held, sets: &[Arc<SetRecord>]) -> io::Result<()> {
         let sets = sets.to_vec();
         let last = self.generation.clone();
         let clock = Arc::clone(&self.clock);
-        // hashing and serialising every flag set is work for the CPU, and the writes block
-        let (generation, written) = self
-            .handle
-            .spawn_blocking(move || store(&owned, &sets, last, clock.as_ref()))
-            .await
-            .map_err(io::Error::other)?;
-        self.generation = generation;
-        written
+        // hashing and serialising every flag set is work for the CPU
+        let (held, sealed) = held
+            .step(Step::Encode, move |_| Ok(seal(&sets, last, clock.as_ref())))
+            .await?;
+        // the generation moves on even when the write fails
+        self.generation = sealed.generation;
+        // what could not be restored does not replace a copy that can (the bounds of `verify`)
+        let over = |len: usize, limit: u64| u64::try_from(len).map_or(true, |len| len > limit);
+        if over(sealed.snapshot_len, MAX_SNAPSHOT)
+            || sealed.envelope.objects.len() > MAX_OBJECTS
+            || sealed.envelope.objects.iter().any(|o| o.size > MAX_OBJECT)
+        {
+            return Err(ErrorKind::FileTooLarge.into());
+        }
+        write(held, sealed.envelope, sealed.bodies).await
     }
 }
 
@@ -168,10 +194,10 @@ impl SnapshotCache for StateDir {
 
     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
         Box::pin(async move {
-            let Some(owned) = self.open().await else {
+            let Some(held) = self.open().await else {
                 return false;
             };
-            if let Err(err) = self.store(owned, sets).await {
+            if let Err(err) = self.store(held, sets).await {
                 let reason = match err.kind() {
                     ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => "denied",
                     ErrorKind::DirectoryNotEmpty => "unsafe",
@@ -190,36 +216,48 @@ impl SnapshotCache for StateDir {
     }
 }
 
-/// The saved flag sets of `owned` and their generation; none, with the line that says why, when there are none to use.
-fn load(owned: &Owned, log: &Logger) -> Option<(Vec<Arc<SetRecord>>, Generation)> {
-    let dir = owned.dir();
-    let raw = match read_regular(dir, Path::new(SNAPSHOT_FILE), MAX_ENVELOPE) {
+/// The saved flag sets of the directory and their generation; none, with the line that says why, when there are none
+/// to use.
+async fn load(held: Held, log: &Logger) -> io::Result<Option<(Vec<Arc<SetRecord>>, Generation)>> {
+    let (held, raw) = held
+        .read(PathBuf::from(SNAPSHOT_FILE), MAX_ENVELOPE)
+        .await?;
+    let raw = match raw {
         Ok(raw) => raw,
-        Err(err) if err.kind() == ErrorKind::NotFound => return None,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
         Err(_) => {
             log.warn(
                 "cache directory: the saved state is not usable, starting empty",
                 &[],
             );
-            return None;
+            return Ok(None);
         }
     };
-    let Some((envelope, document)) = verify(&raw) else {
+    let (mut held, verified) = held.step(Step::Verify, move |_| Ok(verify(&raw))).await?;
+    let Some((envelope, document)) = verified else {
         log.warn(
             "cache directory: the cached copy of the flag data is corrupt, starting empty",
             &[],
         );
-        return None;
+        return Ok(None);
     };
-    let mut bodies: BTreeMap<&str, Arc<[u8]>> = BTreeMap::new();
+    let mut bodies: BTreeMap<String, Arc<[u8]>> = BTreeMap::new();
     let mut discarded = 0_u64;
     for object in &envelope.objects {
         let path = Path::new(OBJECTS_DIR).join(&object.sum);
-        match read_regular(dir, &path, object.size) {
-            Ok(body) if sum_of(&body) == object.sum => {
-                bodies.insert(&object.sum, body.into());
+        let (next, body) = held.read(path, object.size).await?;
+        let sum = object.sum.clone();
+        let (next, body) = next
+            .step(Step::Verify, move |_| {
+                Ok(body.ok().filter(|body| sum_of(body) == sum))
+            })
+            .await?;
+        held = next;
+        match body {
+            Some(body) => {
+                bodies.insert(object.sum.clone(), body.into());
             }
-            Ok(_) | Err(_) => discarded = discarded.saturating_add(1),
+            None => discarded = discarded.saturating_add(1),
         }
     }
     if discarded > 0 {
@@ -228,20 +266,23 @@ fn load(owned: &Owned, log: &Logger) -> Option<(Vec<Arc<SetRecord>>, Generation)
             &[("count", Value::from(discarded))],
         );
     }
-    // a restored state that lacks an object is not served at all (semaphore `Consumer.Seed`)
-    let Some(records) = records(&document, &bodies) else {
-        log.warn(
-            "cache directory: the saved flag sets cannot be built, starting empty",
-            &[],
-        );
-        return None;
-    };
     let generation = Generation {
         number: document.generation,
         content: envelope.etag.trim_matches('"').to_owned(),
         created: document.created,
     };
-    Some((records, generation))
+    // a restored state that lacks an object is not served at all (semaphore `Consumer.Seed`)
+    let (_, records) = held
+        .step(Step::Verify, move |_| Ok(records(&document, &bodies)))
+        .await?;
+    let Some(records) = records else {
+        log.warn(
+            "cache directory: the saved flag sets cannot be built, starting empty",
+            &[],
+        );
+        return Ok(None);
+    };
+    Ok(Some((records, generation)))
 }
 
 /// What a save writes, and the generation it stands for.
@@ -250,28 +291,6 @@ struct Sealed {
     bodies: BTreeMap<String, Arc<[u8]>>,
     generation: Generation,
     snapshot_len: usize,
-}
-
-/// Saves `sets`; the generation moves on even when the write fails.
-fn store(
-    owned: &Owned,
-    sets: &[Arc<SetRecord>],
-    last: Generation,
-    clock: &(dyn Clock + Send + Sync),
-) -> (Generation, io::Result<()>) {
-    // a save whose caller went away runs to its end: the next one waits for it
-    let _writing = owned.writing.lock().unwrap_or_else(PoisonError::into_inner);
-    let sealed = seal(sets, last, clock);
-    // what could not be restored does not replace a copy that can (the bounds of `verify`)
-    let over = |len: usize, limit: u64| u64::try_from(len).map_or(true, |len| len > limit);
-    if over(sealed.snapshot_len, MAX_SNAPSHOT)
-        || sealed.envelope.objects.len() > MAX_OBJECTS
-        || sealed.envelope.objects.iter().any(|o| o.size > MAX_OBJECT)
-    {
-        return (sealed.generation, Err(ErrorKind::FileTooLarge.into()));
-    }
-    let written = write(owned.dir(), &sealed.envelope, &sealed.bodies);
-    (sealed.generation, written)
 }
 
 struct DocObject {
@@ -375,15 +394,75 @@ fn seal(sets: &[Arc<SetRecord>], last: Generation, clock: &(dyn Clock + Send + S
 
 /// Objects first and the snapshot last, so the snapshot on disk never names an object that is not there; what it
 /// does not name goes afterwards.
-fn write(
-    dir: BorrowedFd<'_>,
-    envelope: &Envelope,
-    bodies: &BTreeMap<String, Arc<[u8]>>,
+async fn write(
+    held: Held,
+    envelope: Envelope,
+    bodies: BTreeMap<String, Arc<[u8]>>,
 ) -> io::Result<()> {
-    inspect(dir).map_err(|reason| io::Error::new(ErrorKind::PermissionDenied, reason))?;
-    if at::metadata(dir, Path::new(VERSION_FILE)).is_err() {
-        write_atomic(dir, Path::new(VERSION_FILE), VERSION_CONTENT)?;
+    let (held, ()) = held
+        .step(Step::Check, |held| {
+            inspect(held.dir())
+                .map_err(|reason| io::Error::new(ErrorKind::PermissionDenied, reason))
+        })
+        .await?;
+    let (mut held, unmarked) = held
+        .step(Step::Check, |held| {
+            Ok(at::metadata(held.dir(), Path::new(VERSION_FILE)).is_err())
+        })
+        .await?;
+    if unmarked {
+        held = held
+            .write_atomic(PathBuf::from(VERSION_FILE), Arc::from(VERSION_CONTENT))
+            .await?;
     }
+    let (mut held, ()) = held
+        .step(Step::Directory, |held| objects_dir(held.dir()))
+        .await?;
+    for (sum, body) in &bodies {
+        let object = Path::new(OBJECTS_DIR).join(sum);
+        let (next, found) = held.read(object.clone(), MAX_OBJECT).await?;
+        held = next;
+        // an object of the right name and content is left as it is
+        if found.is_ok_and(|found| found.as_slice() == body.as_ref()) {
+            continue;
+        }
+        let blocked = object.clone();
+        let (next, ()) = held
+            .step(Step::Directory, move |held| unblock(held.dir(), &blocked))
+            .await?;
+        held = next.write_atomic(object, Arc::clone(body)).await?;
+    }
+    let (held, ()) = held
+        .step(Step::Directory, |held| {
+            sync_dir(held.dir(), Path::new(OBJECTS_DIR))
+        })
+        .await?;
+    let (held, raw) = held
+        .step(Step::Encode, move |_| Ok(envelope.to_json()))
+        .await?;
+    let (held, ()) = held
+        .step(Step::Directory, |held| {
+            unblock(held.dir(), Path::new(SNAPSHOT_FILE))
+        })
+        .await?;
+    let held = held
+        .write_atomic(PathBuf::from(SNAPSHOT_FILE), raw.into())
+        .await?;
+    let (held, ()) = held
+        .step(Step::Directory, |held| sync_dir(held.dir(), Path::new(".")))
+        .await?;
+    // a failure here costs disk space until the next save, never consistency
+    let wanted: BTreeSet<String> = bodies.into_keys().collect();
+    let held = sweep(held, OBJECTS_DIR, move |name| {
+        is_temporary(name) || (is_sum(name) && !wanted.contains(name))
+    })
+    .await?;
+    sweep(held, ".", is_temporary).await?;
+    Ok(())
+}
+
+/// The directory of the objects, which has to be a directory of this one.
+fn objects_dir(dir: BorrowedFd<'_>) -> io::Result<()> {
     let objects = Path::new(OBJECTS_DIR);
     at::private_dir(dir, objects)?;
     // a link to a directory passes above: one planted since the start would take the writes and the deletions below
@@ -391,29 +470,38 @@ fn write(
     if !at::metadata(dir, objects)?.is_dir() {
         return Err(io::Error::new(ErrorKind::PermissionDenied, UNSAFE));
     }
-    for (sum, body) in bodies {
-        let object = objects.join(sum);
-        // an object of the right name and content is left as it is
-        if read_regular(dir, &object, MAX_OBJECT)
-            .is_ok_and(|found| found.as_slice() == body.as_ref())
-        {
-            continue;
-        }
-        unblock(dir, &object)?;
-        write_atomic(dir, &object, body)?;
-    }
-    sync_dir(dir, objects)?;
-    let raw = envelope.to_json();
-    let snapshot = Path::new(SNAPSHOT_FILE);
-    unblock(dir, snapshot)?;
-    write_atomic(dir, snapshot, &raw)?;
-    sync_dir(dir, Path::new("."))?;
-    // a failure here costs disk space until the next save, never consistency
-    let wanted: BTreeSet<&str> = bodies.keys().map(String::as_str).collect();
-    remove_unnamed(dir, objects, |name| is_sum(name) && !wanted.contains(name));
-    remove_unnamed(dir, objects, is_our_tmp);
-    remove_unnamed(dir, Path::new("."), is_our_tmp);
     Ok(())
+}
+
+/// The files that one step removes.
+const SWEPT: usize = 64;
+
+/// Removes the files in `below` whose names are `unwanted`.
+async fn sweep(
+    held: Held,
+    below: &'static str,
+    unwanted: impl Fn(&str) -> bool + Send + 'static,
+) -> io::Result<Held> {
+    let (mut held, mut names) = held
+        .step(Step::Sweep, move |held| {
+            let mut names = at::names(held.dir(), Path::new(below)).unwrap_or_default();
+            names.retain(|name| name.to_str().is_some_and(&unwanted));
+            Ok(names)
+        })
+        .await?;
+    while !names.is_empty() {
+        let rest = names.split_off(names.len().min(SWEPT));
+        let batch = std::mem::replace(&mut names, rest);
+        (held, ()) = held
+            .step(Step::Sweep, move |held| {
+                for name in batch {
+                    drop(remove_file_at(held.dir(), &Path::new(below).join(name)));
+                }
+                Ok(())
+            })
+            .await?;
+    }
+    Ok(held)
 }
 
 fn sum_of(bytes: &[u8]) -> String {
@@ -426,12 +514,6 @@ fn short(origin: &str) -> String {
 
 fn is_sum(name: &str) -> bool {
     name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn is_our_tmp(name: &str) -> bool {
-    name.strip_prefix(TMP_PREFIX).is_some_and(|rest| {
-        rest.len() == 16 && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    })
 }
 
 /// The manifest of an envelope.
@@ -533,7 +615,10 @@ fn doc_object(tree: Tree) -> Option<DocObject> {
 }
 
 /// The flag sets of a document; `None` when an object it names is not there.
-fn records(document: &Document, bodies: &BTreeMap<&str, Arc<[u8]>>) -> Option<Vec<Arc<SetRecord>>> {
+fn records(
+    document: &Document,
+    bodies: &BTreeMap<String, Arc<[u8]>>,
+) -> Option<Vec<Arc<SetRecord>>> {
     let named: BTreeMap<&str, &DocObject> = document
         .objects
         .iter()
@@ -674,22 +759,6 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(dir)
 }
 
-/// The directory as it was opened. Its files are reached through the open handle and never by the configured path
-/// again, so what takes the place of that path later is neither written nor cleared (semaphore `os.Root`).
-struct Owned {
-    handle: File,
-    /// Held while the directory is ours; dropping it releases the lock.
-    _lock: File,
-    /// One save at a time.
-    writing: Mutex<()>,
-}
-
-impl Owned {
-    fn dir(&self) -> BorrowedFd<'_> {
-        self.handle.as_fd()
-    }
-}
-
 fn open_flags(wanted: u32) -> io::Result<i32> {
     i32::try_from(wanted).map_err(io::Error::other)
 }
@@ -720,30 +789,21 @@ fn open_owned(dir: &Path) -> Result<Owned, &'static str> {
         }
     }
     inspect(under)?;
-    // read and write, as semaphore: such an open never waits for a FIFO, which holds a lock like a file
-    let lock_flags = flags::READ_WRITE | flags::CREATE | flags::NOFOLLOW | flags::NONBLOCK;
-    let lock = open_at(under, Path::new(LOCK_FILE), lock_flags, 0o600)
-        .map(File::from)
-        .map_err(|_| UNSAFE)?;
-    // does not wait: a directory that another process holds is refused
-    lock_exclusive(lock.as_fd()).map_err(|_| "locked")?;
-    Ok(Owned {
-        handle,
-        _lock: lock,
-        writing: Mutex::new(()),
-    })
+    Owned::lock(handle, LOCK_FILE)
+        .map_err(|_| UNSAFE)?
+        .ok_or("locked")
 }
 
 /// A directory is ours with our `VERSION`, or without one when it holds nothing but our lock and temporary files.
 fn inspect(dir: BorrowedFd<'_>) -> Result<(), &'static str> {
-    match read_regular(dir, Path::new(VERSION_FILE), 64) {
+    match read_small(dir, Path::new(VERSION_FILE), 64) {
         Ok(found) if found == VERSION_CONTENT => Ok(()),
         Ok(_) => Err("foreign-version"),
         Err(err) if err.kind() == ErrorKind::NotFound => {
             for name in at::names(dir, Path::new(".")).map_err(|_| UNSAFE)? {
                 if !name
                     .to_str()
-                    .is_some_and(|n| n == LOCK_FILE || is_our_tmp(n))
+                    .is_some_and(|n| n == LOCK_FILE || is_temporary(n))
                 {
                     return Err(UNSAFE);
                 }
@@ -752,21 +812,6 @@ fn inspect(dir: BorrowedFd<'_>) -> Result<(), &'static str> {
         }
         Err(_) => Err(UNSAFE),
     }
-}
-
-/// The content of a regular file of at most `limit` bytes. The open never waits, and what it opened is what is judged.
-fn read_regular(dir: BorrowedFd<'_>, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
-    let file = at::open(dir, path, flags::NOFOLLOW | flags::NONBLOCK)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(io::Error::new(ErrorKind::InvalidData, "not a regular file"));
-    }
-    if meta.len() > limit {
-        return Err(ErrorKind::FileTooLarge.into());
-    }
-    let mut out = Vec::new();
-    file.take(limit).read_to_end(&mut out)?;
-    Ok(out)
 }
 
 /// Make way for a rename to `path`: an empty directory there is removed, one that holds something stays and fails the
@@ -778,47 +823,7 @@ fn unblock(dir: BorrowedFd<'_>, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Write a temporary file beside `path`, flush it and rename it over `path`.
-fn write_atomic(dir: BorrowedFd<'_>, path: &Path, content: &[u8]) -> io::Result<()> {
-    let tmp = temporary(path);
-    // there is usually nothing to remove
-    drop(remove_file_at(dir, &tmp));
-    let written = (|| {
-        let new = flags::WRITE_ONLY | flags::CREATE | flags::EXCLUSIVE;
-        let mut file = File::from(open_at(dir, &tmp, new, 0o600)?);
-        file.write_all(content)?;
-        file.sync_all()?;
-        rename_at(dir, &tmp, path)
-    })();
-    if written.is_err() {
-        drop(remove_file_at(dir, &tmp));
-    }
-    written
-}
-
-/// The temporary file of `path`, beside it. One writer holds the lock, so the process id and the name make one that is
-/// free.
-fn temporary(path: &Path) -> PathBuf {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let unique = sum_of(format!("{}/{name}", std::process::id()).as_bytes());
-    path.with_file_name(format!(
-        "{TMP_PREFIX}{}",
-        unique.get(..16).unwrap_or_default()
-    ))
-}
-
 fn sync_dir(dir: BorrowedFd<'_>, path: &Path) -> io::Result<()> {
     // a FIFO that took the place of the directory is refused, not waited on
     at::open(dir, path, flags::DIRECTORY | flags::NONBLOCK)?.sync_all()
-}
-
-fn remove_unnamed(dir: BorrowedFd<'_>, below: &Path, unwanted: impl Fn(&str) -> bool) {
-    let Ok(names) = at::names(dir, below) else {
-        return;
-    };
-    for name in names {
-        if name.to_str().is_some_and(&unwanted) {
-            drop(remove_file_at(dir, &below.join(name)));
-        }
-    }
 }

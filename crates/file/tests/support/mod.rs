@@ -19,6 +19,9 @@ use sr_file::{Resolution, StateDir};
 use sr_rt::{Handle, Runtime};
 use sr_time::Timestamp;
 
+/// The longest a row waits for something that has to happen: a guard against a hang, never a pause.
+pub const GUARD: Duration = Duration::from_secs(20);
+
 /// Every way that a source holds a path below its root.
 pub const RESOLUTIONS: [Resolution; 2] = [Resolution::Detect, Resolution::Walk];
 

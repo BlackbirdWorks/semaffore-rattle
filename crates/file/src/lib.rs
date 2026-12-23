@@ -5,12 +5,15 @@ mod at;
 mod beneath;
 mod cache;
 mod envelope;
+mod steps;
 mod walk;
 mod yaml;
 
 #[doc(hidden)]
 pub use beneath::Resolution;
 pub use cache::StateDir;
+#[doc(hidden)]
+pub use steps::Step;
 
 use std::fs::Metadata;
 use std::io::{ErrorKind, Read};

@@ -19,6 +19,9 @@ version = "0.1.0"
 [[package]]
 name = "sr-h2"
 version = "0.1.0"
+dependencies = [
+ "sr-http1",
+]
 
 [[package]]
 name = "sr-http1"

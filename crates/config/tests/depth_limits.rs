@@ -4,6 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+mod common;
+
 use sr_config::{Bootstrap, ConfigError, FlagSetDocument, Flags, SegmentsDocument, SetFile};
 
 const TOO_DEEP: &str = "too deep";
@@ -220,6 +222,38 @@ fn implicit_pairs_in_flow_sequences_do_not_count_as_block_levels() {
         } else {
             let error = read.expect_err(name);
             assert!(error.to_string().contains(TOO_DEEP), "{name}: {error}");
+        }
+    }
+}
+
+/// The readers here are not those of the original, and they recurse: a stack overflow kills the process silently, so
+/// every free value is nested far past the cap on a stack as small as that of a worker thread.
+#[test]
+fn closed_nesting_of_every_free_value_is_bounded_on_a_small_stack() {
+    let bootstrap = "version: 2\nconnections:\n  f: {type: file, path: x}\nflags:\n  sources: [{connection: f, key: a.yaml}]\n";
+    for depth in [150_usize, 199, 200, 201, 2_000, 9_000] {
+        for (open, leaf, close) in [("[", "1", "]"), ("{a: ", "1", "}")] {
+            let deep = format!("{}{leaf}{}", open.repeat(depth), close.repeat(depth));
+            let texts = [
+                format!("{bootstrap}evaluation: {{contextEnrichment: {{a: {deep}}}}}\n"),
+                format!("{bootstrap}notifiers: {deep}\n"),
+                format!("{bootstrap}exporters: {{e: {{kind: {deep}}}}}\n"),
+                format!("version: 2\nconnections:\n  f: {{type: valkey, client: {{a: {deep}}}}}\n"),
+                format!("f: {{variations: {{a: {deep}}}, defaultRule: {{variation: a}}}}\n"),
+                format!("f: {{metadata: {{a: {deep}}}, defaultRule: {{variation: a}}}}\n"),
+                format!("name: {deep}\n"),
+                format!("apiVersion: semaphore/v1\nkind: FlagSet\nextra: {deep}\nflagSets: []\n"),
+                format!("apiVersion: semaphore/v1\nkind: Segments\nsegments: {deep}\n"),
+            ];
+            common::fuzz::bounded(move || {
+                for text in &texts {
+                    let _ = sr_config::Bootstrap::from_yaml(text);
+                    let _ = sr_config::Flags::from_yaml(text);
+                    let _ = sr_config::SetFile::from_yaml(text);
+                    let _ = sr_config::FlagSetDocument::from_yaml(text);
+                    let _ = sr_config::SegmentsDocument::from_yaml(text);
+                }
+            });
         }
     }
 }

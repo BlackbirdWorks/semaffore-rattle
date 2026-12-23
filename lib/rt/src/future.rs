@@ -2,7 +2,7 @@
 
 use std::future::{poll_fn, Future};
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 
 /// A boxed future that may move between worker threads.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -20,6 +20,16 @@ pub async fn yield_now() {
         }
     })
     .await;
+}
+
+/// What `future` returns if it is ready at the first poll. Its waker is never called, and it is dropped here.
+pub fn now_or_never<F: Future>(future: F) -> Option<F::Output> {
+    let mut future = Box::pin(future);
+    let mut context = Context::from_waker(Waker::noop());
+    match future.as_mut().poll(&mut context) {
+        Poll::Ready(output) => Some(output),
+        Poll::Pending => None,
+    }
 }
 
 /// Which of the two futures of [`race2`] ended.

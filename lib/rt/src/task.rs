@@ -1,5 +1,6 @@
 //! One task: its future, its state, and the handles that own it.
 
+use std::cell::Cell as ThreadSlot;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -18,6 +19,42 @@ impl TaskId {
     pub(crate) const fn new(number: u64) -> Self {
         Self(number)
     }
+
+    /// The number behind the id, for a key of another type.
+    #[must_use]
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for TaskId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+// The one piece of state that is not handed down: callers ask who they are where they hold no handle, as with tokio.
+// A thread local holds it, so nothing is shared between threads or runtimes.
+std::thread_local! {
+    static CURRENT: ThreadSlot<Option<TaskId>> = const { ThreadSlot::new(None) };
+}
+
+/// The task that the calling code runs in: while it is polled or its future is dropped, and in a blocking job. `None`
+/// elsewhere, in [`block_on`](crate::block_on) too.
+#[must_use]
+pub fn try_id() -> Option<TaskId> {
+    CURRENT.try_with(ThreadSlot::get).ok().flatten()
+}
+
+/// Runs `body` as the task `id`.
+pub(crate) fn within<R>(id: TaskId, body: impl FnOnce() -> R) -> R {
+    let before = CURRENT.try_with(|current| current.replace(Some(id)));
+    let output = body();
+    if let Ok(before) = before {
+        // the thread local is alive, or the replace above would have failed
+        let _restored = CURRENT.try_with(|current| current.set(before));
+    }
+    output
 }
 
 /// The task was cancelled: it was aborted, or its runtime shut down, before it returned.
@@ -31,6 +68,12 @@ impl JoinError {
     #[must_use]
     pub const fn id(&self) -> TaskId {
         self.id
+    }
+
+    /// Always true: a task that panics ends the process, so cancelling is the one way it can fail.
+    #[must_use]
+    pub const fn is_cancelled(&self) -> bool {
+        true
     }
 }
 
@@ -135,7 +178,9 @@ impl Task {
             return;
         };
         let waker = Waker::from(Arc::clone(&self));
-        let polled = future.as_mut().poll(&mut Context::from_waker(&waker));
+        let polled = within(self.id, || {
+            future.as_mut().poll(&mut Context::from_waker(&waker))
+        });
         let mut slot = lock(&self.slot);
         let (woken, aborted) = match slot.run {
             Run::Running { woken, aborted } => (woken, aborted),
@@ -196,7 +241,7 @@ impl Task {
 
     /// The order matters: whoever sees the task finished sees its destructors run and the counts updated.
     fn complete(&self, future: BoxFuture<()>) {
-        drop(future);
+        within(self.id, || drop(future));
         if let Some(shared) = self.shared.upgrade() {
             shared.forget(self.id);
         }

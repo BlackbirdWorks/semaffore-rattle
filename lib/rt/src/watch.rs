@@ -131,6 +131,12 @@ impl<T> Sender<T> {
         Arc::clone(&lock(&self.shared).value)
     }
 
+    /// Whether both feed the same channel.
+    #[must_use]
+    pub fn same_channel(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
     /// A new receiver, for which the value now counts as seen.
     #[must_use]
     pub fn subscribe(&self) -> Receiver<T> {
@@ -236,6 +242,17 @@ impl<T> Receiver<T> {
         let state = lock(&self.shared);
         self.seen = state.version;
         Arc::clone(&state.value)
+    }
+
+    /// Marks the value now as seen.
+    pub fn mark_unchanged(&mut self) {
+        self.seen = lock(&self.shared).version;
+    }
+
+    /// Whether both read the same channel.
+    #[must_use]
+    pub fn same_channel(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
     }
 
     /// Whether there is a value that was not seen.

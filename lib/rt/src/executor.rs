@@ -113,7 +113,25 @@ impl Handle {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let id = TaskId::new(self.shared.next_id.fetch_add(1, Ordering::Relaxed));
+        self.spawn_as(self.reserve_id(), future, then)
+    }
+
+    /// An id for a task that is spawned later.
+    pub(crate) fn reserve_id(&self) -> TaskId {
+        TaskId::new(self.shared.next_id.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// As `spawn_then`, under an id that was reserved.
+    pub(crate) fn spawn_as<F>(
+        &self,
+        id: TaskId,
+        future: F,
+        then: impl FnOnce(TaskId) -> Finish,
+    ) -> JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
         let cell = Arc::new(Cell::new());
         let output = Arc::clone(&cell);
         let sealed = Arc::clone(&cell);
@@ -226,13 +244,15 @@ pub struct ShutdownReport {
     pub alive_tasks: usize,
     /// Threads that did not end in time. They are still owned by the runtime.
     pub stuck_threads: usize,
+    /// The shutdown was asked for on a thread of the runtime itself, which it cannot wait for.
+    pub on_own_thread: bool,
 }
 
 impl ShutdownReport {
     /// Every task ended and every thread was joined.
     #[must_use]
     pub const fn is_clean(&self) -> bool {
-        self.alive_tasks == 0 && self.stuck_threads == 0
+        self.alive_tasks == 0 && self.stuck_threads == 0 && !self.on_own_thread
     }
 }
 
@@ -261,8 +281,10 @@ impl Drop for Ending {
     }
 }
 
-/// Owns the threads that run tasks. Dropping it shuts it down and waits for every thread, so it must not be dropped
-/// by one of its own tasks.
+/// Owns the threads that run tasks. Dropping it shuts it down and waits for every thread.
+///
+/// A task or blocking job of the runtime that drops it cannot wait for its own thread. The other threads are joined,
+/// one line goes to the standard error, and the own thread ends by itself once the caller returns.
 pub struct Runtime {
     handle: Handle,
     threads: Vec<Worker>,
@@ -386,7 +408,8 @@ impl Runtime {
 
     /// Aborts every task, waits at most `timeout` for the threads to end and joins those that did.
     ///
-    /// A thread is late only if a task or a blocking job does not return. Calling again waits for it again.
+    /// A thread is late only if a task or a blocking job does not return. Calling again waits for it again. Called on a
+    /// thread of the runtime, it waits for the others and says so in the report.
     pub fn shutdown(&mut self, timeout: Duration) -> ShutdownReport {
         let shared = &self.handle.shared;
         let tasks: Vec<Arc<Task>> = {
@@ -402,20 +425,30 @@ impl Runtime {
         shared.work.notify_all();
         shared.pool.stop();
         shared.reactor.stop();
-        self.wait_for_threads(timeout);
+        let on_own_thread = self.on_own_thread();
+        self.wait_for_threads(usize::from(on_own_thread), timeout);
         self.join_ended();
         ShutdownReport {
             alive_tasks: self.alive_tasks(),
             stuck_threads: self.threads.len(),
+            on_own_thread,
         }
     }
 
-    fn wait_for_threads(&self, timeout: Duration) {
+    fn on_own_thread(&self) -> bool {
+        let current = thread::current().id();
+        self.threads
+            .iter()
+            .any(|worker| worker.thread.thread().id() == current)
+    }
+
+    /// Waits until at most `left_running` threads have not ended.
+    fn wait_for_threads(&self, left_running: usize, timeout: Duration) {
         let shared = &self.handle.shared;
         // set before the count is read, so a thread that ends after the read unparks us
         *lock(&shared.joiner) = Some(thread::current());
         let deadline = Instant::now().checked_add(timeout);
-        while shared.running.load(Ordering::Acquire) > 0 {
+        while shared.running.load(Ordering::Acquire) > left_running {
             match deadline {
                 None => thread::park(),
                 Some(deadline) => {
@@ -443,7 +476,10 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        self.shutdown(Duration::MAX);
+        if self.shutdown(Duration::MAX).on_own_thread {
+            // no logger reaches this far down, and a silent misuse would be worse
+            eprintln!("a runtime was dropped by its own thread, which it cannot join");
+        }
     }
 }
 

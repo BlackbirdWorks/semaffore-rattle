@@ -7,7 +7,7 @@ use crate::executor::Handle;
 use crate::oneshot;
 use crate::semaphore::{OwnedPermit, Semaphore};
 use crate::std_compat::{lock, wait};
-use crate::task::JoinHandle;
+use crate::task::{within, JoinHandle};
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -107,23 +107,28 @@ impl Handle {
     ) -> JoinHandle<T> {
         let pool = Arc::clone(self.pool());
         let (send, receive) = oneshot::channel();
+        // the job runs under the id of the handle, which is known before the task exists
+        let id = self.reserve_id();
         let run = move || {
             // the task may have been aborted before or while the job ran
             if !send.is_closed() {
-                drop(send.send(job()));
+                drop(send.send(within(id, job)));
             }
         };
         match Arc::clone(&pool.places).try_acquire_owned() {
             Ok(place) => {
                 pool.push(place, run);
-                self.spawn(output_of(receive))
+                self.spawn_as(id, output_of(receive), |_| Box::new(|| {}))
             }
-            Err(_) => self.spawn(async move {
-                if let Ok(place) = Arc::clone(&pool.places).acquire_owned().await {
-                    pool.push(place, run);
-                }
-                output_of(receive).await
-            }),
+            Err(_) => {
+                let waits = async move {
+                    if let Ok(place) = Arc::clone(&pool.places).acquire_owned().await {
+                        pool.push(place, run);
+                    }
+                    output_of(receive).await
+                };
+                self.spawn_as(id, waits, |_| Box::new(|| {}))
+            }
         }
     }
 

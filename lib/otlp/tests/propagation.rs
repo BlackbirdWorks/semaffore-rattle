@@ -1,5 +1,11 @@
 //! Rows of semaffore's `tests/propagators.rs`, and edge rows answered by the SDK propagators of 0.33.1.
 
+#![allow(
+    clippy::indexing_slicing,
+    clippy::type_complexity,
+    clippy::arithmetic_side_effects
+)]
+
 use sr_otlp::propagation::{Entry, Propagators};
 use sr_otlp::span::{SpanContext, SpanId, TraceId};
 use sr_otlp::tracestate::TraceState;

@@ -346,7 +346,8 @@ async fn build_s3(
     let context = aws_context(wiring, name, s3)?;
     let mut source = S3Source::connect(name, s3, var, &wiring.handle, context)
         .await?
-        .with_pass_trace(pass_trace.clone());
+        .with_pass_trace(pass_trace.clone())
+        .with_log(&wiring.log);
     // the limit counts every page of a listing and every read of the connection
     let limit = request_limit(name, s3.max_requests_per_second);
     if let Some(limit) = &limit {

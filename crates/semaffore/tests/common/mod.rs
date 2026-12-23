@@ -264,18 +264,29 @@ pub struct Collector {
 impl Collector {
     #[must_use]
     pub fn start(body: &'static str) -> Self {
+        Self::failing_after(usize::MAX, body)
+    }
+
+    /// Answers the first `good` requests, every later one with `500`.
+    #[must_use]
+    pub fn failing_after(good: usize, body: &'static str) -> Self {
         let socket = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = socket.local_addr().unwrap().to_string();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let (kept, stopped) = (Arc::clone(&seen), Arc::clone(&stop));
         let thread = std::thread::spawn(move || {
-            for stream in socket.incoming() {
+            for (nth, stream) in socket.incoming().enumerate() {
                 if stopped.load(Ordering::Acquire) {
                     break;
                 }
                 let Ok(stream) = stream else { break };
-                serve(stream, body, &kept);
+                let status = if nth < good {
+                    "200 OK"
+                } else {
+                    "500 Internal Server Error"
+                };
+                serve(stream, (status, body), &kept);
             }
         });
         Self {
@@ -317,7 +328,7 @@ impl Drop for Collector {
 }
 
 /// Reads one request with its body, keeps it, then answers.
-fn serve(mut stream: TcpStream, body: &str, seen: &Mutex<Vec<Vec<u8>>>) {
+fn serve(mut stream: TcpStream, (status, body): (&str, &str), seen: &Mutex<Vec<Vec<u8>>>) {
     let _ = stream.set_read_timeout(Some(BOUND));
     let mut request = Vec::new();
     let mut chunk = [0; 4096];
@@ -338,7 +349,7 @@ fn serve(mut stream: TcpStream, body: &str, seen: &Mutex<Vec<Vec<u8>>>) {
     seen.lock().unwrap().push(request);
     let _ = write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
 }

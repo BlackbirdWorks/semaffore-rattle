@@ -1,0 +1,336 @@
+//! The store seen by the segment lookups: one round trip carries every command of an evaluation.
+
+use std::collections::HashSet;
+
+use crate::poll::Class;
+use crate::source::BoxFuture;
+
+/// One command of a lookup round trip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Membership of ids in a set.
+    Members {
+        /// The set key.
+        key: String,
+        /// The (normalised) ids.
+        ids: Vec<String>,
+    },
+    /// Whether a key exists: a set key (to tell a missing segment) or one member key of the keys layout.
+    Exists {
+        /// The key.
+        key: String,
+    },
+}
+
+/// The reply to one command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    /// One flag per id of a [`Command::Members`].
+    Flags(Vec<bool>),
+    /// The answer of a [`Command::Exists`].
+    Exists(bool),
+}
+
+/// What the segment writer recorded about a segment (`HMGET` of the metadata hash, semaphore `redisproto.Meta`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SdkMeta {
+    /// The counter of the changes; `None` for a hash that only carries the pending mark (written the first time).
+    pub version: Option<i64>,
+    /// The time of the last change, UTC, as the writer wrote it.
+    pub updated_at: Option<String>,
+    /// The number of members after the last change; `None` when the writer did not count them.
+    pub members: Option<i64>,
+    /// A change is begun and not yet announced.
+    pub pending: bool,
+}
+
+impl SdkMeta {
+    /// The version token: the counter and the time of the change as one opaque string, so a hash that is deleted and
+    /// written again with the same counter is still a change (semaphore `valkeysegment.metaVersion`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sr_core::segments::SdkMeta;
+    ///
+    /// let meta = SdkMeta {
+    ///     version: Some(3),
+    ///     updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
+    ///     members: Some(42),
+    ///     pending: false,
+    /// };
+    /// assert_eq!(meta.token().as_deref(), Some("m:3:2026-12-20T10:00:00Z"));
+    /// ```
+    #[must_use]
+    pub fn token(&self) -> Option<String> {
+        let version = self.version?;
+        Some(
+            self.updated_at
+                .as_ref()
+                .map_or_else(|| format!("m:{version}"), |at| format!("m:{version}:{at}")),
+        )
+    }
+}
+
+/// What one metadata key answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetaRead {
+    /// No hash: the segment is written by hand.
+    Absent,
+    /// A hash that was read.
+    Found(SdkMeta),
+    /// A hash that cannot be decoded, or a key of another kind: read as absent, told once.
+    Bad,
+    /// The user may not read it (`NOPERM`, unknown command).
+    Denied,
+    /// The read of this key failed.
+    Failed,
+}
+
+/// What one watcher call read: the declared version keys and the metadata of the segment writer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchRead {
+    /// One answer for each version key, in the order of the keys: the token, `None` for a key that does not exist.
+    pub versions: Vec<Result<Option<String>, StoreError>>,
+    /// One answer for each metadata key, in the order of the keys.
+    pub meta: Vec<MetaRead>,
+}
+
+/// A store failure. It carries no key, id or credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreError {
+    /// The store could not be reached or timed out.
+    Unavailable,
+    /// No connection to the store is made (semaphore `ErrNotConnected`): the class says why, never the text of the
+    /// error.
+    Unreached(Class),
+    /// The call ran into its bound before the store answered (semaphore `ErrTimeout`).
+    Timeout,
+    /// A write was refused by a read-only replica (a Global Datastore secondary): never retried.
+    ReadOnly,
+    /// The store answered something that is not the reply to the command.
+    Protocol,
+    /// The key holds a value of another type: the store answered about that key alone. It reads as
+    /// [`StoreError::Protocol`] does.
+    WrongType,
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unavailable => "the segment store is unavailable",
+            Self::Unreached(_) => "the segment store is not connected",
+            Self::Timeout => "the segment store did not answer in time",
+            Self::ReadOnly => "the segment store is read-only",
+            Self::Protocol | Self::WrongType => "the segment store sent a malformed reply",
+        })
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl StoreError {
+    /// The class told on the span of the evaluation (semaphore `connectcheck.ClassOf` of a lookup error): a call of a
+    /// made connection keeps no cause, so only a passed bound is told apart.
+    #[must_use]
+    pub const fn class(&self) -> Class {
+        match self {
+            Self::Timeout => Class::Timeout,
+            Self::Unreached(class) => *class,
+            Self::Unavailable | Self::ReadOnly | Self::Protocol | Self::WrongType => Class::Other,
+        }
+    }
+}
+
+/// Why the check of one flag set's segments on a store did not pass (semaphore `Provider.Init`). It names a command,
+/// never a key, id or credential; [`InitError::log_text`] is the text of the log line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InitError {
+    /// A command that the segments need is not available to the user.
+    Command(&'static str),
+    /// Lookups were asked to run as one transaction and the user may not run it. The adapter's text says what is not
+    /// available and what to change.
+    Transaction(&'static str),
+    /// The store has no connection yet, so nothing was asked (semaphore `ErrNotConnected`).
+    NotConnected,
+    /// The store did not answer the check.
+    Unanswered,
+}
+
+/// Where the connection of a store stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialState {
+    /// The first dial has not ended.
+    Connecting,
+    /// The client is made.
+    Connected,
+    /// The last dial failed; it is tried again.
+    Failed,
+}
+
+impl std::fmt::Display for InitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Command(command) => write!(f, "the command {command} is not available"),
+            Self::Transaction(text) => f.write_str(text),
+            Self::NotConnected => f.write_str("the segment store is not connected"),
+            Self::Unanswered => f.write_str("store unavailable"),
+        }
+    }
+}
+
+impl std::error::Error for InitError {}
+
+impl InitError {
+    /// The text semaphore logs, with the [`Store::kind`] of the store.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sr_core::segments::InitError;
+    ///
+    /// assert_eq!(InitError::Unanswered.log_text("valkey"), "valkey segment: store unavailable");
+    /// ```
+    #[must_use]
+    pub fn log_text(&self, store: &str) -> String {
+        match self {
+            Self::Command(_) | Self::Transaction(_) => {
+                format!("{self}: {store} segment: store returned an error")
+            }
+            Self::NotConnected => self.to_string(),
+            Self::Unanswered => format!("{store} segment: {self}"),
+        }
+    }
+}
+
+/// A store of segment members.
+pub trait Store: Send + Sync {
+    /// Where the connection stands. A store that dials nothing is connected.
+    fn dial_state(&self) -> DialState {
+        DialState::Connected
+    }
+
+    /// Is the endpoint known to be read-only (a replica with no primary)? It can turn true after the start: the look
+    /// for a primary goes on beside it.
+    fn read_only(&self) -> bool {
+        false
+    }
+
+    /// The kind of the store, as the log lines name it (`valkey`).
+    fn kind(&self) -> &'static str {
+        "custom"
+    }
+
+    /// How the client spans of a call name what this store sends; `None`: no client span.
+    fn span_names(&self) -> Option<super::SpanNames> {
+        None
+    }
+
+    /// The commands that the segments served from this store need: the start check probes them (semaphore
+    /// `Provider.Init`). A store with no start check ignores it.
+    fn declare(&self, plan: &super::ProbePlan) {
+        let _ = plan;
+    }
+
+    /// Has the store a check to run after the start (semaphore: the provider is an `Initializer`)? A store without one
+    /// is never asked.
+    fn checks_after_start(&self) -> bool {
+        false
+    }
+
+    /// Checks that the store has what the segments of one flag set need (semaphore `Provider.Init`): the watcher asks
+    /// after the start, off the request path, at each tick until it passes. `None`: the store is not connected yet, so
+    /// nothing was asked. A store with no check passes.
+    fn init<'a>(
+        &'a self,
+        plan: &'a super::ProbePlan,
+    ) -> BoxFuture<'a, Option<Result<(), InitError>>> {
+        let _ = plan;
+        Box::pin(async { Some(Ok(())) })
+    }
+
+    /// Did the start check find that the user may not read the metadata (`HMGET`, semaphore `probeMeta`)? Answers true
+    /// once: the first read of the metadata of the connection then starts from the denial, as `Init` leaves a provider.
+    fn take_meta_denial(&self) -> bool {
+        false
+    }
+
+    /// How many times the store has opened a lost connection again (semaphore `Reconnects().Succeeded`): an open
+    /// circuit breaker that sees a new count probes at once. A store that does not tell keeps it at zero.
+    fn reconnects(&self) -> u64 {
+        0
+    }
+
+    /// Run all commands in ONE round trip. The outer result is the whole call, the inner ones one per command.
+    fn round_trip<'a>(
+        &'a self,
+        commands: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>>;
+
+    /// [`Store::round_trip`] of one request: each real round trip of the call gets its client span under `trace`. The
+    /// default is one span around the whole call; a store that retries, groups or falls back makes one for each send.
+    fn round_trip_traced<'a>(
+        &'a self,
+        commands: &'a [Command],
+        trace: &'a crate::trace::Trace,
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(async move {
+            let refs: Vec<&Command> = commands.iter().collect();
+            let mut client = super::client_span(trace, self.span_names(), &refs);
+            let reply = self.round_trip(commands).await;
+            match &reply {
+                Ok(_) => client.ok(),
+                Err(error) if client.is_on() => client.fail(&error.to_string()),
+                Err(_) => {}
+            }
+            reply
+        })
+    }
+
+    /// Read every member of a set (snapshot mode; `SSCAN` in pages). `None` when the key does not exist.
+    fn members<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>>;
+
+    /// The number of members of a set (`SCARD`); a missing set counts 0. `None` when the store cannot count (such a
+    /// segment is never held whole in memory).
+    fn size<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
+        let _ = key;
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Read the metadata of the segments `keys` (one `HMGET` each) in ONE call, the replies in the order of the keys.
+    /// A store with no metadata answers every key as absent.
+    fn metadata<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
+        Box::pin(async move { Ok(vec![MetaRead::Absent; keys.len()]) })
+    }
+
+    /// Read the declared version keys (one `GET` each) and the metadata of the segments `meta` (one `HMGET` each) in ONE
+    /// call, the answers in the order of the keys (semaphore: the version poll of a connection). The default reads them one
+    /// after the other; a store that can pipeline makes it one round trip.
+    fn watch<'a>(
+        &'a self,
+        versions: &'a [String],
+        meta: &'a [String],
+    ) -> BoxFuture<'a, Result<WatchRead, StoreError>> {
+        Box::pin(async move {
+            let mut read = Vec::with_capacity(versions.len());
+            for key in versions {
+                read.push(self.version(key).await);
+            }
+            Ok(WatchRead {
+                versions: read,
+                meta: self.metadata(meta).await?,
+            })
+        })
+    }
+
+    /// Read a version key; `None` when it does not exist. The answer is an opaque token: it changes when the value
+    /// changes, and need not be the value.
+    fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>>;
+}

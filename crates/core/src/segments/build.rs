@@ -1,0 +1,318 @@
+//! Segments made from the definitions of the segments files (port of semaphore's segment bindings).
+
+use std::collections::{BTreeMap, HashSet};
+use std::future::Future;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use sr_config::{
+    Layout, LruSettings, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError,
+    SegmentsDocument,
+};
+
+use crate::poll::Waiter;
+
+use super::lru::DEFAULT_SHARDS;
+use super::{
+    default_key, meta_key, BreakerTuning, FileId, LookupSpec, Normalize, Segments, SnapshotSpec,
+    SnapshotVersion, Store, StoreCheck, Ticker, DEFAULT_VERSION_INTERVAL,
+};
+
+/// Default time a member answer is cached.
+const DEFAULT_TTL: Duration = Duration::from_secs(30);
+/// Default time a non-member answer is cached.
+const DEFAULT_NEGATIVE_TTL: Duration = Duration::from_secs(5);
+/// Default entries of a lookup cache.
+const DEFAULT_ENTRIES: usize = 10_000;
+
+/// Default bound of one lookup call (semaphore `resolver.DefaultCallTimeout`).
+pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long after the bound a call is dropped. A store that knows the bound ends by itself at it and keeps the replies
+/// it has; the drop is only for one that does not.
+const BACKSTOP_MARGIN: Duration = Duration::from_millis(100);
+
+/// The bounds of the lookup calls to a store.
+///
+/// The breaker, and the time of one call (`segments.resolver.callTimeout`). The connection's own `lookupTimeout`
+/// still applies, so a call ends at the smaller of the two, as in semaphore. The store is given the same smaller value
+/// as its own deadline, so that one silent node does not cost the replies of the others.
+#[derive(Clone)]
+pub struct CallBound {
+    limit: Duration,
+    waiter: Arc<dyn Waiter>,
+    breaker: Option<BreakerTuning>,
+}
+
+impl CallBound {
+    /// The configured bound, or semaphore's default of 2 s; `waiter` says when it has passed.
+    #[must_use]
+    pub fn new(limit: Option<Duration>, waiter: Arc<dyn Waiter>) -> Self {
+        Self {
+            limit: limit.unwrap_or(DEFAULT_CALL_TIMEOUT),
+            waiter,
+            breaker: Some(BreakerTuning::default()),
+        }
+    }
+
+    /// The breaker of the lookup segments, on with semaphore's defaults; `None` turns it off (`noBreaker`).
+    #[must_use]
+    pub const fn with_breaker(mut self, breaker: Option<BreakerTuning>) -> Self {
+        self.breaker = breaker;
+        self
+    }
+
+    pub(super) const fn breaker(&self) -> Option<BreakerTuning> {
+        self.breaker
+    }
+
+    /// What `call` answers, or `None` when the bound and its margin passed first; the call is then dropped.
+    pub(super) async fn run<T>(&self, call: impl Future<Output = T>) -> Option<T> {
+        let bound = self.waiter.wait(self.limit.saturating_add(BACKSTOP_MARGIN));
+        // the call first: a reply that is there when the bound passes still counts
+        match sr_rt::race2(call, bound).await {
+            sr_rt::Race2::First(out) => Some(out),
+            sr_rt::Race2::Second(()) => None,
+        }
+    }
+}
+
+impl std::fmt::Debug for CallBound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallBound")
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A monotonic clock that starts when it is made.
+#[derive(Debug, Clone, Copy)]
+pub struct SystemTicker(Instant);
+
+impl SystemTicker {
+    /// A clock that starts now.
+    #[must_use]
+    pub fn start() -> Self {
+        Self(Instant::now())
+    }
+}
+
+impl Ticker for SystemTicker {
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+/// What the segments of every flag set share: the stores of the connections, the cache defaults, the clock.
+#[derive(Clone)]
+pub struct SegmentSetup {
+    /// The store of each connection, by connection name.
+    pub stores: BTreeMap<String, Arc<dyn Store>>,
+    /// The key prefix of each connection (`keyPrefix`), empty for the default.
+    pub prefixes: BTreeMap<String, String>,
+    /// The clock of the caches.
+    pub clock: Arc<dyn Ticker>,
+    /// The cache defaults of the bootstrap file (`segments.lru`).
+    pub lru: Option<LruSettings>,
+    /// Longest id (`segments.resolver.maxIdBytes`), 0 for the default.
+    pub max_id: usize,
+    /// The state of each connection, one for all flag sets (the denial of the metadata read, its wait).
+    pub states: super::ConnStates,
+    /// The bound of one lookup call.
+    pub call: CallBound,
+}
+
+impl std::fmt::Debug for SegmentSetup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SegmentSetup")
+            .field("connections", &self.stores.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Segments {
+    /// Check the store once for each segments file and connection, shared with every flag set that holds the same
+    /// document (semaphore binds, and checks, a segments object once), not once for each flag set. `files` are in the
+    /// order of their definitions: a later one defines a name that an earlier one has too.
+    #[must_use]
+    pub fn checked_by_file<'a>(
+        self,
+        setup: &SegmentSetup,
+        files: impl IntoIterator<Item = &'a Arc<SegmentsDocument>>,
+    ) -> Self {
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|file| (FileId::Document(Arc::as_ptr(file).addr()), Arc::clone(file)))
+            .collect();
+        self.checked_by_object(setup, &files)
+    }
+
+    /// [`Segments::checked_by_file`] for files whose object is known: the same object and content is one file wherever
+    /// it was parsed, which is what `/info` counts.
+    pub(crate) fn checked_by_object(
+        mut self,
+        setup: &SegmentSetup,
+        files: &[(FileId, Arc<SegmentsDocument>)],
+    ) -> Self {
+        let mut checked: HashSet<&FileId> = HashSet::new();
+        for (id, file) in files {
+            for def in &file.segments {
+                if let Some(snap) = self.snapshots.get_mut(&def.name) {
+                    snap.file = Some(id.clone());
+                }
+            }
+            if !checked.insert(id) {
+                continue;
+            }
+            let checks = self.states.file_checks(file, || {
+                let own = setup.build(&file.segments);
+                own.plans()
+                    .into_iter()
+                    .map(|(connection, plan)| StoreCheck {
+                        connection: connection.to_owned(),
+                        plan,
+                        probe: Arc::default(),
+                        file: None,
+                    })
+                    .collect()
+            });
+            self.checks
+                .extend(checks.into_iter().map(|check| StoreCheck {
+                    file: Some(id.clone()),
+                    ..check
+                }));
+        }
+        self
+    }
+}
+
+impl SegmentSetup {
+    /// The segments of a set of definitions; a later definition of a name replaces an earlier one.
+    #[must_use]
+    pub fn build(&self, definitions: &[SegmentDefinition]) -> Segments {
+        let mut segments = Segments::new(Arc::clone(&self.clock), self.max_id, self.call.clone());
+        segments.set_states(self.states.clone());
+        for (name, store) in &self.stores {
+            segments.add_store(name, Arc::clone(store));
+        }
+        // the later definition of a name stands, whatever the two are
+        let effective: BTreeMap<&str, &SegmentDefinition> =
+            definitions.iter().map(|d| (d.name.as_str(), d)).collect();
+        for def in effective.into_values() {
+            self.add(&mut segments, def);
+        }
+        segments
+    }
+
+    fn add(&self, segments: &mut Segments, def: &SegmentDefinition) {
+        let (Some(connection), None) = (&def.connection, &def.members) else {
+            segments.add_static(&def.name, def.members.iter().flatten().cloned());
+            return;
+        };
+        // `segmentruntime.CheckDynamic`: a definition whose connection is not there is not served at all, so its
+        // `onError` says nothing; the loader warns of it
+        if !self.stores.contains_key(connection) {
+            segments.add_rejected(&def.name, connection);
+            return;
+        }
+        let layout = def.layout.unwrap_or(Layout::Set);
+        let prefix = self.prefixes.get(connection).map_or("", String::as_str);
+        let key = def
+            .key
+            .clone()
+            .unwrap_or_else(|| default_key(prefix, &def.name, layout));
+        let missing = def.missing_key.unwrap_or(MissingKey::NotMember);
+        let on_error = def.on_error.unwrap_or(SegmentOnError::NotMember);
+        // a segment that declares no interval gets the default; the document reader checked the bounds
+        let interval = def
+            .version
+            .as_ref()
+            .and_then(|v| v.interval.as_deref())
+            .and_then(|text| text.parse::<sr_config::Duration>().ok())
+            .map_or(DEFAULT_VERSION_INTERVAL, sr_config::Duration::get);
+        match def.mode.unwrap_or(Mode::Snapshot) {
+            Mode::Snapshot => {
+                let version = match &def.version {
+                    Some(v) if v.key.is_some() => {
+                        SnapshotVersion::Key(v.key.clone().unwrap_or_default())
+                    }
+                    Some(v) if v.value.is_some() => SnapshotVersion::Fixed,
+                    _ => SnapshotVersion::Always,
+                };
+                let meta_key =
+                    (version == SnapshotVersion::Always).then(|| meta_key(prefix, &def.name));
+                segments.add_snapshot(
+                    &def.name,
+                    SnapshotSpec {
+                        connection: connection.clone(),
+                        key,
+                        missing,
+                        on_error,
+                        normalize: Normalize::None,
+                        version,
+                        meta_key,
+                        interval,
+                    },
+                );
+            }
+            Mode::Lookup => {
+                let own = def.lru;
+                let base = self.lru;
+                let ttl = own
+                    .and_then(|l| l.ttl)
+                    .or_else(|| base.and_then(|l| l.ttl))
+                    .map_or(DEFAULT_TTL, sr_config::Duration::get);
+                let negative_ttl = own
+                    .and_then(|l| l.negative_ttl)
+                    .or_else(|| base.and_then(|l| l.negative_ttl))
+                    .map_or(DEFAULT_NEGATIVE_TTL, sr_config::Duration::get);
+                let entries = own
+                    .and_then(|l| l.max_entries)
+                    .or_else(|| base.and_then(|l| l.max_entries))
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(DEFAULT_ENTRIES);
+                let shards = shard_count(own, base);
+                let enabled = own.and_then(|l| l.enabled).unwrap_or(true);
+                let hold = own.and_then(|l| l.hold).unwrap_or(true);
+                // a segment that declares a version keeps it; one with no cache has nothing for a version to drop
+                let declares = def
+                    .version
+                    .as_ref()
+                    .is_some_and(|v| v.key.is_some() || v.value.is_some());
+                let meta_key =
+                    (!declares && enabled && entries > 0).then(|| meta_key(prefix, &def.name));
+                segments.add_lookup(
+                    &def.name,
+                    LookupSpec {
+                        connection: connection.clone(),
+                        layout,
+                        key,
+                        missing,
+                        on_error,
+                        normalize: Normalize::None,
+                        ttl,
+                        negative_ttl,
+                        max_entries: if enabled { entries } else { 0 },
+                        shards,
+                        hold,
+                        meta_key,
+                        version_key: def
+                            .version
+                            .as_ref()
+                            .and_then(|v| v.key.clone())
+                            .filter(|_| enabled && entries > 0),
+                        interval,
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// `lru.shards` of the definition, then of the bootstrap file, then semaphore's default.
+fn shard_count(own: Option<SegmentLru>, base: Option<LruSettings>) -> usize {
+    own.and_then(|l| l.shards)
+        .or_else(|| base.and_then(|l| l.shards))
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(DEFAULT_SHARDS)
+}

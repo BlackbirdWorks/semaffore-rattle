@@ -1,0 +1,235 @@
+//! A version change wins over a lookup that was already in flight (semaphore `resolver/version.go`
+//! `setVersionLocked` starts a new generation, and a late answer of the old one writes nothing): the evaluation that
+//! asked gets its answer, nobody after it gets that answer from the cache or from a held set.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+mod seg_support;
+mod support;
+
+use seg_support::run_single;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use support::run;
+
+use seg_support::{ManualTicker, MemoryStore};
+use sr_config::SegmentsDocument;
+use sr_core::segments::{
+    Command, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
+};
+use sr_core::source::BoxFuture;
+use sr_rt::Notify;
+use sr_rules::SegmentState::{self, Member, NotMember};
+
+const SET: &str = "semaphore:segment:{s}";
+const META: &str = "semaphore:segment:{s}:meta";
+const LOOKUP: &str = "segments:\n  - {name: s, connection: v, mode: lookup, lru: {hold: false}}\n";
+const HELD: &str = "segments:\n  - {name: s, connection: v, mode: lookup}\n";
+
+/// A store whose next set read or lookup answers with what the set held when it was asked, and then waits to be let
+/// go: the evaluation is in flight while the test changes the set and announces a new version.
+struct Gated {
+    inner: Arc<MemoryStore>,
+    armed: AtomicBool,
+    entered: Notify,
+    release: Notify,
+    calls: AtomicUsize,
+}
+
+impl Gated {
+    async fn hold(&self) {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+    }
+}
+
+impl Store for Gated {
+    fn round_trip<'a>(
+        &'a self,
+        commands: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let answer = self.inner.round_trip(commands).await;
+            self.hold().await;
+            answer
+        })
+    }
+
+    fn members<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        Box::pin(async move {
+            let answer = self.inner.members(key).await;
+            self.hold().await;
+            answer
+        })
+    }
+
+    fn size<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
+        self.inner.size(key)
+    }
+
+    fn metadata<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
+        self.inner.metadata(keys)
+    }
+
+    fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        self.inner.version(key)
+    }
+}
+
+fn announced(version: i64) -> MetaRead {
+    MetaRead::Found(SdkMeta {
+        version: Some(version),
+        updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
+        members: Some(1),
+        pending: false,
+    })
+}
+
+fn rig(yaml: &str) -> (Arc<Segments>, Arc<MemoryStore>, Arc<Gated>) {
+    let inner = Arc::new(MemoryStore::new());
+    inner.put_set(SET, &["alice"]);
+    inner.put_meta(META, announced(1));
+    let gated = Arc::new(Gated {
+        inner: Arc::clone(&inner),
+        armed: AtomicBool::new(false),
+        entered: Notify::new(),
+        release: Notify::new(),
+        calls: AtomicUsize::new(0),
+    });
+    let shared: Arc<dyn Store> = Arc::<Gated>::clone(&gated);
+    let setup = SegmentSetup {
+        states: sr_core::segments::ConnStates::default(),
+        call: seg_support::bound(),
+        stores: BTreeMap::from([("v".to_owned(), shared)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+    };
+    let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+    (Arc::new(setup.build(&doc.segments)), inner, gated)
+}
+
+async fn ask(segments: &Segments, id: &str) -> SegmentState {
+    let got = segments.prefetch(&[("s", id)]).await;
+    sr_rules::SegmentLookup::state(&got, "s", Some(&sr_json::Value::String(id.to_owned())))
+}
+
+#[test]
+fn an_answer_in_flight_across_a_version_change_is_never_cached() {
+    run_single(|rt| async move {
+        let (segments, store, gated) = rig(LOOKUP);
+        assert_eq!(pass(&segments).await, 0);
+        gated.armed.store(true, Ordering::SeqCst);
+        let asking = {
+            let segments = Arc::clone(&segments);
+            rt.spawn(async move { ask(&segments, "bob").await })
+        };
+        gated.entered.notified().await;
+        // the writer adds bob and announces version 2 while the lookup is on its way
+        store.put_set(SET, &["alice", "bob"]);
+        store.put_meta(META, announced(2));
+        assert_eq!(pass(&segments).await, 0);
+        gated.release.notify_one();
+        // the evaluation that asked before the change gets what the store said then
+        assert_eq!(asking.await.unwrap(), NotMember);
+        // the next one asks the store again and sees the change
+        assert_eq!(ask(&segments, "bob").await, Member);
+    });
+}
+
+#[test]
+fn a_held_set_read_across_a_version_change_is_not_kept() {
+    run_single(|rt| async move {
+        let (segments, store, gated) = rig(HELD);
+        assert_eq!(pass(&segments).await, 0);
+        gated.armed.store(true, Ordering::SeqCst);
+        let holding = {
+            let segments = Arc::clone(&segments);
+            rt.spawn(async move { segments.refresh_held().await })
+        };
+        gated.entered.notified().await;
+        store.put_set(SET, &["alice", "bob"]);
+        store.put_meta(META, announced(2));
+        assert_eq!(pass(&segments).await, 0);
+        gated.release.notify_one();
+        assert_eq!(holding.await.unwrap(), 0);
+        // the old set was dropped, not held: bob is looked up and found, and the holder reads again at once
+        assert_eq!(ask(&segments, "bob").await, Member);
+        assert_eq!(segments.held_wait(), Some(std::time::Duration::ZERO));
+    });
+}
+
+/// One watcher tick and one flag pass, as the relay runs them (the metadata is read off the flag pass).
+async fn pass(segments: &Segments) -> usize {
+    let mut unread = 0_usize;
+    for connection in segments.meta_connections() {
+        unread = unread.saturating_add(
+            segments
+                .watch_pass(&connection, sr_core::segments::Due::ALL)
+                .await,
+        );
+    }
+    unread.saturating_add(segments.refresh().await)
+}
+
+/// Go (`segmentruntime.CheckDynamic`) does not serve a definition whose connection is not there: not a member, whatever
+/// its `onError` says.
+#[test]
+fn a_definition_of_an_undefined_connection_is_not_served() {
+    run(|_rt| async move {
+        let yaml = "segments: [{name: s, connection: nope, mode: lookup, onError: member}]";
+        let (segments, _, _) = rig(yaml);
+        assert_eq!(ask(&segments, "bob").await, NotMember);
+    });
+}
+
+/// An evaluation whose leader went away asks again as of now: it joins the call that started after the version change
+/// and does not take its place with a third one.
+#[test]
+fn a_retry_after_a_version_change_joins_the_newer_call() {
+    run_single(|rt| async move {
+        let (segments, store, gated) = rig(LOOKUP);
+        assert_eq!(pass(&segments).await, 0);
+        let spawn = || {
+            let segments = Arc::clone(&segments);
+            rt.spawn(async move { ask(&segments, "bob").await })
+        };
+        gated.armed.store(true, Ordering::SeqCst);
+        let leader = spawn();
+        gated.entered.notified().await;
+        let waiter = spawn();
+        // the runtime has one worker: the yield lets the waiter join the call and park
+        sr_rt::yield_now().await;
+        store.put_set(SET, &["alice", "bob"]);
+        store.put_meta(META, announced(2));
+        assert_eq!(pass(&segments).await, 0);
+        gated.armed.store(true, Ordering::SeqCst);
+        let newer = spawn();
+        gated.entered.notified().await;
+        leader.abort();
+        assert!(leader.await.is_err(), "the leader was cancelled");
+        sr_rt::yield_now().await;
+        gated.release.notify_one();
+        assert_eq!(
+            (newer.await.unwrap(), waiter.await.unwrap()),
+            (Member, Member)
+        );
+        assert_eq!(gated.calls.load(Ordering::SeqCst), 2);
+    });
+}

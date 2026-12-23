@@ -3,15 +3,32 @@
 
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
+mod seg_support;
+mod support;
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use sr_core::segments::{Breaker, BreakerState, BreakerTuning, Outcome};
+use seg_support::ManualTicker;
+use sr_config::SegmentsDocument;
+use sr_core::poll::{Class, TimerWaiter};
+use sr_core::segments::{
+    Breaker, BreakerState, BreakerTuning, CallBound, Command, ConnStates, Outcome, Reply,
+    SegmentSetup, Store, StoreError,
+};
+use sr_core::source::BoxFuture;
+use sr_rules::SegmentLookup;
+use sr_rules::SegmentState::{self, Member, NotMember};
+use support::run;
 
 use BreakerState::{Closed, HalfOpen, Open};
 use Outcome::{Failure, Neutral, Success};
 
 const COOLDOWN: Duration = Duration::from_secs(10);
+/// One lookup segment with no cache, so every evaluation asks.
+const DOCUMENT: &str = "segments:\n  - {name: s, connection: c, mode: lookup, onError: member, lru: {enabled: false}}\n";
 
 /// One call to the breaker: an allow (with whether it lets the call through), or a result reported with the generation
 /// of the latest allow (`Stale`: of the first one).
@@ -244,4 +261,233 @@ fn a_revived_breaker_probes_at_once_and_once() {
     let closed = Breaker::new(BreakerTuning::default());
     closed.revive();
     assert_eq!(closed.state(), Closed);
+}
+
+/// A set that holds `alice`, with a switch that makes every call fail, counting the calls.
+#[derive(Default)]
+struct Switched {
+    down: AtomicBool,
+    hang: AtomicBool,
+    calls: AtomicUsize,
+    reconnects: AtomicU64,
+}
+
+impl Store for Switched {
+    fn reconnects(&self) -> u64 {
+        self.reconnects.load(Ordering::SeqCst)
+    }
+
+    fn round_trip<'a>(
+        &'a self,
+        commands: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let replies = commands
+            .iter()
+            .map(|command| {
+                Ok(match command {
+                    Command::Members { ids, .. } => {
+                        Reply::Flags(ids.iter().map(|id| id == "alice").collect())
+                    }
+                    Command::Exists { .. } => Reply::Exists(true),
+                })
+            })
+            .collect();
+        let down = self.down.load(Ordering::SeqCst);
+        let hang = self.hang.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if hang {
+                std::future::pending::<()>().await;
+            }
+            if down {
+                Err(StoreError::Unavailable)
+            } else {
+                Ok(replies)
+            }
+        })
+    }
+
+    fn members<'a>(
+        &'a self,
+        _key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn version<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+#[test]
+fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succeeds() {
+    run(|_rt| async move {
+        struct Step {
+            down: bool,
+            at: u64,
+            /// The answer for a new id, the calls made so far and the class told of a failure.
+            want: (SegmentState, usize, Option<Class>),
+        }
+        struct Case {
+            name: &'static str,
+            tuning: Option<BreakerTuning>,
+            steps: Vec<Step>,
+        }
+        let step = |down, at, want, calls| Step {
+            down,
+            at,
+            // a failed or refused lookup is answered by `onError: member`
+            want: (want, calls, (want == Member).then_some(Class::Other)),
+        };
+        let cases = [
+            Case {
+                name: "opens after two failures, refuses, probes after the cool-down and closes",
+                tuning: Some(BreakerTuning::new(Some(2), Some(COOLDOWN))),
+                steps: vec![
+                    step(true, 0, Member, 1),
+                    step(true, 0, Member, 2),
+                    step(false, 9, Member, 2),
+                    step(false, 10, NotMember, 3),
+                    step(false, 10, NotMember, 4),
+                ],
+            },
+            Case {
+                name: "a failed probe opens it for another cool-down",
+                tuning: Some(BreakerTuning::new(Some(1), Some(COOLDOWN))),
+                steps: vec![
+                    step(true, 0, Member, 1),
+                    step(true, 10, Member, 2),
+                    step(false, 19, Member, 2),
+                    step(false, 20, NotMember, 3),
+                ],
+            },
+            Case {
+                name: "noBreaker sends every call",
+                tuning: None,
+                steps: vec![
+                    step(true, 0, Member, 1),
+                    step(true, 0, Member, 2),
+                    step(false, 0, NotMember, 3),
+                ],
+            },
+        ];
+        for case in cases {
+            let clock = Arc::new(ManualTicker::default());
+            let store = Arc::new(Switched::default());
+            let dynamic: Arc<dyn Store> = Arc::<Switched>::clone(&store);
+            let setup = SegmentSetup {
+                stores: BTreeMap::from([("c".to_owned(), dynamic)]),
+                prefixes: BTreeMap::new(),
+                clock: Arc::<ManualTicker>::clone(&clock),
+                lru: None,
+                max_id: 0,
+                states: ConnStates::default(),
+                call: CallBound::new(
+                    None,
+                    Arc::new(TimerWaiter::new(Arc::new(sr_rt::ManualTimer::new()))),
+                )
+                .with_breaker(case.tuning),
+            };
+            let parsed = SegmentsDocument::from_yaml(DOCUMENT).unwrap();
+            let segments = setup.build(&parsed.segments);
+            let mut now = 0;
+            for (at, step) in case.steps.into_iter().enumerate() {
+                clock.advance(Duration::from_secs(step.at.saturating_sub(now)));
+                now = step.at;
+                store.down.store(step.down, Ordering::SeqCst);
+                let got = segments.prefetch(&[("s", "bob")]).await;
+                let answer = got.state("s", Some(&seg_support::text("bob")));
+                assert_eq!(
+                    (
+                        answer,
+                        store.calls.load(Ordering::SeqCst),
+                        got.tally().error_class
+                    ),
+                    step.want,
+                    "{}: step {at}",
+                    case.name
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn a_probe_that_nobody_waits_for_leaves_the_next_call_to_probe() {
+    run(|_rt| async move {
+        let clock = Arc::new(ManualTicker::default());
+        let store = Arc::new(Switched::default());
+        let dynamic: Arc<dyn Store> = Arc::<Switched>::clone(&store);
+        let setup = SegmentSetup {
+            stores: BTreeMap::from([("c".to_owned(), dynamic)]),
+            prefixes: BTreeMap::new(),
+            clock: Arc::<ManualTicker>::clone(&clock),
+            lru: None,
+            max_id: 0,
+            states: ConnStates::default(),
+            call: CallBound::new(
+                None,
+                Arc::new(TimerWaiter::new(Arc::new(sr_rt::ManualTimer::new()))),
+            )
+            .with_breaker(Some(BreakerTuning::new(Some(1), Some(COOLDOWN)))),
+        };
+        let segments = setup.build(&SegmentsDocument::from_yaml(DOCUMENT).unwrap().segments);
+        store.down.store(true, Ordering::SeqCst);
+        segments.prefetch(&[("s", "bob")]).await;
+        clock.advance(COOLDOWN);
+        store.down.store(false, Ordering::SeqCst);
+        store.hang.store(true, Ordering::SeqCst);
+        // the call first, then give up on it
+        let abandoned = [("s", "bob")];
+        let _ = sr_rt::race2(segments.prefetch(&abandoned), std::future::ready(())).await;
+        store.hang.store(false, Ordering::SeqCst);
+        let got = segments.prefetch(&[("s", "bob")]).await;
+        assert_eq!(
+            (
+                got.state("s", Some(&seg_support::text("bob"))),
+                store.calls.load(Ordering::SeqCst)
+            ),
+            (NotMember, 3)
+        );
+    });
+}
+
+/// semaphore `reviveBreaker`: the store opened its lost connection again, so the next lookup asks it, however long the
+/// cool-down is. A store that did not reconnect keeps the breaker open.
+#[test]
+fn a_reconnect_of_the_store_lets_the_open_breaker_probe_at_once() {
+    run(|_rt| async move {
+        let clock = Arc::new(ManualTicker::default());
+        let store = Arc::new(Switched::default());
+        let dynamic: Arc<dyn Store> = Arc::<Switched>::clone(&store);
+        let setup = SegmentSetup {
+            stores: BTreeMap::from([("c".to_owned(), dynamic)]),
+            prefixes: BTreeMap::new(),
+            clock,
+            lru: None,
+            max_id: 0,
+            states: ConnStates::default(),
+            call: CallBound::new(
+                None,
+                Arc::new(TimerWaiter::new(Arc::new(sr_rt::ManualTimer::new()))),
+            )
+            .with_breaker(Some(BreakerTuning::new(Some(5), Some(COOLDOWN * 30)))),
+        };
+        let segments = setup.build(&SegmentsDocument::from_yaml(DOCUMENT).unwrap().segments);
+        let ask = || async {
+            let got = segments.prefetch(&[("s", "bob")]).await;
+            (
+                got.state("s", Some(&seg_support::text("bob"))),
+                store.calls.load(Ordering::SeqCst),
+            )
+        };
+        store.down.store(true, Ordering::SeqCst);
+        for _ in 0..5 {
+            ask().await;
+        }
+        store.down.store(false, Ordering::SeqCst);
+        assert_eq!(ask().await, (Member, 5), "no reconnect: still open");
+        store.reconnects.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(ask().await, (NotMember, 6), "the reconnect: the probe");
+    });
 }

@@ -242,3 +242,21 @@ fn the_slot_of_a_key_counts_only_its_hash_tag() {
         assert_eq!(slot_of(key), want, "{name}");
     }
 }
+
+#[test]
+fn the_text_of_each_client_error() {
+    let cases = [
+        (ClientError::Timeout, "timed out"),
+        (
+            ClientError::Connection("refused"),
+            "the connection failed: refused",
+        ),
+        (ClientError::Malformed(None), "the reply cannot be read"),
+        (request("ERR secret-key"), "the server refused the command"),
+        (ClientError::Aborted, "the transaction was aborted"),
+        (ClientError::Request, "a command has no name"),
+    ];
+    for (err, want) in cases {
+        assert_eq!(err.to_string(), want, "{err:?}");
+    }
+}

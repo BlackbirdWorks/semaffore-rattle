@@ -9,3 +9,4 @@ pub mod source;
 pub mod swap;
 pub mod text;
 pub mod trace;
+pub mod usage;

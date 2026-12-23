@@ -2,4 +2,6 @@
 //!
 //! No function here panics on any input.
 
+mod block;
 pub mod hex;
+pub mod sha1;

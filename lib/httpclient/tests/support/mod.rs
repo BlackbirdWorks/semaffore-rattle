@@ -100,6 +100,51 @@ impl Io {
     }
 }
 
+enum Step {
+    Complete,
+    Again,
+    Starved,
+    NotARequest,
+}
+
+// apart from `serve`: Rattle can't send a future that holds what the parser hands out across an `await`
+fn step(
+    parser: &mut RequestParser,
+    unread: &mut Vec<u8>,
+    seen: &mut Option<Seen>,
+    connection: usize,
+) -> Step {
+    let Ok((used, event)) = parser.feed(unread) else {
+        return Step::NotARequest;
+    };
+    let step = match event {
+        Some(Event::Head(head)) => {
+            *seen = Some(Seen {
+                connection,
+                method: head.method().to_owned(),
+                target: head.target().to_owned(),
+                headers: head
+                    .headers()
+                    .iter()
+                    .map(|(name, value)| {
+                        (name.to_owned(), String::from_utf8_lossy(value).into_owned())
+                    })
+                    .collect(),
+                body: Vec::new(),
+            });
+            Step::Again
+        }
+        Some(Event::Data(data)) => {
+            seen.as_mut().expect("head").body.extend_from_slice(data);
+            Step::Again
+        }
+        Some(Event::End(_)) => Step::Complete,
+        None => Step::Starved,
+    };
+    unread.drain(..used);
+    step
+}
+
 async fn serve(
     mut io: Io,
     connection: usize,
@@ -113,45 +158,22 @@ async fn serve(
         let mut parser = RequestParser::new(Limits::new(1 << 16, 1 << 24));
         let mut seen: Option<Seen> = None;
         loop {
-            // a TLS hello sent to a plain server is no request: wait for the client to give up
-            let Ok((used, event)) = parser.feed(&unread) else {
-                while io.read(&mut chunk).await > 0 {}
-                break 'connection;
-            };
-            match event {
-                Some(Event::Head(head)) => {
-                    seen = Some(Seen {
-                        connection,
-                        method: head.method().to_owned(),
-                        target: head.target().to_owned(),
-                        headers: head
-                            .headers()
-                            .iter()
-                            .map(|(name, value)| {
-                                (name.to_owned(), String::from_utf8_lossy(value).into_owned())
-                            })
-                            .collect(),
-                        body: Vec::new(),
-                    });
-                }
-                Some(Event::Data(data)) => {
-                    seen.as_mut().expect("head").body.extend_from_slice(data);
-                }
-                Some(Event::End(_)) => {
-                    unread.drain(..used);
-                    break;
-                }
-                None => {
-                    unread.drain(..used);
+            match step(&mut parser, &mut unread, &mut seen, connection) {
+                Step::Complete => break,
+                Step::Again => {}
+                Step::Starved => {
                     let length = io.read(&mut chunk).await;
                     if length == 0 {
                         break 'connection;
                     }
                     unread.extend_from_slice(&chunk[..length]);
-                    continue;
+                }
+                Step::NotARequest => {
+                    // a TLS hello sent to a plain server is no request: wait for the client to give up
+                    while io.read(&mut chunk).await > 0 {}
+                    break 'connection;
                 }
             }
-            unread.drain(..used);
         }
         let seen = seen.expect("a request");
         counts.requests.fetch_add(1, Ordering::SeqCst);

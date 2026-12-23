@@ -94,6 +94,8 @@ Dialect, do and don't:
 | a `pub async fn` whose future holds a closure while another crate awaits it (compiler bug: the MIR "fails its type check") | start the work before the first await and hold only its handle, or loop over a named future (`Registered::ready`) and make the call inline, as `lib/rt`'s sockets do |
 | `HashSet<String>` where another crate's port says `HashSet<String, RandomState>` | name the hasher: the default is another type |
 | an array of long `include_str!`s, or `map_or_default` | `push_str` each part; `map(..).unwrap_or_default()` |
+| consume a boxed trait object (a `self: Box<Self>` method) in an `async` block that has to be `Send`: `Box::pin(async move { let span = start(); work().await; span.finish() })` | hand it to a plain fn: `.. work().await; end_span(span)` (or make the block an `async fn`) |
+| await while something a `match` took from a parser is still in the function (`let (used, event) = parser.feed(&buf)?; match event { .. None => io.read(..).await }`) | parse in a plain fn that answers what to do next, and await in the caller |
 
 Every rule sets `crate_edition = "2021"` and `const_eval = True`, and lists std in `deps`. A crate that calls the system
 needs `proofs/Lib.antt` naming the default tactic.

@@ -13,7 +13,7 @@ use sr_tls::{ClientTls, RustlsClient, StreamError, TlsStream};
 
 use crate::error::{Cause, HttpError};
 use crate::pool::{Counted, Key, Pool};
-use crate::port::{HttpRequest, HttpResponse, HttpSend, RequestHook, SendFuture};
+use crate::port::{HttpRequest, HttpResponse, HttpSend, RequestHook, RequestSpan, SendFuture};
 
 const READ_CHUNK: usize = 16 * 1024;
 
@@ -359,11 +359,16 @@ where
             let outcome = timeout_at(&*self.timer, deadline, self.exchange(&request))
                 .await
                 .unwrap_or_else(|_| Err(HttpError::new(Cause::Timeout)));
-            if let Some(span) = span {
-                span.finish(outcome.as_ref().map(|answer| answer.status));
-            }
+            end_span(span, &outcome);
             outcome
         })
+    }
+}
+
+// a plain fn: Rattle can't send an `async` block that consumes a boxed trait object itself
+fn end_span(span: Option<Box<dyn RequestSpan>>, outcome: &Result<HttpResponse, HttpError>) {
+    if let Some(span) = span {
+        span.finish(outcome.as_ref().map(|answer| answer.status));
     }
 }
 

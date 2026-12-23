@@ -1,0 +1,160 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+load("//lib/tls:axioms.bzl", "TLS_AXIOMS", "TLS_FOREIGN_STACK", "TLS_RUST_DEPS", "TLS_TESTCERT_AXIOMS", "TLS_TEST_RUST_DEPS")
+
+rattle_library(
+    name = "sr_httpclient",
+    const_eval = True,
+    crate_edition = "2021",
+    visibility = [
+        "//lib/awscreds:__pkg__",
+        "//crates/otel:__pkg__",
+        "//crates/s3:__pkg__",
+        "//crates/semaffore:__pkg__",
+    ],
+    deps = [
+        "//lib/http1:sr_http1",
+        "//lib/rt:sr_rt",
+        "//lib/tls:sr_tls",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_library(
+    name = "httpclient_churn_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/churn.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/churn.rs",
+    deps = [
+        "//lib/http1:sr_http1",
+        "//lib/rt:sr_rt",
+        "//lib/tls/testing:sr_tls_ffi",
+        "//lib/tls:sr_tls",
+        ":sr_httpclient",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "churn_test",
+    axioms = TLS_AXIOMS + TLS_TESTCERT_AXIOMS,
+    foreign_stack = TLS_FOREIGN_STACK,
+    rust_deps = TLS_TEST_RUST_DEPS,
+    crate = ":httpclient_churn_it",
+)
+
+rattle_library(
+    name = "httpclient_client_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/client.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/client.rs",
+    deps = [
+        "//lib/http1:sr_http1",
+        "//lib/rt:sr_rt",
+        "//lib/tls/testing:sr_tls_ffi",
+        "//lib/tls:sr_tls",
+        ":sr_httpclient",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "client_test",
+    axioms = TLS_AXIOMS + TLS_TESTCERT_AXIOMS,
+    foreign_stack = TLS_FOREIGN_STACK,
+    rust_deps = TLS_TEST_RUST_DEPS,
+    crate = ":httpclient_client_it",
+)
+
+rattle_library(
+    name = "httpclient_errors_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/errors.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/errors.rs",
+    deps = [
+        "//lib/http1:sr_http1",
+        "//lib/rt:sr_rt",
+        "//lib/tls/testing:sr_tls_ffi",
+        "//lib/tls:sr_tls",
+        ":sr_httpclient",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "errors_test",
+    axioms = TLS_AXIOMS + TLS_TESTCERT_AXIOMS,
+    foreign_stack = TLS_FOREIGN_STACK,
+    rust_deps = TLS_TEST_RUST_DEPS,
+    crate = ":httpclient_errors_it",
+)
+
+rattle_library(
+    name = "httpclient_tls_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/tls.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/tls.rs",
+    deps = [
+        "//lib/http1:sr_http1",
+        "//lib/rt:sr_rt",
+        "//lib/tls/testing:sr_tls_ffi",
+        "//lib/tls:sr_tls",
+        ":sr_httpclient",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "tls_test",
+    axioms = TLS_AXIOMS + TLS_TESTCERT_AXIOMS,
+    foreign_stack = TLS_FOREIGN_STACK,
+    rust_deps = TLS_TEST_RUST_DEPS,
+    crate = ":httpclient_tls_it",
+)
+
+rattle_library(
+    name = "httpclient_url_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/url.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/url.rs",
+    deps = [
+        "//lib/http1:sr_http1",
+        "//lib/rt:sr_rt",
+        "//lib/tls/testing:sr_tls_ffi",
+        "//lib/tls:sr_tls",
+        ":sr_httpclient",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "url_test",
+    axioms = TLS_AXIOMS + TLS_TESTCERT_AXIOMS,
+    foreign_stack = TLS_FOREIGN_STACK,
+    rust_deps = TLS_TEST_RUST_DEPS,
+    crate = ":httpclient_url_it",
+)

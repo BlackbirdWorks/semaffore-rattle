@@ -9,13 +9,17 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use common::{free_port, TempDir};
+use semaffore::wire::from_bootstrap;
+use sr_config::Bootstrap;
 use sr_core::source::SourceError;
+use sr_rt::ManualTimer;
 
 const CALLS: usize = 40;
 
-/// How many of `CALLS` calls of the listing of the `control` connection fail. The bucket refills with real time, so
-/// a run that takes a fifth of a second would let one more call through.
+/// How many of the calls a source of a bootstrap file with `extra` on its connection refuses.
 async fn refused(handle: &sr_rt::Handle, extra: &str) -> usize {
     let dir = TempDir::new();
     std::fs::create_dir(dir.path().join("flagsets")).unwrap();
@@ -24,7 +28,13 @@ async fn refused(handle: &sr_rt::Handle, extra: &str) -> usize {
         "version: 2\nconnections:\n  control: {{type: file, path: {}{extra}}}\nflagSets:\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
         dir.path().display()
     );
-    let parts = common::parts(handle, &yaml).await;
+    // the clock of the limit stands still: no call is let through by time that passed
+    let mut wiring = common::wiring(handle);
+    wiring.timer = Arc::new(ManualTimer::new());
+    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let parts = from_bootstrap(&wiring, &bootstrap, &|_| None, None)
+        .await
+        .unwrap();
     let source = parts.sources.get("control").unwrap();
     let mut refused = 0;
     for _ in 0..CALLS {

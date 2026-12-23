@@ -253,14 +253,17 @@ fn config_sync_interval(bootstrap: &Bootstrap) -> Duration {
 }
 
 /// The limit of a connection that has `maxRequestsPerSecond`; zero is no limit.
-fn request_limit(name: &str, configured: Option<i64>) -> Option<RequestLimit> {
+fn request_limit(wiring: &Wiring, name: &str, configured: Option<i64>) -> Option<RequestLimit> {
     let per_second = configured
         .filter(|limit| *limit > 0)
         .map(|limit| u32::try_from(limit).unwrap_or(u32::MAX))?;
     Some(RequestLimit {
         connection: name.to_owned(),
         max_per_second: per_second,
-        limit: Arc::new(Limit::new(per_second, Arc::new(Monotonic::start()))),
+        limit: Arc::new(Limit::new(
+            per_second,
+            Arc::new(Monotonic::on(Arc::clone(&wiring.timer))),
+        )),
     })
 }
 
@@ -302,7 +305,7 @@ async fn build(
         return Err(WireError::SourceNotBuilt(name.to_owned()));
     }
     match connection {
-        Connection::File(file) => build_file(&wiring.handle, name, file),
+        Connection::File(file) => build_file(wiring, name, file),
         Connection::S3(s3) => build_s3(wiring, (name, s3), pass_trace, var).await,
         Connection::Valkey(valkey) => {
             build_valkey(
@@ -318,13 +321,13 @@ async fn build(
 }
 
 /// A `file` connection: a source, behind its request limit when it has one.
-fn build_file(handle: &Handle, name: &str, file: &FileConnection) -> Result<Built, WireError> {
+fn build_file(wiring: &Wiring, name: &str, file: &FileConnection) -> Result<Built, WireError> {
     let path = file
         .path
         .clone()
         .ok_or_else(|| WireError::NoPath(name.to_owned()))?;
-    let source = FileSource::new(handle, path);
-    let limit = request_limit(name, file.max_requests_per_second);
+    let source = FileSource::new(&wiring.handle, path);
+    let limit = request_limit(wiring, name, file.max_requests_per_second);
     let source: Arc<dyn Source> = match &limit {
         Some(limit) => Arc::new(Limited::behind(source, Arc::clone(&limit.limit))),
         None => Arc::new(source),
@@ -349,7 +352,7 @@ async fn build_s3(
         .with_pass_trace(pass_trace.clone())
         .with_log(&wiring.log);
     // the limit counts every page of a listing and every read of the connection
-    let limit = request_limit(name, s3.max_requests_per_second);
+    let limit = request_limit(wiring, name, s3.max_requests_per_second);
     if let Some(limit) = &limit {
         source = source.with_limit(Arc::clone(&limit.limit));
     }

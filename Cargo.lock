@@ -626,6 +626,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "sr-s3"
+version = "0.1.0"
+dependencies = [
+ "sr-awscreds",
+ "sr-config",
+ "sr-core",
+ "sr-crypto",
+ "sr-http1",
+ "sr-httpclient",
+ "sr-rt",
+ "sr-sigv4",
+ "sr-time",
+ "sr-tls",
+ "sr-xml",
+]
+
+[[package]]
 name = "sr-sigv4"
 version = "0.1.0"
 dependencies = [

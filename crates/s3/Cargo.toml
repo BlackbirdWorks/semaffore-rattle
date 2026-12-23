@@ -1,0 +1,24 @@
+[package]
+name = "sr-s3"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sr-awscreds = { path = "../../lib/awscreds" }
+sr-config = { path = "../config" }
+sr-core = { path = "../core" }
+sr-crypto = { path = "../../lib/crypto" }
+sr-http1 = { path = "../../lib/http1" }
+sr-httpclient = { path = "../../lib/httpclient" }
+sr-rt = { path = "../../lib/rt" }
+sr-sigv4 = { path = "../../lib/sigv4" }
+sr-time = { path = "../../lib/time" }
+sr-xml = { path = "../../lib/xml" }
+
+[dev-dependencies]
+sr-tls = { path = "../../lib/tls" }
+
+[lints]
+workspace = true

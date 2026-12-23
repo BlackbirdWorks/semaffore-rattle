@@ -328,3 +328,37 @@ fn a_pass_is_told_apart_by_the_task_that_runs_it() {
     drop(span);
     assert!(!pass.current().is_on());
 }
+
+#[test]
+fn passes_that_run_at_the_same_time_each_have_their_own_trace() {
+    run(|handle| async move {
+        let (tracer, seen) = recording(true);
+        let pass = PassTrace::default();
+        let followed = pass.follow(tracer);
+        let opened = Arc::new(sr_rt::Barrier::new(2));
+        let told_both = Arc::new(sr_rt::Barrier::new(2));
+        let tasks: Vec<_> = ["first", "second"]
+            .into_iter()
+            .map(|operation| {
+                let (pass, followed) = (pass.clone(), Arc::clone(&followed));
+                let (opened, told_both) = (Arc::clone(&opened), Arc::clone(&told_both));
+                handle.spawn(async move {
+                    let span = followed.background(Component::FlagSource, operation);
+                    opened.wait().await;
+                    drop(pass.current().child(operation, SpanKind::Client));
+                    // neither pass ends before both have told their call
+                    told_both.wait().await;
+                    drop(span);
+                })
+            })
+            .collect();
+        for task in tasks {
+            task.await.unwrap();
+        }
+        let seen = told(&seen);
+        for operation in ["first", "second"] {
+            let want = format!("start flagsource {operation}/{operation} Client");
+            assert!(seen.contains(&want), "{operation}: {seen:?}");
+        }
+    });
+}

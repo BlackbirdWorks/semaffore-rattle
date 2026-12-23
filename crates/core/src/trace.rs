@@ -395,9 +395,9 @@ pub type TaskKey = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
 
 impl Default for PassTrace {
     fn default() -> Self {
-        // TODO(sr-rt): use the id of the current task once the runtime tells it; until then every caller is one task,
-        // and passes that run at the same time share the trace of the oldest
-        Self::by_task(Arc::new(|| None))
+        Self::by_task(Arc::new(|| {
+            sr_rt::task::try_id().map(sr_rt::task::TaskId::as_u64)
+        }))
     }
 }
 

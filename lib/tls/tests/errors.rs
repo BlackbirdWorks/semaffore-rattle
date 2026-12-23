@@ -213,3 +213,60 @@ fn mutated_flights_never_panic_and_stay_bounded() {
         }
     }
 }
+
+#[test]
+fn every_error_says_what_failed_and_keeps_its_detail() {
+    type Make = fn(String) -> TlsError;
+    let cases: [(Make, &str); 14] = [
+        (TlsError::BadCaBundle, "tls: the CA bundle cannot be used"),
+        (TlsError::Generate, "tls: cannot generate the certificate"),
+        (TlsError::Config, "tls: cannot build the configuration"),
+        (
+            TlsError::UnknownIssuer,
+            "tls: unknown certificate authority",
+        ),
+        (TlsError::Expired, "tls: certificate expired"),
+        (TlsError::NotYetValid, "tls: certificate not valid yet"),
+        (
+            TlsError::WrongName,
+            "tls: certificate not valid for the name",
+        ),
+        (
+            TlsError::BadPeerCertificate,
+            "tls: invalid peer certificate",
+        ),
+        (TlsError::Alert, "tls: alert from the peer"),
+        (TlsError::NoCommonProtocol, "tls: no common protocol"),
+        (TlsError::Protocol, "tls: protocol error"),
+        (TlsError::Internal, "tls: internal error"),
+        (|_| TlsError::NoRoots, "tls: no root certificate to trust"),
+        (|_| TlsError::BadServerName, "tls: not a server name"),
+    ];
+    for (make, want) in cases {
+        let bare = make(String::new());
+        assert_eq!(bare.to_string(), want);
+        let detailed = make("why".to_owned());
+        if detailed != bare {
+            assert_eq!(detailed.to_string(), format!("{want}: why"));
+        }
+    }
+}
+
+#[test]
+fn sides_with_no_protocol_in_common_do_not_connect() {
+    let made = certs();
+    let mut there = server(&made, &[sr_tls::Protocol::Http11], Version::Tls12)
+        .session()
+        .expect("server");
+    let mut here = client(&made.ca, &[sr_tls::Protocol::H2], Version::Tls13)
+        .session("localhost")
+        .expect("client");
+    let (by_client, error) = support::handshake(&mut here, &mut there).expect_err("refused");
+    assert!(
+        !by_client && matches!(error, TlsError::NoCommonProtocol(_)),
+        "{error:?}"
+    );
+    assert_eq!(there.write_plain(b"x"), 0);
+    assert!(!there.wants_read());
+    assert_eq!(there.read_plain(&mut [0; 8]), Err(error));
+}

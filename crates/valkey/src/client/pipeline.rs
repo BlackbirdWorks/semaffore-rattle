@@ -7,6 +7,7 @@ use super::ClientError;
 pub struct Pipeline {
     commands: Vec<Vec<Vec<u8>>>,
     atomic: bool,
+    asking: bool,
 }
 
 impl Pipeline {
@@ -16,6 +17,7 @@ impl Pipeline {
         Self {
             commands: Vec::new(),
             atomic: false,
+            asking: false,
         }
     }
 
@@ -39,28 +41,71 @@ impl Pipeline {
         self
     }
 
+    /// The same commands behind `ASKING`, written with them so that no other request comes between.
+    pub(super) fn asking(&self) -> Self {
+        Self {
+            asking: true,
+            ..self.clone()
+        }
+    }
+
+    pub(super) const fn is_atomic(&self) -> bool {
+        self.atomic
+    }
+
+    /// The commands at these places, as a plain pipeline.
+    pub(super) fn only(&self, places: &[usize]) -> Self {
+        let commands = places
+            .iter()
+            .filter_map(|at| self.commands.get(*at).cloned())
+            .collect();
+        Self {
+            commands,
+            atomic: false,
+            asking: false,
+        }
+    }
+
     /// The bytes to send and how many replies they get.
     pub(super) fn encode(&self) -> Result<(Vec<u8>, usize), ClientError> {
         let mut bytes = Vec::new();
         let mut write =
             |parts: &[Vec<u8>]| encode_command(&mut bytes, parts).map_err(|_| ClientError::Request);
         if self.atomic {
+            if self.asking {
+                write(&[b"ASKING".to_vec()])?;
+            }
             write(&[b"MULTI".to_vec()])?;
         }
         for command in &self.commands {
+            // outside a transaction `ASKING` covers one command only
+            if self.asking && !self.atomic {
+                write(&[b"ASKING".to_vec()])?;
+            }
             write(command)?;
         }
         if self.atomic {
             write(&[b"EXEC".to_vec()])?;
         }
-        let wrapper = if self.atomic { 2 } else { 0 };
-        Ok((bytes, self.commands.len().saturating_add(wrapper)))
+        let count = self.commands.len();
+        let extra = match (self.atomic, self.asking) {
+            (true, asking) => 2_usize.saturating_add(usize::from(asking)),
+            (false, true) => count,
+            (false, false) => 0,
+        };
+        Ok((bytes, count.saturating_add(extra)))
     }
 
     /// The answer of each command from the replies on the wire; an error reply of one command stays in its place.
-    pub(super) fn answer(&self, replies: Vec<Value>) -> Result<Vec<Value>, ClientError> {
+    pub(super) fn answer(&self, mut replies: Vec<Value>) -> Result<Vec<Value>, ClientError> {
         if !self.atomic {
+            if self.asking {
+                return Ok(replies.into_iter().skip(1).step_by(2).collect());
+            }
             return Ok(replies);
+        }
+        if self.asking && !replies.is_empty() {
+            replies.remove(0);
         }
         match read_transaction(self.commands.len(), &replies) {
             Ok(TransactionOutcome::Committed(_)) => match replies.into_iter().next_back() {

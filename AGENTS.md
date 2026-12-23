@@ -31,7 +31,7 @@ refused.
    "Declared differences".
 2. Test driven, per unit: (a) port the unit's tests and fixtures from semaffore, run them and see them fail for the
    right reason; (b) port the code; (c) make them pass; (d) one signed commit holding both, pushed to `main`. No commit
-   to `main` with a red `task ci` (until the toolchain tasks exist, the gate is `task secrets-check`).
+   to `main` with a red `task ci` (until Rattle builds, it is the cargo side: format, clippy, tests and secrets).
 3. No panic on input. A panic aborts the whole process and there is no unwinding, so request and reload paths must not
    be able to panic on input: checked or saturating arithmetic, `get()` instead of indexing, typed errors, and the same
    input caps as semaffore (the limits in its rules crate, the loader caps, 64 KiB request body, 1 MiB headers).
@@ -55,9 +55,13 @@ refused.
 - Proved builds only. Never `proved = False`.
 - Never add axioms. The one exception is the TLS FFI boundary, which is an axiom by nature.
 - Never weaken a contract to get past the prover. Change the code, or stop and report.
-- Sources are Rust dialect: `.rs` files with `#![dialect(Rust)]`.
+- Sources are Rust dialect: the `.rs` extension selects it. They must not contain `#![dialect(Rust)]`.
 - A miscompile found by a parity test is reduced, reported and worked around in the code.
-- `unsafe` only in the TLS FFI crate, each use with a `SAFETY` comment.
+- `unsafe` and external crates are allowed only in `ffi/tls` (the rustls boundary) and in the cargo-only source root
+  of `lib/sys` (libc system calls for tests; never part of the Rattle build). The one exception in the Rattle root of
+  `lib/sys` is a `from_raw_fd`, which needs a proof or removal once the compiler exists. Each use has a `SAFETY` comment.
+- No unofficial prebuilt compiler or toolchain: the compiler comes from our own bootstrap of the pinned upstream commit.
+- Community Rattle packages are reference only, never copied.
 
 ## Repository layout
 
@@ -68,6 +72,7 @@ AGENTS.md  CLAUDE.md    these rules
 NOTICE  README.md
 lib/                    replacements for external crates (no domain knowledge)
   rt/                   epoll reactor, timers, worker pool, tasks, channels
+  hashseed/             maps and sets with a randomly seeded hasher
   crypto/               sha1, sha256, hmac, base64, hex, constant-time compare, fnv
   json/                 reader, writer, Go-compatible encoder
   yaml/                 event parser (libyaml behaviour)
@@ -102,6 +107,24 @@ These cannot be closed in Rattle today.
 3. TLS is rustls through FFI: its contract is an axiom, outside the proof.
 4. AWS SDK and GLIDE behaviours are re-implemented from their documented defaults; tests prove them only against
    gopherstack and Valkey 9.1.
+5. HTTP/1.1 refuses shapes that hyper tolerates, so that no request can be smuggled: `Content-Length` with
+   `Transfer-Encoding`, `gzip, chunked`, a repeated `chunked`, two `Host` headers, a chunk size over 16 hex digits.
+6. HTTP/1.1 caps what hyper leaves open: padding after a chunk size counts against the extension cap; the client
+   refuses `Content-Length` with `Transfer-Encoding` and a transfer coding other than `chunked`, takes at most 16
+   interim answers and counts them against the head cap.
+7. HTTP/2: reset streams are remembered without the 5 s expiry (the codec has no clock).
+8. HTTP/2: trailers over the header list limit reset the stream (h2 hands over a cut list).
+9. HTTP/2: queued `RST_STREAM` frames are sent ahead of `GOAWAY` (h2 drops unsent ones), so that no reset is lost.
+10. HTTP/2: window updates are emitted at write time, as the codec has no task of its own.
+11. HTTP/2: a stream error in `HEADERS` decodes the block first (h2 skips it for a self-dependency), which keeps the
+    header compression state right.
+12. No panic branch in background spans: a panic aborts, so there is nothing to record.
+13. S3 listing requests `encoding-type=url` (the XML reader needs it) and decodes only an answer that says so.
+14. `race2`/`race3` are priority-ordered where `tokio::select!` is unbiased, so the stop branch is first.
+15. The listener picks the certificate when the session is made, not at `ClientHello` (a property of the FFI facade).
+16. The `date` header is formatted per response (hyper caches it per second).
+17. While a request is answered at most 64 KiB of pipelined bytes are read ahead (hyper reads up to its head cap).
+18. Log targets of the segment lines are `semaffore_core::segments`, not the submodule that wrote them.
 
 Anything else found during the port is stopped and reported, not added here silently.
 
@@ -142,6 +165,10 @@ Anything else found during the port is stopped and reported, not added here sile
 - Borrow by default, own at boundaries. Clones are written out. No object pools for request data.
 - Small traits at the consumer, concrete types on hot paths, a trait object or generic only where a second
   implementation exists (a test double counts).
+- A map or set whose keys someone outside the relay may choose (header names, query and JSON keys, context attributes,
+  targeting, segment, flag and object keys, Valkey reply keys, stored members) is made by `lib/hashseed`, or is a
+  `BTreeMap`. Rattle's `HashMap::new()` has a fixed seed, so chosen keys can all collide. `lib/hashseed` holds the one
+  process-wide value allowed by the rule on global state.
 - Shared state is an immutable snapshot swapped whole, with no lock around a mutable map on the request path. The only
   exceptions are those semaffore makes (sharded segment LRU, lookups in flight, the config-sync slot per flag set, the
   bulk tag memo, the rule-failure log budget); none is held across a wait.
@@ -186,4 +213,8 @@ stated. Benchmarks report; they do not gate a commit.
 ## Commits
 
 - Conventional Commits, signed; the message says why.
+- Each builder works in its own git worktree.
+- Gate commands are never piped in a way that hides their exit status.
+- A rebase is followed by `cargo metadata` and `git status`: lock file entries have been dropped silently.
+- A push that push protection blocks is never passed with its unblock link: change the fixture.
 - No machine-local paths, host names, personal addresses or session links in the repository or in commit messages.

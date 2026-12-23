@@ -14,10 +14,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sr_core::poll::Class;
+use sr_resp::ServerError;
 use sr_rt::net::TcpListener;
 use sr_rt::{Handle, ManualTimer, Timer};
 use sr_tls::{Rustls, ServerSettings, TlsBackend, Version};
-use sr_valkey::client::{Connection, Pipeline, Settings};
+use sr_valkey::classify_check;
+use sr_valkey::client::{ClientError, Connection, Pipeline, Settings};
 use sr_valkey::dial::{Dial, Roots, SystemRoots};
 use support::{send, until, Fake};
 
@@ -174,4 +176,59 @@ fn a_server_that_never_answers_the_handshake_is_a_timeout() {
         until("the dial ended", || task.is_finished()).await;
         assert_eq!(task.await.unwrap(), Some(Class::Timeout));
     });
+}
+
+#[test]
+fn a_server_reply_text_cannot_steer_the_class() {
+    for text in [
+        "Connection refused (os error 111)",
+        "failed to lookup address information",
+        "invalid username-password pair",
+    ] {
+        let err = ClientError::Server(ServerError::parse(text.as_bytes()));
+        assert_eq!(classify_check(&err), Class::Other, "{text}");
+    }
+}
+
+#[test]
+fn a_check_error_is_classed_by_its_kind() {
+    let reply = |text: &str| ClientError::Server(ServerError::parse(text.as_bytes()));
+    let cases = [
+        ("no answer", ClientError::Timeout, Class::Timeout),
+        (
+            "refused",
+            ClientError::Connection("refused"),
+            Class::Refused,
+        ),
+        (
+            "no such name",
+            ClientError::Connection("the name does not resolve"),
+            Class::Dns,
+        ),
+        (
+            "lost",
+            ClientError::Connection("closed by the server"),
+            Class::Other,
+        ),
+        (
+            "no permission",
+            reply("NOPERM User x has no permissions to run the 'ping' command"),
+            Class::Permission,
+        ),
+        (
+            "wrong password",
+            reply("WRONGPASS invalid pair"),
+            Class::Auth,
+        ),
+        (
+            "no login",
+            reply("NOAUTH Authentication required."),
+            Class::Auth,
+        ),
+        ("other reply", reply("ERR something"), Class::Other),
+        ("no primary", ClientError::NoPrimary, Class::Other),
+    ];
+    for (name, err, want) in cases {
+        assert_eq!(classify_check(&err), want, "{name}");
+    }
 }

@@ -6,6 +6,6 @@ pub mod dial;
 mod errors;
 
 pub use errors::{
-    classify, classify_write, is_denied, is_malformed, is_transaction_denied, reply_code, slot_of,
-    WriteError,
+    classify, classify_check, classify_write, is_denied, is_malformed, is_transaction_denied,
+    reply_code, slot_of, WriteError,
 };

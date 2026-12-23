@@ -1,5 +1,6 @@
 //! What an error of the client layer means: semaffore's one table of the reply codes, and the hash slot of a key.
 
+use sr_core::poll::Class;
 use sr_core::segments::StoreError;
 use sr_resp::ServerError;
 
@@ -101,4 +102,27 @@ pub fn classify_write(err: &ClientError) -> WriteError {
 #[must_use]
 pub fn slot_of(key: &str) -> u16 {
     sr_resp::key_slot(key.as_bytes())
+}
+
+/// The class of a client error for the start check (semaphore `connectcheck.Classify` and `OfReplyCode`), decided by the
+/// kind of the error, never by a word in a server text.
+#[must_use]
+pub fn classify_check(err: &ClientError) -> Class {
+    match err {
+        ClientError::Timeout => Class::Timeout,
+        ClientError::Connection("refused") => Class::Refused,
+        ClientError::Connection("the name does not resolve") => Class::Dns,
+        ClientError::Server(_) | ClientError::Refused(_) => {
+            match err.server_error().and_then(ServerError::code) {
+                Some("NOPERM") => Class::Permission,
+                Some("WRONGPASS" | "NOAUTH") => Class::Auth,
+                _ => Class::Other,
+            }
+        }
+        ClientError::Connection(_)
+        | ClientError::Malformed(_)
+        | ClientError::Aborted
+        | ClientError::Request
+        | ClientError::NoPrimary => Class::Other,
+    }
 }

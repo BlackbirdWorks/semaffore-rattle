@@ -17,3 +17,6 @@ sr-lru = { path = "../../lib/lru" }
 sr-rt = { path = "../../lib/rt" }
 sr-rules = { path = "../rules" }
 sr-time = { path = "../../lib/time" }
+
+[dev-dependencies]
+sr-eval = { path = "../eval" }

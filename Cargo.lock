@@ -515,6 +515,7 @@ version = "0.0.0"
 dependencies = [
  "sr-config",
  "sr-crypto",
+ "sr-eval",
  "sr-json",
  "sr-log",
  "sr-lru",

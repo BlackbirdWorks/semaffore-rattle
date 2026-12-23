@@ -704,6 +704,7 @@ dependencies = [
  "sr-crypto",
  "sr-http1",
  "sr-httpclient",
+ "sr-log",
  "sr-rt",
  "sr-sigv4",
  "sr-time",

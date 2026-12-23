@@ -1,6 +1,6 @@
 //! The source of semaffore's `S3Source`: paged listings, the `ETag` (else the size) as the version, bounded reads.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -102,7 +102,7 @@ pub struct S3Source {
     page_size: usize,
     stats: Arc<S3Stats>,
     limit: Option<Arc<Limit>>,
-    partial: Mutex<HashMap<String, Partial>>,
+    partial: Mutex<BTreeMap<String, Partial>>,
     pass: PassTrace,
 }
 
@@ -265,7 +265,7 @@ impl S3Source {
             validate: connection.response_checksum_validation != Some(ChecksumMode::WhenRequired),
             page_size: MAX_PAGE,
             limit: None,
-            partial: Mutex::new(HashMap::new()),
+            partial: Mutex::new(BTreeMap::new()),
             pass: PassTrace::default(),
         })
     }
@@ -310,7 +310,7 @@ impl S3Source {
         self.limit.as_ref().map_or(Ok(()), |limit| limit.take())
     }
 
-    fn partial(&self) -> std::sync::MutexGuard<'_, HashMap<String, Partial>> {
+    fn partial(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Partial>> {
         self.partial.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

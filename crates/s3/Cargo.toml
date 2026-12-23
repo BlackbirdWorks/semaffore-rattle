@@ -18,6 +18,7 @@ sr-time = { path = "../../lib/time" }
 sr-xml = { path = "../../lib/xml" }
 
 [dev-dependencies]
+sr-log = { path = "../../lib/log" }
 sr-tls = { path = "../../lib/tls" }
 
 [lints]

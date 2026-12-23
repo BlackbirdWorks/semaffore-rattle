@@ -60,9 +60,18 @@ fn setup(store: &Arc<MemoryStore>) -> SegmentSetup {
 
 /// Publish one flag set that uses the segments of `yaml`; the first read is the one the loader makes at build.
 async fn publish(registry: &Registry, setup: &SegmentSetup, yaml: &str) -> Arc<Segments> {
-    let doc = SegmentsDocument::from_yaml(&segments_file(yaml)).unwrap();
-    let built = setup.build(&doc.segments);
+    let built = built_from(setup, yaml);
     built.follow_meta().await;
+    install(registry, built)
+}
+
+// apart from `publish`: Rattle can't send a future whose function also lends what these make
+fn built_from(setup: &SegmentSetup, yaml: &str) -> Segments {
+    let doc = SegmentsDocument::from_yaml(&segments_file(yaml)).unwrap();
+    setup.build(&doc.segments)
+}
+
+fn install(registry: &Registry, built: Segments) -> Arc<Segments> {
     let handle = SegmentsHandle(Arc::new(built));
     let set = FlagSetState::new(
         "set".to_owned(),
@@ -277,36 +286,41 @@ fn each_group_is_read_at_its_own_absolute_due_time_and_both_share_one_call() {
     });
 }
 
+// a plain fn, for the reason `publish` is split
+fn publish_two(registry: &Registry, store: &Arc<MemoryStore>) {
+    let setup = setup(store);
+    let handles: Vec<SegmentsHandle> = [FAST, SLOW]
+        .iter()
+        .map(|yaml| {
+            let doc = SegmentsDocument::from_yaml(&segments_file(yaml)).unwrap();
+            SegmentsHandle(Arc::new(setup.build(&doc.segments)))
+        })
+        .collect();
+    let sets = handles
+        .iter()
+        .enumerate()
+        .map(|(at, handle)| {
+            FlagSetState::new(
+                format!("set{at}"),
+                Vec::new(),
+                (BTreeMap::new(), Queries::default()),
+                "v".to_owned(),
+                Arc::new(AtomicU64::new(0)),
+            )
+            .with_segments(BTreeMap::new(), Some(handle.clone()))
+        })
+        .collect();
+    registry.store(Snapshot::new(sets));
+}
+
 #[test]
 fn two_flag_sets_on_one_connection_each_read_on_their_own_schedule() {
     run_single(|rt| async move {
         let store = Arc::new(MemoryStore::new());
         store.put_version("kf", "1");
         store.put_version("kw", "1");
-        let setup = setup(&store);
         let registry = Arc::new(Registry::new());
-        let handles: Vec<SegmentsHandle> = [FAST, SLOW]
-            .iter()
-            .map(|yaml| {
-                let doc = SegmentsDocument::from_yaml(&segments_file(yaml)).unwrap();
-                SegmentsHandle(Arc::new(setup.build(&doc.segments)))
-            })
-            .collect();
-        let sets = handles
-            .iter()
-            .enumerate()
-            .map(|(at, handle)| {
-                FlagSetState::new(
-                    format!("set{at}"),
-                    Vec::new(),
-                    (BTreeMap::new(), Queries::default()),
-                    "v".to_owned(),
-                    Arc::new(AtomicU64::new(0)),
-                )
-                .with_segments(BTreeMap::new(), Some(handle.clone()))
-            })
-            .collect();
-        registry.store(Snapshot::new(sets));
+        publish_two(&registry, &store);
         let run = Run::start(&rt, &registry).await;
         run.advance(100).await;
         assert_eq!(

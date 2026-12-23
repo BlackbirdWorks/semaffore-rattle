@@ -992,8 +992,40 @@ rattle_test(
     crate = ":core_start_check_it",
 )
 
-# Cargo only: tests/store_probe.rs and tests/version_watch.rs. Rattle has no proof yet for sending the future that
-# each of their test bodies makes (`run_single` spawns it).
+# Cargo only: tests/store_probe.rs. Rattle has no proof yet for sending the future that six of its test bodies make
+# (`run_single` spawns it); see the dialect list of AGENTS.md for the forms it takes.
+
+rattle_library(
+    name = "core_version_watch_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/version_watch.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/version_watch.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "version_watch_test",
+    crate = ":core_version_watch_it",
+)
 
 rattle_library(
     name = "core_swap_it",

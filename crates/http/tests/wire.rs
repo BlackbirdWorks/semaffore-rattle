@@ -319,29 +319,20 @@ fn answer_h2(address: SocketAddr, request: &str) -> String {
     out
 }
 
-/// Differences from semaffore that are open (the change is in `src/h2.rs`); a row that starts to match fails the test
-/// through its expected bytes. A 401: semaffore writes `content-length` after `date`, this relay before it. The refused
-/// preflight: an empty 403 has no `content-length` from semaffore, this relay writes `0`, as Go does.
-const REFUSED_PREFLIGHT: &str = "27-api-preflight-refused";
-
-/// `recorded` as this relay answers `row`: it follows Go where an answer with no content has no `content-length`
-/// (semaffore writes `0` on a 304 and on an empty answer to `HEAD`), and the open differences above.
+/// `recorded` as this relay answers `row`. The only difference left follows Go's `http2` server (`writeChunk`, AGENTS
+/// "Declared differences" 17): an answer with no content gets no `content-length` when it is a `304` or an answer to
+/// `HEAD`, where semaffore writes `0`.
 fn as_ported(row: &str, request: &str, recorded: &str) -> String {
-    let mut want = recorded.to_owned();
-    if request.starts_with("HEAD ") || recorded.starts_with("HTTP/2 304 ") {
-        want = want.replace("content-length: 0\r\n", "");
+    // open: an empty 403 has no length from semaffore
+    if row == "27-api-preflight-refused" {
+        return recorded.replace("date: <date>", "date: <date>\r\ncontent-length: 0");
     }
-    if recorded.starts_with("HTTP/2 401 ") {
-        let start = want.find("content-length: ").unwrap();
-        let end = start + want[start..].find("\r\n").unwrap() + 2;
-        let line: String = want.drain(start..end).collect();
-        let date = want.find("date: ").unwrap();
-        want.insert_str(date, &line);
+    if request.starts_with("HEAD ") && recorded.contains("\r\ncontent-length: 0\r\n")
+        || recorded.starts_with("HTTP/2 304 ")
+    {
+        return recorded.replace("content-length: 0\r\n", "");
     }
-    if row == REFUSED_PREFLIGHT {
-        want = want.replace("date: <date>", "content-length: 0\r\ndate: <date>");
-    }
-    want
+    recorded.to_owned()
 }
 
 /// The recorded requests replayed over HTTP/2 with prior knowledge, against what `curl` printed for semaffore.

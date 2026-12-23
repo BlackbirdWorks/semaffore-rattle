@@ -152,8 +152,9 @@ fn expects_continue(head: &RequestHead) -> bool {
         })
 }
 
-/// The headers with a length where the `http2` server of Go gives one: not for a status that has no body, and not for
-/// a `HEAD` answer of which nothing is known. A route names the place of the length among its headers.
+/// The headers with a length as semaffore's server gives one: a route names its own among its headers, and otherwise one
+/// is added, last, only for a body that is sent. As the `http2` server of Go, none for a status that has no body nor for a
+/// `HEAD` answer of which nothing is known.
 fn sized(mut headers: HeaderMap, status: u16, head_only: bool, body: &[u8]) -> HeaderMap {
     if !matches!(status, 100..=199 | 204 | 304) && !(head_only && body.is_empty()) {
         if !headers.contains("content-length") {
@@ -309,14 +310,10 @@ impl Driver<'_> {
         let Some(stream) = self.streams.get_mut(&id) else {
             return;
         };
-        let mut headers = sized(
-            response.headers,
-            response.status,
-            stream.head_only,
-            &response.body,
-        );
-        // the service gives no date, and the value is always taken
+        let mut headers = response.headers;
+        // the service gives no date, and the value is always taken; `hyper` puts it ahead of a length it adds itself
         let _ = headers.append("date", http_date());
+        let headers = sized(headers, response.status, stream.head_only, &response.body);
         let done = stream.head_only || response.body.is_empty();
         stream.answer = if done {
             Answer::Ending

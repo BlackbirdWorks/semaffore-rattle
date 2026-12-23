@@ -76,6 +76,7 @@ pub fn request<'a, V: AsRef<[u8]>>(
             target: target.to_owned(),
             version: Version::Http11,
             headers,
+            authority: None,
             peer: SocketAddr::from((Ipv4Addr::LOCALHOST, 50_000)),
             no_delay: true,
         },

@@ -25,6 +25,8 @@ pub struct Head {
     pub target: String,
     /// The protocol.
     pub version: Version,
+    /// The `:authority` of an HTTP/2 request. HTTP/1 names its host in the `host` field.
+    pub authority: Option<String>,
     /// The header fields.
     pub headers: HeaderMap,
     /// The client; an IPv4 client of a socket of both families is an IPv4 address.

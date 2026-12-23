@@ -11,7 +11,9 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use sr_core::loader::{Loader, LoaderConfig, SetSource};
 use sr_core::source::{
@@ -21,11 +23,13 @@ use sr_core::state::{Registry, Status};
 use sr_core::trace::{
     Attr, Component, Parent, ServerStart, Span, SpanEnd, SpanKind, Trace, Tracer,
 };
+use sr_http::listen::{serve, Env, Limits, Server, Stats};
 use sr_http::server::{router, AppState, Settings};
 use sr_http::service::{Body, BodyError, Head, Request, Response, Service, Version};
 use sr_http::spanattr::SpanEntries;
 use sr_http::traced::Traced;
-use sr_rt::Handle;
+use sr_rt::net::TcpListener;
+use sr_rt::{oneshot, Handle, ManualTimer};
 use support::at;
 
 /// `wire-parity-key`.
@@ -327,6 +331,7 @@ impl Sent {
             target: self.target,
             version: self.version,
             headers,
+            authority: None,
             peer: "127.0.0.1:4000".parse().unwrap(),
             no_delay: true,
         };
@@ -602,5 +607,64 @@ fn a_header_on_a_span_is_bounded() {
             bulk.attrs["http.request.header.x-tenant"],
             Attr::Strs(vec!["é".repeat(128); 8])
         );
+    });
+}
+
+/// A request of HTTP/2 names its host in `:authority`; semaffore puts that on the span when there is no `host`.
+#[test]
+fn the_server_span_of_an_http2_request_names_its_authority() {
+    let cases: [(&str, &[(&str, &str)], &str); 3] = [
+        (
+            "the authority",
+            &[(":authority", "relay.example:8080")],
+            "relay.example:8080",
+        ),
+        (
+            "a host field wins",
+            &[(":authority", "relay.example"), ("host", "named.example")],
+            "named.example",
+        ),
+        ("neither", &[], ""),
+    ];
+    support::run(move |handle| async move {
+        for (name, fields, host) in cases {
+            let spans = Spans::default();
+            let recorder = Recorder {
+                spans: Arc::clone(&spans),
+                trusted: false,
+            };
+            let service = Traced::new(router(state(&handle).await), Arc::new(recorder));
+            let socket = TcpListener::bind(&handle, "127.0.0.1:0".parse().unwrap(), 4).unwrap();
+            let address = socket.local_addr().unwrap();
+            let env = Env {
+                handle: handle.clone(),
+                timer: Arc::new(ManualTimer::new()),
+                log: support::logger().0,
+                stats: Arc::new(Stats::default()),
+            };
+            let server = Server {
+                socket,
+                service: Arc::new(service),
+                tls: None,
+                limits: Limits::api(true, Duration::ZERO),
+            };
+            let (stop, stopped) = oneshot::channel::<()>();
+            let served = handle.spawn(serve(server, env, async move {
+                let _ = stopped.await;
+            }));
+            let stream = TcpStream::connect(address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(60)))
+                .unwrap();
+            let mut client = support::h2::H2::start(stream, &[]);
+            let block = client.head(1, "GET", "/nope", fields, true);
+            client.send(&block);
+            client.answers(1);
+            drop(client);
+            let _ = stop.send(());
+            served.await.unwrap();
+            let got = spans.lock().unwrap()[0].start.clone().unwrap().host;
+            assert_eq!(got, host, "{name}");
+        }
     });
 }

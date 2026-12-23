@@ -162,7 +162,11 @@ impl Traced {
             .flatten();
         // none of these is checked before this point, and the span queue is bounded by count, not by bytes
         let shown_path = bound(&path);
-        let shown_host = bound(header(head, "host").unwrap_or(""));
+        let shown_host = bound(
+            header(head, "host")
+                .or(head.authority.as_deref())
+                .unwrap_or(""),
+        );
         let shown_method = bound(&head.method);
         let shown_agent = header(head, "user-agent").map(bound);
         let start = ServerStart {

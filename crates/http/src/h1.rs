@@ -269,6 +269,7 @@ impl Conn {
                         Wire::Http10 => Version::Http10,
                         Wire::Http11 => Version::Http11,
                     },
+                    authority: None,
                     headers: head.headers().clone(),
                     peer: self.peer,
                     no_delay: self.no_delay,

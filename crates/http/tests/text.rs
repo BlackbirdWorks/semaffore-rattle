@@ -24,6 +24,7 @@ fn a_request_prints_its_method_and_version_alone() {
             target: "/hidden-path".to_owned(),
             version: Version::Http11,
             headers,
+            authority: None,
             peer: "127.0.0.1:1".parse().expect("address"),
             no_delay: true,
         },

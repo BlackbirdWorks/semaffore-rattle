@@ -268,6 +268,7 @@ impl Driver<'_> {
             method: head.method().to_owned(),
             target: head.path().to_owned(),
             version: Version::H2,
+            authority: head.authority().map(str::to_owned),
             headers: head.headers().clone(),
             peer: self.conn.peer,
             no_delay: self.conn.no_delay,

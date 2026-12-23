@@ -355,6 +355,7 @@ async fn get(state: &AppState, method: &str) -> Response {
         target: "/info".to_owned(),
         version: sr_http::service::Version::Http11,
         headers: sr_http1::HeaderMap::new(),
+        authority: None,
         peer: "127.0.0.1:1".parse().unwrap(),
         no_delay: true,
     };

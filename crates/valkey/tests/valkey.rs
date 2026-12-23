@@ -1277,7 +1277,7 @@ fn a_replica_only_address_connects_read_only() {
 }
 
 #[test]
-fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() {
+fn a_standalone_client_reads_on_the_primary_and_writes_reach_it() {
     let (Some(ports), Some(replicas)) = (ports(ADDRESS), ports(REPLICA)) else {
         return;
     };
@@ -1297,6 +1297,7 @@ fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() {
         let both = [ports[0], replicas[0]];
         let store = connect(&handle, &timer, &both, ", atomic: false", &options).await;
         let segments = segments(&timer, &store, DEFS);
+        assert_eq!(replica.cli(&["CONFIG", "RESETSTAT"]).await, "OK");
         assert_eq!(
             state(&segments, "s", "alice").await,
             (SegmentState::Member, false)
@@ -1310,6 +1311,8 @@ fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() {
             state(&segments, "snap", "alice").await.0,
             SegmentState::Member
         );
+        // GLIDE sends a batch to the primary also with replica preference
+        assert_eq!(replica.calls("smismember").await, 0);
         // a write goes to the primary (never READONLY) and reaches the replica
         let add = ["SADD", &key, "dora"].map(str::to_owned).to_vec();
         assert_eq!(store.transaction(&[add]).await, Ok(vec![None]));

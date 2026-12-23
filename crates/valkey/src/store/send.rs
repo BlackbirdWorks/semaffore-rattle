@@ -102,7 +102,8 @@ async fn one(
 ) -> Result<Vec<Value>, ClientError> {
     let replica = mode.read && read_from == ReadFrom::PreferReplica;
     match client {
-        Client::Standalone(client) if replica => client.read_replica(pipeline).await,
+        // GLIDE's standalone client sends every pipeline to the primary, whatever it reads from, and semaffore sends
+        // nothing but pipelines
         Client::Standalone(client) => client.send(pipeline).await,
         Client::Cluster(client) if replica => client.read_replica(slot, pipeline).await,
         Client::Cluster(client) => client.send(slot, pipeline).await,

@@ -32,7 +32,7 @@ use sr_json::Value;
 use sr_rt::{Handle, ThreadTimer, Timer};
 use sr_rules::{SegmentLookup, SegmentState, SegmentStatus};
 use sr_valkey::usage::{Layout, Retention, ValkeyUsageSink};
-use sr_valkey::{slot_of, GlideOptions, ValkeyStore};
+use sr_valkey::{slot_of, GlideOptions, ReadFrom, ValkeyStore};
 use store_support::{free_port, store_with, Gate};
 use support::{bulk, until, Act, Fake};
 
@@ -1158,4 +1158,71 @@ fn a_write_on_a_replica_is_the_read_only_error_and_is_not_retried() {
         drop(sink);
         fake.stop().await;
     });
+}
+
+/// Where lookups go with replica preference (GLIDE): the standalone client sends every pipeline to the primary
+/// (`standalone_client.rs` `send_pipeline`), the cluster client sends a pipeline of reads to a replica of the slot.
+#[test]
+fn replica_preference_moves_the_lookups_of_a_cluster_only() {
+    for (name, cluster, atomic) in [
+        ("standalone, transaction", false, ""),
+        ("standalone, plain", false, ", atomic: false"),
+        ("cluster, transaction", true, ""),
+        ("cluster, plain", true, ", atomic: false"),
+    ] {
+        run(|handle, timer| async move {
+            let ports = Arc::new(OnceLock::<(u16, u16)>::new());
+            let node = |replica: bool| {
+                let ports = Arc::clone(&ports);
+                let conns: Mutex<BTreeMap<usize, Conn>> = Mutex::default();
+                Fake::start(&handle, move |number, words| {
+                    let (primary, second) = ports.get().copied().unwrap_or_default();
+                    match words.first().map_or("", String::as_str) {
+                        "INFO" if replica => support::send(&bulk("# Replication\r\nrole:slave\r\n")),
+                        "CLUSTER" if cluster => support::send(&format!(
+                            "*1\r\n*4\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{primary}\r\n*2\r\n$9\r\n127.0.0.1\r\n:{second}\r\n"
+                        )),
+                        _ => {
+                            let mut conns = conns.lock().unwrap_or_else(PoisonError::into_inner);
+                            answer(
+                                &Script::default(),
+                                conns.entry(number).or_default(),
+                                words,
+                                None,
+                            )
+                        }
+                    }
+                })
+            };
+            let (primary, replica) = (node(false), node(true));
+            ports
+                .set((primary.address.port(), replica.address.port()))
+                .unwrap();
+            let options = GlideOptions {
+                cluster,
+                read_from: Some(ReadFrom::PreferReplica),
+                ..GlideOptions::default()
+            };
+            let both = [primary.address.port(), replica.address.port()];
+            let extra = format!("{TIMEOUTS}{atomic}");
+            let store = connected(store_with(&handle, &timer, &both, &extra, &options).await).await;
+            let got = store.round_trip(&store_support::members("k")).await;
+            assert!(got.is_ok(), "{name}: {got:?}");
+            let lookups = |fake: &Fake| {
+                fake.log
+                    .words()
+                    .iter()
+                    .filter(|w| w.starts_with("SMISMEMBER"))
+                    .count()
+            };
+            assert_eq!(
+                (lookups(&primary), lookups(&replica)),
+                if cluster { (0, 1) } else { (1, 0) },
+                "{name}"
+            );
+            store.close().await;
+            primary.stop().await;
+            replica.stop().await;
+        });
+    }
 }

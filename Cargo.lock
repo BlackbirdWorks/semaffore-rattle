@@ -637,10 +637,15 @@ name = "sr-otel"
 version = "0.0.0"
 dependencies = [
  "sr-config",
+ "sr-core",
  "sr-crypto",
+ "sr-httpclient",
  "sr-log",
  "sr-otlp",
+ "sr-rt",
  "sr-sys",
+ "sr-tls",
+ "sr-tls-ffi",
 ]
 
 [[package]]

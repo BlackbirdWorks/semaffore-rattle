@@ -10,10 +10,15 @@ workspace = true
 
 [dependencies]
 sr-config = { path = "../config" }
+sr-core = { path = "../core" }
+sr-httpclient = { path = "../../lib/httpclient" }
 sr-log = { path = "../../lib/log" }
 sr-otlp = { path = "../../lib/otlp" }
+sr-rt = { path = "../../lib/rt" }
 sr-sys = { path = "../../lib/sys" }
+sr-tls = { path = "../../lib/tls" }
 
 [dev-dependencies]
+sr-tls-ffi = { path = "../../ffi/tls", features = ["test-support"] }
 sr-crypto = { path = "../../lib/crypto" }
 

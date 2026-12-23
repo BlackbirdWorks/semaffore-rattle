@@ -1,5 +1,7 @@
 load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 
+exports_files(["Cargo.toml"])
+
 rattle_library(
     name = "sr_rt",
     const_eval = True,
@@ -220,7 +222,6 @@ rattle_library(
     const_eval = True,
     crate_edition = "2021",
     root = "tests/net.rs",
-    tags = ["manual"],
     deps = [
         ":sr_rt",
         "//lib/sys:sr_sys",

@@ -49,11 +49,16 @@ impl Signals {
     ///
     /// The read failed, or the runtime has stopped.
     pub async fn recv(&self) -> io::Result<Signal> {
-        self.io
-            .when(Direction::Read, |signals| {
-                signals.try_next()?.ok_or(ErrorKind::WouldBlock.into())
-            })
-            .await
+        loop {
+            let tick = self.io.ready(Direction::Read).await?;
+            let next = match self.io.get().try_next() {
+                Ok(next) => next.ok_or(ErrorKind::WouldBlock.into()),
+                Err(error) => Err(error),
+            };
+            if let Some(result) = self.io.settle(Direction::Read, tick, next) {
+                return result;
+            }
+        }
     }
 }
 

@@ -219,32 +219,37 @@ impl<T: AsRawFd> Registered<T> {
         &self.registration.reactor
     }
 
-    /// Makes `call` once the descriptor is ready, again each time it would block. Dropping the future between calls
-    /// loses nothing, as a call that moved bytes returns in the same poll.
-    pub(crate) async fn when<R>(
+    /// Waits until the side of `direction` may be ready, and gives the tick to hand to [`Self::settle`].
+    ///
+    /// A caller loops: wait, make the call, settle. Dropping it between calls loses nothing, as a call that moved
+    /// bytes returns in the same poll. There is no method that takes the call: its future would hold a function,
+    /// and another crate that awaits such a future is refused by the Rattle compiler.
+    pub(crate) fn ready(&self, direction: Direction) -> Ready<'_> {
+        Ready {
+            source: &self.registration.source,
+            direction,
+            key: None,
+        }
+    }
+
+    /// The result of a call made after [`Self::ready`], or nothing if it has to wait and try again.
+    pub(crate) fn settle<R>(
         &self,
         direction: Direction,
-        mut call: impl FnMut(&T) -> io::Result<R>,
-    ) -> io::Result<R> {
-        let source = &self.registration.source;
-        loop {
-            let tick = Ready {
-                source,
-                direction,
-                key: None,
-            }
-            .await?;
-            match call(&self.io) {
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                    let mut readiness = lock(&source.readiness);
-                    let side = readiness.side(direction);
-                    if side.tick == tick {
-                        side.ready = false;
-                    }
+        tick: u64,
+        result: io::Result<R>,
+    ) -> Option<io::Result<R>> {
+        match result {
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                let mut readiness = lock(&self.registration.source.readiness);
+                let side = readiness.side(direction);
+                if side.tick == tick {
+                    side.ready = false;
                 }
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                result => return result,
+                None
             }
+            Err(error) if error.kind() == ErrorKind::Interrupted => None,
+            result => Some(result),
         }
     }
 }
@@ -268,7 +273,7 @@ impl Drop for Registration {
 }
 
 /// Ends with the tick of the side once it is ready.
-struct Ready<'a> {
+pub(crate) struct Ready<'a> {
     source: &'a Source,
     direction: Direction,
     key: Option<u64>,

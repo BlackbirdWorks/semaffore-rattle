@@ -88,7 +88,7 @@ Dialect, do and don't:
 | `#[derive(Debug)]` over a std type that may lack it | write the `impl` |
 | computed flags, families or lengths given to `std::os::linux` | branch and pass literals; paths end in NUL |
 | rely on `HashMap` order or on `HashMap::new()` for outside keys | `lib/hashseed` or `BTreeMap` |
-| a `pub async fn` whose future holds a closure while another crate awaits it (compiler bug: the MIR "fails its type check") | start the work before the first await and hold only its handle |
+| a `pub async fn` whose future holds a closure while another crate awaits it (compiler bug: the MIR "fails its type check") | start the work before the first await and hold only its handle, or loop over a named future (`Registered::ready`) and make the call inline, as `lib/rt`'s sockets do |
 | `HashSet<String>` where another crate's port says `HashSet<String, RandomState>` | name the hasher: the default is another type |
 | an array of long `include_str!`s, or `map_or_default` | `push_str` each part; `map(..).unwrap_or_default()` |
 

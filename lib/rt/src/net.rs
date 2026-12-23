@@ -53,10 +53,13 @@ impl TcpListener {
     /// The system refused, for instance for want of descriptors; the listener is still usable. Or the runtime has
     /// stopped.
     pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
-        let (stream, peer) = self
-            .io
-            .when(Direction::Read, std::net::TcpListener::accept)
-            .await?;
+        let (stream, peer) = loop {
+            let tick = self.io.ready(Direction::Read).await?;
+            let accepted = self.io.get().accept();
+            if let Some(result) = self.io.settle(Direction::Read, tick, accepted) {
+                break result?;
+            }
+        };
         stream.set_nonblocking(true)?;
         let stream = TcpStream {
             io: Registered::new(self.io.reactor(), stream)?,
@@ -78,6 +81,17 @@ impl fmt::Debug for TcpListener {
     }
 }
 
+/// Whether a connect that was started has ended, and how.
+fn connected(stream: &std::net::TcpStream) -> io::Result<()> {
+    if let Some(error) = stream.take_error()? {
+        return Err(error);
+    }
+    match stream.peer_addr() {
+        Err(error) if error.kind() == ErrorKind::NotConnected => Err(ErrorKind::WouldBlock.into()),
+        peer => peer.map(drop),
+    }
+}
+
 /// A connection. Dropping it closes it.
 pub struct TcpStream {
     io: Registered<std::net::TcpStream>,
@@ -91,18 +105,14 @@ impl TcpStream {
     /// The connection was refused or could not be made, or the runtime has stopped.
     pub async fn connect(handle: &Handle, address: SocketAddr) -> io::Result<Self> {
         let io = Registered::new(handle.reactor(), sr_sys::connect(address)?)?;
-        io.when(Direction::Write, |stream| {
-            if let Some(error) = stream.take_error()? {
-                return Err(error);
+        loop {
+            let tick = io.ready(Direction::Write).await?;
+            let outcome = connected(io.get());
+            if let Some(result) = io.settle(Direction::Write, tick, outcome) {
+                result?;
+                break;
             }
-            match stream.peer_addr() {
-                Err(error) if error.kind() == ErrorKind::NotConnected => {
-                    Err(ErrorKind::WouldBlock.into())
-                }
-                peer => peer.map(drop),
-            }
-        })
-        .await?;
+        }
         Ok(Self { io })
     }
 
@@ -112,9 +122,14 @@ impl TcpStream {
     ///
     /// The connection failed, or the runtime has stopped.
     pub async fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.io
-            .when(Direction::Read, |mut stream| stream.read(buffer))
-            .await
+        loop {
+            let tick = self.io.ready(Direction::Read).await?;
+            let mut stream = self.io.get();
+            let count = stream.read(buffer);
+            if let Some(result) = self.io.settle(Direction::Read, tick, count) {
+                return result;
+            }
+        }
     }
 
     /// Fills `buffer`. Unlike [`Self::read`], dropping this future may lose what it had read.
@@ -140,9 +155,14 @@ impl TcpStream {
     ///
     /// The connection failed, or the runtime has stopped.
     pub async fn write(&self, bytes: &[u8]) -> io::Result<usize> {
-        self.io
-            .when(Direction::Write, |mut stream| stream.write(bytes))
-            .await
+        loop {
+            let tick = self.io.ready(Direction::Write).await?;
+            let mut stream = self.io.get();
+            let count = stream.write(bytes);
+            if let Some(result) = self.io.settle(Direction::Write, tick, count) {
+                return result;
+            }
+        }
     }
 
     /// Writes all of `bytes`, waiting while the peer does not read. A caller that drops this future cannot tell how

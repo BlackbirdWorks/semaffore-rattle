@@ -105,7 +105,7 @@ pub fn bounded<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> 
         }
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("no answer within {LIMIT:?}"),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            std::panic::resume_unwind(handle.join().expect_err("worker ended without an answer"))
+            panic!("worker ended without an answer")
         }
     }
 }

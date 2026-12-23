@@ -166,7 +166,7 @@ fn a_listener_without_tls_loads() {
 #[test]
 fn the_text_names_the_key_and_no_value() {
     let error = listener("ops", "tls: {key: {fromEnv: SECRET_NAME_MARKER}}").err();
-    let text = error.map_or_default(|e| e.to_string());
+    let text = error.map(|e| e.to_string()).unwrap_or_default();
     assert!(text.contains("server.listeners[0].tls.cert"), "{text}");
     assert!(!text.contains("SECRET_NAME_MARKER"), "{text}");
 }

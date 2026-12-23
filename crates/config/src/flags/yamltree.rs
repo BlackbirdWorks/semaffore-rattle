@@ -1387,7 +1387,7 @@ fn digit_value(n: u32, digit: u8) -> u32 {
 }
 
 impl Cursor<'_> {
-    const fn peek(&self) -> Option<u8> {
+    fn peek(&self) -> Option<u8> {
         self.rest.first().copied()
     }
 

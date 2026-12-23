@@ -10,15 +10,9 @@ use sr_config::{
     SegmentsDocument, SetFile, UtcTime,
 };
 
-macro_rules! fixture {
-    ($name:literal) => {
-        include_str!(concat!("fixtures/", $name))
-    };
-}
-
 #[test]
 fn bootstrap_s3_valkey_is_typed() {
-    let boot = Bootstrap::from_yaml(fixture!("bootstrap-s3-valkey.yaml")).unwrap();
+    let boot = Bootstrap::from_yaml(include_str!("fixtures/bootstrap-s3-valkey.yaml")).unwrap();
     assert_eq!(boot.version, 2);
     assert_eq!(boot.connections.len(), 2);
     let Some(Connection::S3(s3)) = boot.connections.get("control") else {
@@ -51,7 +45,7 @@ fn bootstrap_s3_valkey_is_typed() {
 
 #[test]
 fn a_full_semaphore_bootstrap_loads_and_names_what_is_ignored() {
-    let boot = Bootstrap::from_yaml(fixture!("bootstrap-full-ignored.yaml")).unwrap();
+    let boot = Bootstrap::from_yaml(include_str!("fixtures/bootstrap-full-ignored.yaml")).unwrap();
     let ignored: Vec<String> = boot.ignored.iter().map(ToString::to_string).collect();
     assert!(ignored.iter().any(|key| key == "notifiers"), "{ignored:?}");
 }
@@ -131,7 +125,7 @@ fn flags_keep_source_text_keys_and_utc_dates() {
     let keys: Vec<&str> = flags.0.keys().map(String::as_str).collect();
     assert_eq!(keys, vec!["123", "2024-01-01", "on"]);
 
-    let rollouts = Flags::from_yaml(fixture!("flags-rollouts.yaml")).unwrap();
+    let rollouts = Flags::from_yaml(include_str!("fixtures/flags-rollouts.yaml")).unwrap();
     let flag = rollouts.0.get("rollout-flag").unwrap();
     assert_eq!(flag.version.as_deref(), Some("1.2"));
     let start = flag.experimentation.unwrap().start.unwrap();
@@ -156,7 +150,7 @@ fn flags_keep_source_text_keys_and_utc_dates() {
 
 #[test]
 fn quoted_strings_stay_strings() {
-    let flags = Flags::from_yaml(fixture!("flags-quoted-strings.yaml")).unwrap();
+    let flags = Flags::from_yaml(include_str!("fixtures/flags-quoted-strings.yaml")).unwrap();
     let variations = flags.0.get("quoted").unwrap().variations().unwrap();
     let values: Vec<Option<&str>> = ["a", "b", "c", "d", "e", "f"]
         .iter()
@@ -247,7 +241,8 @@ fn byte_sizes() {
 
 #[test]
 fn segments_files() {
-    let doc = SegmentsDocument::from_yaml(fixture!("segments-valkey-lookup.yaml")).unwrap();
+    let doc =
+        SegmentsDocument::from_yaml(include_str!("fixtures/segments-valkey-lookup.yaml")).unwrap();
     assert_eq!(doc.segments.len(), 2);
     let beta = doc.segments.first().unwrap();
     assert_eq!(beta.name, "beta");
@@ -258,7 +253,7 @@ fn segments_files() {
         .as_deref()
         .is_some_and(|k| k.starts_with("semaphore:segment:") && k.ends_with("beta}")));
 
-    let mixed = SegmentsDocument::from_yaml(fixture!("segments-mixed.yaml")).unwrap();
+    let mixed = SegmentsDocument::from_yaml(include_str!("fixtures/segments-mixed.yaml")).unwrap();
     assert_eq!(
         mixed
             .segments
@@ -284,7 +279,8 @@ fn segments_files() {
     );
 
     let err =
-        SegmentsDocument::from_yaml(fixture!("invalid-segments-keys-snapshot.yaml")).unwrap_err();
+        SegmentsDocument::from_yaml(include_str!("fixtures/invalid-segments-keys-snapshot.yaml"))
+            .unwrap_err();
     assert!(
         err.to_string().contains("the keys layout is lookup-only"),
         "{err}"
@@ -293,7 +289,7 @@ fn segments_files() {
 
 #[test]
 fn flag_set_files() {
-    let set = SetFile::from_yaml(fixture!("setfile-s3-valkey.yaml")).unwrap();
+    let set = SetFile::from_yaml(include_str!("fixtures/setfile-s3-valkey.yaml")).unwrap();
     assert_eq!(
         set.flags.first().unwrap().key.as_deref(),
         Some("flags/checkout.yaml")
@@ -307,7 +303,7 @@ fn flag_set_files() {
         Err(ConfigError::Yaml(_))
     ));
 
-    let doc = FlagSetDocument::from_yaml(fixture!("flagset-document.yaml")).unwrap();
+    let doc = FlagSetDocument::from_yaml(include_str!("fixtures/flagset-document.yaml")).unwrap();
     assert_eq!(doc.flag_sets.len(), 2);
     assert_eq!(doc.flag_sets.first().unwrap().name, "checkout");
 }

@@ -1,0 +1,688 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sr_config",
+    const_eval = True,
+    crate_edition = "2021",
+    visibility = [
+        "//crates/eval:__pkg__",
+        "//crates/core:__pkg__",
+        "//crates/file:__pkg__",
+        "//crates/http:__pkg__",
+        "//crates/otel:__pkg__",
+        "//crates/s3:__pkg__",
+        "//crates/semaffore:__pkg__",
+        "//crates/valkey:__pkg__",
+    ],
+    deps = [
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_library(
+    name = "config_after_document_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/after_document.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/after_document.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "after_document_test",
+    crate = ":config_after_document_it",
+)
+
+rattle_library(
+    name = "config_apikey_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/apikey.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/apikey.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "apikey_test",
+    crate = ":config_apikey_it",
+)
+
+# tests/bootstrap_golden.rs runs under cargo only: its data is a string of 64 KiB or more, which Rattle does not take yet.
+
+rattle_library(
+    name = "config_connection_forms_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/connection_forms.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/connection_forms.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "connection_forms_test",
+    crate = ":config_connection_forms_it",
+)
+
+rattle_library(
+    name = "config_connection_serves_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/connection_serves.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/connection_serves.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "connection_serves_test",
+    crate = ":config_connection_serves_it",
+)
+
+rattle_library(
+    name = "config_credentials_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/credentials.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/credentials.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "credentials_test",
+    crate = ":config_credentials_it",
+)
+
+rattle_library(
+    name = "config_dates_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/dates.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/dates.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "dates_test",
+    crate = ":config_dates_it",
+)
+
+rattle_library(
+    name = "config_deep_and_empty_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/deep_and_empty.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/deep_and_empty.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "deep_and_empty_test",
+    crate = ":config_deep_and_empty_it",
+)
+
+rattle_library(
+    name = "config_depth_limits_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/depth_limits.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/depth_limits.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "depth_limits_test",
+    crate = ":config_depth_limits_it",
+)
+
+rattle_library(
+    name = "config_exporter_bounds_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/exporter_bounds.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/exporter_bounds.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "exporter_bounds_test",
+    crate = ":config_exporter_bounds_it",
+)
+
+rattle_library(
+    name = "config_fixtures_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/fixtures.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/fixtures.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "fixtures_test",
+    crate = ":config_fixtures_it",
+)
+
+rattle_library(
+    name = "config_flag_file_faults_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/flag_file_faults.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/flag_file_faults.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "flag_file_faults_test",
+    crate = ":config_flag_file_faults_it",
+)
+
+# tests/flag_file_rows.rs runs under cargo only: its data is a string of 64 KiB or more, which Rattle does not take yet.
+
+rattle_library(
+    name = "config_flag_scalars_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/flag_scalars.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/flag_scalars.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "flag_scalars_test",
+    crate = ":config_flag_scalars_it",
+)
+
+rattle_library(
+    name = "config_flag_sources_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/flag_sources.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/flag_sources.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "flag_sources_test",
+    crate = ":config_flag_sources_it",
+)
+
+# tests/flag_variation_rows.rs runs under cargo only: its data is a string of 64 KiB or more, which Rattle does not take yet.
+
+# tests/fuzz_bootstrap.rs runs under cargo only: its data is a string of 64 KiB or more, which Rattle does not take yet.
+
+# tests/fuzz_flags.rs runs under cargo only: its data is a string of 64 KiB or more, which Rattle does not take yet.
+
+rattle_library(
+    name = "config_fuzz_segments_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/fuzz_segments.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/fuzz_segments.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "fuzz_segments_test",
+    crate = ":config_fuzz_segments_it",
+)
+
+rattle_library(
+    name = "config_fuzz_setfile_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/fuzz_setfile.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/fuzz_setfile.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "fuzz_setfile_test",
+    crate = ":config_fuzz_setfile_it",
+)
+
+rattle_library(
+    name = "config_go_alias_date_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/go_alias_date.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/go_alias_date.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "go_alias_date_test",
+    crate = ":config_go_alias_date_it",
+)
+
+rattle_library(
+    name = "config_listener_tls_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/listener_tls.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/listener_tls.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "listener_tls_test",
+    crate = ":config_listener_tls_it",
+)
+
+rattle_library(
+    name = "config_retry_mode_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/retry_mode.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/retry_mode.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "retry_mode_test",
+    crate = ":config_retry_mode_it",
+)
+
+# tests/segments_golden.rs runs under cargo only: its data is a string of 64 KiB or more, which Rattle does not take yet.
+
+rattle_library(
+    name = "config_semaphore_tree_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/semaphore_tree.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/semaphore_tree.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "semaphore_tree_test",
+    crate = ":config_semaphore_tree_it",
+)
+
+rattle_library(
+    name = "config_sentinel_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/sentinel.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/sentinel.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "sentinel_test",
+    crate = ":config_sentinel_it",
+)
+
+# tests/set_file_golden.rs runs under cargo only: its data is a string of 64 KiB or more, which Rattle does not take yet.
+
+rattle_library(
+    name = "config_to_json_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/to_json.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/to_json.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "to_json_test",
+    crate = ":config_to_json_it",
+)
+
+rattle_library(
+    name = "config_tracing_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/tracing.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/tracing.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "tracing_test",
+    crate = ":config_tracing_it",
+)
+
+rattle_library(
+    name = "config_unknown_fields_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/unknown_fields.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/unknown_fields.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "unknown_fields_test",
+    crate = ":config_unknown_fields_it",
+)
+
+rattle_library(
+    name = "config_valkey_retry_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/valkey_retry.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/valkey_retry.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "valkey_retry_test",
+    crate = ":config_valkey_retry_it",
+)
+
+rattle_library(
+    name = "config_yaml_error_text_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/yaml_error_text.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/yaml_error_text.rs",
+    tags = ["manual"],
+    deps = [
+        ":sr_config",
+        "//lib/crypto:sr_crypto",
+        "//lib/json:sr_json",
+        "//lib/time:sr_time",
+        "//lib/yaml:sr_yaml",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "yaml_error_text_test",
+    crate = ":config_yaml_error_text_it",
+)

@@ -170,7 +170,7 @@ pub(crate) trait De: Copy {
 }
 
 /// The keys of a struct: each name, and whether a list may end before it.
-pub(crate) type Fields = [(&'static str, bool)];
+pub(crate) type Field = (&'static str, bool);
 
 fn one_of(names: &[&str]) -> String {
     let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
@@ -191,7 +191,7 @@ pub(crate) fn missing(name: &str) -> ReadError {
 pub(crate) fn read_struct<D: De>(
     node: D,
     name: &str,
-    fields: &Fields,
+    fields: &[Field],
     deny: bool,
     mut set: impl FnMut(usize, D) -> Result<(), ReadError>,
 ) -> Result<(), ReadError> {

@@ -554,6 +554,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sr-file"
+version = "0.0.0"
+dependencies = [
+ "sr-config",
+ "sr-core",
+ "sr-crypto",
+ "sr-json",
+ "sr-log",
+ "sr-rt",
+ "sr-sys",
+ "sr-time",
+ "sr-yaml",
+]
+
+[[package]]
 name = "sr-h2"
 version = "0.1.0"
 dependencies = [

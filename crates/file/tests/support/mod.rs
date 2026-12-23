@@ -1,0 +1,65 @@
+// each test binary uses a part
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+
+pub mod conformance;
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use sr_core::cache::Clock;
+use sr_file::StateDir;
+use sr_rt::{Handle, Runtime};
+use sr_time::Timestamp;
+
+/// Runs `test` on a runtime of its own and asserts that it leaves no task behind.
+pub fn run<F: Future<Output = ()>>(test: impl FnOnce(Handle) -> F) {
+    let mut runtime = Runtime::new(2).unwrap();
+    let handle = runtime.handle();
+    runtime.block_on(test(handle));
+    assert_eq!(runtime.alive_tasks(), 0, "a task of the test is left");
+    runtime.shutdown(Duration::from_secs(30));
+}
+
+/// A directory of its own that goes with the value.
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    pub fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("sr-file-{}-{next}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A clock that stands still.
+pub struct At(pub Timestamp);
+
+impl Clock for At {
+    fn now(&self) -> Timestamp {
+        self.0
+    }
+}
+
+pub fn state_dir(handle: &Handle, dir: impl Into<PathBuf>) -> StateDir {
+    StateDir::new(handle, dir, Arc::new(At(Timestamp::UNIX_EPOCH)))
+}

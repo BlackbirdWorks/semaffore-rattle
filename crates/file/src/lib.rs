@@ -1,0 +1,374 @@
+//! The file source: a directory as a source of flag set files. A development and test source, the `file` connection of
+//! semaphore's bootstrap (`internal/relay/bootstrap/connection_file.go`), and the cache directory [`StateDir`].
+
+mod beneath;
+mod cache;
+mod envelope;
+mod yaml;
+
+pub use cache::StateDir;
+
+use std::fs::Metadata;
+use std::io::{ErrorKind, Read};
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use sr_core::source::{
+    BoxFuture, FolderPage, Object, ObjectInfo, Source, SourceError, Version, MAX_OBJECT_BYTES,
+};
+use sr_rt::Handle;
+use sr_sys::flags;
+
+use beneath::Root;
+
+/// The errors of a link loop, of a socket or a device without a driver, which cannot be opened at all, and of a path
+/// that leaves the root: `ELOOP`, `ENXIO`, `ENODEV`, `EOPNOTSUPP`, `EXDEV`.
+const REFUSED: [i32; 5] = [40, 6, 19, 95, 18];
+
+/// A directory as a source.
+#[derive(Debug, Clone)]
+pub struct FileSource {
+    handle: Handle,
+    root: PathBuf,
+}
+
+impl FileSource {
+    /// A source of the files below `root`, read on the blocking threads of `handle`.
+    #[must_use]
+    pub fn new(handle: &Handle, root: impl Into<PathBuf>) -> Self {
+        Self {
+            handle: handle.clone(),
+            root: root.into(),
+        }
+    }
+
+    /// Whether the root is a directory now (semaphore `filestore.New`): a relay does not start with a root that is not
+    /// there. One that goes away later is a failed listing, not an empty one.
+    ///
+    /// # Errors
+    /// [`SourceError::RootUnavailable`].
+    pub async fn check_root(&self) -> Result<(), SourceError> {
+        match sr_rt::fs::metadata(&self.handle, &self.root).await {
+            Ok(meta) if meta.is_dir() => Ok(()),
+            Ok(_) | Err(_) => Err(SourceError::RootUnavailable),
+        }
+    }
+
+    fn check_key(key: &str) -> Result<(), SourceError> {
+        let plain = Path::new(key)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+        if key.is_empty() || !plain {
+            return Err(SourceError::BadKey);
+        }
+        Ok(())
+    }
+
+    /// File system calls block: they run beside the runtime.
+    async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T, SourceError> + Send + 'static,
+    ) -> Result<T, SourceError> {
+        self.handle
+            .spawn_blocking(work)
+            .await
+            .map_err(|_| SourceError::failed("interrupted"))?
+    }
+}
+
+/// What a failed file operation means (semaphore `classifyFileError`).
+fn failure(err: &std::io::Error) -> SourceError {
+    match err.kind() {
+        ErrorKind::NotFound | ErrorKind::NotADirectory => SourceError::NotFound,
+        // permissions: no retry changes them
+        ErrorKind::PermissionDenied => SourceError::Denied,
+        _ if err.raw_os_error().is_some_and(|raw| REFUSED.contains(&raw)) => SourceError::Denied,
+        kind => SourceError::failed(kind.to_string()),
+    }
+}
+
+/// The root directory, opened for this one call, so that a replaced mount is followed. Every key is resolved below it
+/// and cannot leave it (semaphore `os.Root`): a relative link inside the root is followed, an absolute one is not.
+fn open_root(root: &Path) -> Result<Root, SourceError> {
+    Root::open(root).map_err(|_| SourceError::RootUnavailable)
+}
+
+/// semaphore opens each directory of a path for reading: one that is only searchable refuses what is below it.
+fn readable_parents(dir: &Root, key: &Path) -> std::io::Result<()> {
+    let parents = key.ancestors().skip(1);
+    for parent in parents.filter(|p| !p.as_os_str().is_empty()) {
+        dir.directory(parent)?;
+    }
+    Ok(())
+}
+
+fn stamp(meta: &Metadata) -> Version {
+    let nanos = modified(meta)
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Version::new(format!("{nanos}-{}", meta.len()))
+}
+
+fn modified(meta: &Metadata) -> Option<SystemTime> {
+    meta.modified().ok()
+}
+
+fn object_info(key: String, meta: &Metadata) -> ObjectInfo {
+    ObjectInfo {
+        key,
+        version: stamp(meta),
+        size: Some(meta.len()),
+        // the full precision the file system keeps (semaphore `info.ModTime().UTC()`)
+        modified: modified(meta),
+    }
+}
+
+/// The entry of a file: a link is described by what it points to, a link to a directory is left out, and one that
+/// cannot be resolved is listed so that a read refuses it by name (semaphore `describeInfo`).
+fn describe(dir: &Root, path: &Path, key: String, meta: &Metadata) -> Option<ObjectInfo> {
+    if !meta.is_symlink() {
+        return Some(object_info(key, meta));
+    }
+    match dir.metadata(path) {
+        Ok(target) => (!target.is_dir()).then(|| object_info(key, &target)),
+        Err(_) => Some(ObjectInfo {
+            key,
+            version: Version::new("unresolved-link"),
+            size: None,
+            modified: None,
+        }),
+    }
+}
+
+/// The entries of one page of a folder (the default page of a listing).
+const FOLDER_PAGE: usize = 1000;
+
+/// The files below the directory part of `prefix` whose key starts with it. A missing directory, or a file in its
+/// place, lists nothing; a root that cannot be opened and a directory that cannot be read are failures.
+fn list_files(
+    root: &Path,
+    start: &Path,
+    prefix: &str,
+    below_too: bool,
+) -> Result<Vec<ObjectInfo>, SourceError> {
+    let dir = open_root(root)?;
+    let gone =
+        |err: &std::io::Error| matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
+    let here = Path::new(".");
+    let first = if start.as_os_str().is_empty() {
+        here
+    } else {
+        start
+    };
+    match readable_parents(&dir, first).and_then(|()| dir.metadata(first)) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok(Vec::new()),
+        Err(err) if gone(&err) => return Ok(Vec::new()),
+        Err(err) => return Err(failure(&err)),
+    }
+    let mut found = Vec::new();
+    let mut pending = vec![start.to_path_buf()];
+    while let Some(below) = pending.pop() {
+        let (_directory, entries) = match dir.entries(&below) {
+            Ok(entries) => entries,
+            Err(err) if gone(&err) => continue,
+            Err(err) => return Err(failure(&err)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| failure(&e))?;
+            let path = below.join(entry.file_name());
+            // semaphore's `os.Root` listing does not fail for a file that goes while it looks: it is not listed
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(err) if gone(&err) => continue,
+                Err(err) => return Err(failure(&err)),
+            };
+            if meta.is_dir() {
+                if below_too {
+                    pending.push(path);
+                }
+                continue;
+            }
+            let key = path
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            if key.starts_with(prefix) {
+                found.extend(describe(&dir, &path, key, &meta));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(found)
+}
+
+fn head_file(root: &Path, key: &str) -> Result<Vec<ObjectInfo>, SourceError> {
+    let dir = open_root(root)?;
+    let path = Path::new(key);
+    // the entry itself, not followed: what the walk of `list` reads for it
+    match readable_parents(&dir, path).and_then(|()| dir.symlink_metadata(path)) {
+        Ok(meta) if !meta.is_dir() => Ok(describe(&dir, path, key.to_owned(), &meta)
+            .into_iter()
+            .collect()),
+        Ok(_) => Ok(Vec::new()),
+        Err(err) => match failure(&err) {
+            SourceError::NotFound => Ok(Vec::new()),
+            other => Err(other),
+        },
+    }
+}
+
+fn read_file(
+    root: &Path,
+    key: &str,
+    // nothing in the product: the test writes the file there, at the one moment that no timing can hit
+    after_read: impl FnOnce(),
+) -> Result<Object, SourceError> {
+    let dir = open_root(root)?;
+    let path = Path::new(key);
+    readable_parents(&dir, path).map_err(|e| failure(&e))?;
+    // one open that never waits (a FIFO would wait for its writer), and what it opened is what is judged: a look before
+    // the open could be of another file (semaphore `filestore.open`)
+    let file = dir
+        .at(path, flags::READ_ONLY | flags::NONBLOCK)
+        .map_err(|e| failure(&e))?;
+    let meta = file.metadata().map_err(|e| failure(&e))?;
+    if !meta.is_file() {
+        return Err(SourceError::Denied);
+    }
+    if meta.len() > MAX_OBJECT_BYTES {
+        return Err(SourceError::TooLarge);
+    }
+    let mut body = Vec::new();
+    file.take(MAX_OBJECT_BYTES.saturating_add(1))
+        .read_to_end(&mut body)
+        .map_err(|e| failure(&e))?;
+    after_read();
+    // the stamp of the open file from before the read: a write during the read changes it, so the next look reads
+    // again, never the new stamp on old bytes
+    Ok(Object {
+        key: key.to_owned(),
+        version: stamp(&meta),
+        body,
+    })
+}
+
+impl Source for FileSource {
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        Box::pin(async move {
+            // the directory part of the prefix is walked, the rest filters the keys
+            let dir_part = prefix.rsplit_once('/').map_or("", |(dir, _)| dir);
+            if !dir_part.is_empty() {
+                Self::check_key(dir_part)?;
+            }
+            let (root, start) = (self.root.clone(), PathBuf::from(dir_part));
+            let prefix = prefix.to_owned();
+            self.blocking(move || list_files(&root, &start, &prefix, true))
+                .await
+        })
+    }
+
+    fn head<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move {
+            if let Err(refused) = Self::check_key(key) {
+                return (Err(refused), false);
+            }
+            let (root, key) = (self.root.clone(), key.to_owned());
+            (self.blocking(move || head_file(&root, &key)).await, false)
+        })
+    }
+
+    fn lists_folders(&self) -> bool {
+        true
+    }
+
+    fn list_folder<'a>(
+        &'a self,
+        folder: &'a str,
+        token: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<FolderPage, SourceError>> {
+        Box::pin(async move {
+            let dir = folder.strip_suffix('/').unwrap_or_default();
+            if !dir.is_empty() {
+                Self::check_key(dir)?;
+            }
+            let (root, start) = (self.root.clone(), PathBuf::from(dir));
+            let folder = folder.to_owned();
+            let mut entries = self
+                .blocking(move || list_files(&root, &start, &folder, false))
+                .await?;
+            entries.retain(|o| token.is_none_or(|after| o.key.as_str() > after));
+            let next = (entries.len() > FOLDER_PAGE).then(|| {
+                entries.truncate(FOLDER_PAGE);
+                entries.last().map(|o| o.key.clone())
+            });
+            Ok(FolderPage {
+                entries,
+                next: next.flatten(),
+            })
+        })
+    }
+
+    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        Box::pin(async move {
+            Self::check_key(key)?;
+            let (root, key) = (self.root.clone(), key.to_owned());
+            self.blocking(move || read_file(&root, &key, || {})).await
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::path::PathBuf;
+
+    use super::{list_files, read_file};
+
+    #[test]
+    fn a_file_written_while_it_is_read_is_read_again() {
+        struct Case {
+            name: &'static str,
+            written: &'static str,
+        }
+        let cases = [
+            Case {
+                name: "a longer content",
+                written: "the second content",
+            },
+            Case {
+                name: "a shorter content",
+                written: "2",
+            },
+        ];
+        for case in cases {
+            let dir = std::env::temp_dir().join(format!(
+                "sr-file-written-{}-{}",
+                std::process::id(),
+                case.written.len()
+            ));
+            std::fs::create_dir(&dir).unwrap();
+            let path = dir.join("f.yaml");
+            std::fs::write(&path, "first").unwrap();
+            let read = read_file(&dir, "f.yaml", || {
+                std::fs::write(&path, case.written).unwrap();
+            })
+            .unwrap();
+            assert_eq!(read.body, b"first", "{}", case.name);
+            let listed = list_files(&dir, &PathBuf::new(), "", true).unwrap();
+            let now = listed.first().map(|info| info.version.clone());
+            assert_ne!(
+                Some(read.version),
+                now,
+                "{}: the next look reads",
+                case.name
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+}

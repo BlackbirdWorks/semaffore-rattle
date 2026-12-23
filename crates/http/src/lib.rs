@@ -17,4 +17,5 @@ pub mod server;
 pub mod service;
 pub mod spanattr;
 pub mod tls;
+pub mod traced;
 mod transport;

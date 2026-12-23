@@ -16,8 +16,10 @@ use sr_http1::HeaderMap;
 use sr_json::{Map, Style, Writer};
 
 use crate::auth::{Admitted, Refusal};
+use crate::config_info;
 use crate::cors;
 use crate::ofrep;
+use crate::otel_info::OpenTelemetryInfo;
 use crate::pretag::TagMemo;
 use crate::service::{Head, Request, Response, Service, Version};
 use crate::spanattr::SpanEntries;
@@ -115,6 +117,8 @@ pub struct Settings {
     pub config_check: Option<Arc<dyn ConfigCheck>>,
     /// What `/info` says of the certificate of each TLS listener; empty when no listener serves TLS.
     pub certificates: Arc<CertRegistry>,
+    /// What `/info` says of OpenTelemetry; none: the field is left out.
+    pub open_telemetry: Option<Arc<OpenTelemetryInfo>>,
     /// What `observability.tracing.spanAttributes` adds to the evaluation spans.
     pub span_entries: Arc<SpanEntries>,
     /// Whether `/readyz` still waits for the segment stores.
@@ -142,6 +146,7 @@ impl Default for Settings {
             usage: None,
             config_check: None,
             certificates: Arc::new(CertRegistry::default()),
+            open_telemetry: None,
             span_entries: Arc::new(SpanEntries::default()),
             store_wait: Arc::new(StoreWait::off()),
             tag_memo: Arc::new(TagMemo::default()),
@@ -547,13 +552,57 @@ fn cross_site(headers: &HeaderMap) -> bool {
         .any(|item| item.trim_ascii().eq_ignore_ascii_case(b"cross-site"))
 }
 
-/// The service of the ops port: the probes, no key, no CORS, cross-site requests refused.
+/// The zero time semaphore sends for `cacheRefresh` when no flag set has loaded.
+const NEVER: &str = "0001-01-01T00:00:00Z";
+
+/// `GET /info`: semaphore `model.InfoResponse`. Unlike the probes it sends no `Cache-Control`, as semaphore does not.
+fn info(state: &AppState) -> Response {
+    let snapshot = state.registry.load();
+    let modified = snapshot.modified();
+    let mut out = Writer::new(Style::Compact);
+    out.begin_object();
+    out.key("cacheRefresh");
+    match modified.values().max() {
+        Some(at) => out.string(&at.to_string()),
+        None => out.string(NEVER),
+    }
+    if !modified.is_empty() {
+        out.key("flagsets");
+        out.begin_object();
+        for (name, at) in modified {
+            out.key(name);
+            out.string(&at.to_string());
+        }
+        out.end_object();
+    }
+    out.key("config");
+    config_info::write(&mut out, &state.status, &snapshot, state.clock.now());
+    if let Some(open_telemetry) = &state.settings.open_telemetry {
+        out.key("openTelemetry");
+        open_telemetry.write(&mut out);
+    }
+    let listeners = state.settings.certificates.snapshot();
+    if !listeners.is_empty() {
+        out.key("listeners");
+        out.begin_array();
+        for listener in &listeners {
+            listener.write(&mut out);
+        }
+        out.end_array();
+    }
+    out.end_object();
+    let mut body = out.finish();
+    body.push(b'\n');
+    json(200, body)
+}
+
+/// The service of the ops port: the probes and `/info`, no key, no CORS, cross-site requests refused.
 pub struct OpsService {
     state: AppState,
     shared: Shared,
 }
 
-/// The router of the ops port. `/info` is not ported yet.
+/// The router of the ops port.
 #[must_use]
 pub fn ops_router(state: AppState) -> OpsService {
     let shared = Shared::of(&state);
@@ -568,6 +617,7 @@ impl OpsService {
         let method = head.method.as_str();
         let get = method == "GET" || method == "HEAD";
         match ofrep::split_target(&head.target).0 {
+            "/info" if get => info(&self.state),
             "/health" if get => health(),
             "/livez" if get => livez(&self.state),
             "/readyz" if get => readyz(&self.state),

@@ -92,3 +92,20 @@ pub mod requests;
 #[allow(unused_imports)]
 pub use requests::{request, run, Chunks};
 pub mod server;
+
+/// A usage sink that takes everything.
+pub struct Sink;
+
+impl sr_core::usage::UsageSink for Sink {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        _records: &'a [sr_core::usage::UsageRecord],
+        _index: usize,
+    ) -> sr_core::source::BoxFuture<'a, Result<(), sr_core::usage::UsageError>> {
+        Box::pin(async { Ok(()) })
+    }
+}

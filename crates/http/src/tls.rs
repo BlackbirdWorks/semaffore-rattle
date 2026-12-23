@@ -279,6 +279,38 @@ impl ListenerInfo {
     }
 }
 
+impl ListenerInfo {
+    /// The object as semaphore writes it.
+    pub(crate) fn write(&self, out: &mut sr_json::Writer) {
+        out.begin_object();
+        for (key, value) in [
+            ("notBefore", self.not_before()),
+            ("notAfter", self.not_after()),
+            ("name", self.name()),
+            ("source", self.source().name()),
+            ("fingerprintSha256", self.fingerprint()),
+        ] {
+            out.key(key);
+            out.string(value);
+        }
+        if !self.certificate().is_empty() {
+            out.key("certificate");
+            out.string(self.certificate());
+        }
+        out.key("names");
+        if self.names().is_empty() {
+            out.null();
+        } else {
+            out.begin_array();
+            for name in self.names() {
+                out.string(name);
+            }
+            out.end_array();
+        }
+        out.end_object();
+    }
+}
+
 /// What `/info` says of the certificates, by listener name.
 #[derive(Debug, Default)]
 pub struct CertRegistry {

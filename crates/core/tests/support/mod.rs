@@ -1,12 +1,17 @@
 //! What the test files of this crate share: a runtime per test that checks for leaked tasks, and a temporary folder.
 #![allow(dead_code, clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use sr_rt::{Handle, Runtime};
+use sr_core::poll::Waiter;
+use sr_core::source::BoxFuture;
+use sr_core::usage::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
+use sr_rt::{Handle, Runtime, Semaphore};
 
 /// Run one test body on a runtime of its own. Every task the body started must have ended when it returns.
 pub fn run<F: Future<Output = ()>>(body: impl FnOnce(Handle) -> F) {
@@ -41,5 +46,145 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A sink that keeps what it took and answers as the test scripted it.
+#[derive(Default)]
+pub struct MemoryUsageSink {
+    batches: Mutex<Vec<Vec<UsageRecord>>>,
+    script: Mutex<VecDeque<Result<(), UsageError>>>,
+    /// The answers of `settle`, in order; `NotApplied` when empty.
+    settlements: Mutex<VecDeque<Settlement>>,
+    applied_on_loss: AtomicBool,
+    settled: AtomicU64,
+    abandoned: AtomicU64,
+}
+
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl MemoryUsageSink {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Answer the next calls with these results, in order.
+    pub fn script(&self, answers: impl IntoIterator<Item = Result<(), UsageError>>) {
+        lock(&self.script).extend(answers);
+    }
+
+    /// Answer the next `settle` calls with these, in order.
+    pub fn settlements(&self, answers: impl IntoIterator<Item = Settlement>) {
+        lock(&self.settlements).extend(answers);
+    }
+
+    /// A scripted `Lost` answer applies the batch, as a transaction whose answer was lost on the way back.
+    pub fn apply_when_lost(&self) {
+        self.applied_on_loss.store(true, Ordering::SeqCst);
+    }
+
+    /// How many times `settle` was asked.
+    pub fn settled(&self) -> u64 {
+        self.settled.load(Ordering::SeqCst)
+    }
+
+    /// How many attempts were abandoned.
+    pub fn abandoned(&self) -> u64 {
+        self.abandoned.load(Ordering::SeqCst)
+    }
+
+    /// The batches received so far, in order.
+    pub fn batches(&self) -> Vec<Vec<UsageRecord>> {
+        lock(&self.batches).clone()
+    }
+
+    /// The sum of the counts of the batches the sink took, by flag set and flag.
+    pub fn totals(&self) -> BTreeMap<(String, String), i64> {
+        let mut out = BTreeMap::new();
+        for record in lock(&self.batches).iter().flatten() {
+            let total = out
+                .entry((record.flag_set.clone(), record.flag.clone()))
+                .or_insert(0_i64);
+            *total = total.saturating_add(record.count);
+        }
+        out
+    }
+}
+
+impl UsageSink for MemoryUsageSink {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        let answer = lock(&self.script).pop_front().unwrap_or(Ok(()));
+        let lost_and_applied = matches!(answer, Err(UsageError::Lost(_)))
+            && self.applied_on_loss.load(Ordering::SeqCst);
+        if answer.is_ok() || lost_and_applied {
+            lock(&self.batches).push(records.to_vec());
+        }
+        Box::pin(async move { answer })
+    }
+
+    fn settle(&self, _attempt: AttemptId) -> BoxFuture<'_, Settlement> {
+        self.settled.fetch_add(1, Ordering::SeqCst);
+        let answer = lock(&self.settlements)
+            .pop_front()
+            .unwrap_or(Settlement::NotApplied);
+        Box::pin(async move { answer })
+    }
+
+    fn abandon(&self, _attempt: AttemptId) {
+        self.abandoned.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A waiter that resolves only when the test lets it: `tick` lets one wait resolve. No timer, no sleep.
+pub struct ManualWaiter {
+    permits: Semaphore,
+    waits: AtomicU64,
+    delays: Mutex<Vec<Duration>>,
+}
+
+impl ManualWaiter {
+    pub fn new() -> Self {
+        Self {
+            permits: Semaphore::new(0),
+            waits: AtomicU64::new(0),
+            delays: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Let one wait resolve.
+    pub fn tick(&self) {
+        self.permits.add_permits(1);
+    }
+
+    /// The delay of every wait that was asked for, in order.
+    pub fn delays(&self) -> Vec<Duration> {
+        lock(&self.delays).clone()
+    }
+
+    /// How many waits were asked for.
+    pub fn waits(&self) -> u64 {
+        self.waits.load(Ordering::SeqCst)
+    }
+}
+
+impl Waiter for ManualWaiter {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        lock(&self.delays).push(delay);
+        self.waits.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if let Ok(permit) = self.permits.acquire().await {
+                permit.forget();
+            }
+        })
     }
 }

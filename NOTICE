@@ -29,6 +29,40 @@ Licence texts
   LICENSE        MIT License. The same terms apply to the work of Thomas Poignant named above,
                  Copyright (c) 2020 Thomas Poignant.
 
+Linked through the TLS boundary (ffi/tls)
+-----------------------------------------
+
+The following crates are linked into the binary through the TLS boundary. Their licence texts ship with each crate.
+
+  Apache-2.0, ISC or MIT (at the user's choice)
+    rustls, Copyright (c) 2016 Joseph Birr-Pixton
+    rustls-native-certs, Copyright (c) 2016 Joseph Birr-Pixton
+  MIT or Apache-2.0
+    rustls-pki-types (Copyright 2023 Dirkjan Ochtman), x509-parser (Copyright (c) 2017 Pierre Chifflier), rcgen
+    (Copyright (c) 2019-2026 est31 and contributors), time, time-core, deranged, num-conv, powerfmt (time: Copyright
+    (c) Jacob Pratt et al.), openssl-probe (Copyright (c) 2014 Alex Crichton), asn1-rs, base64, der-parser,
+    lazy_static, num-bigint, num-integer, num-traits, oid-registry, once_cell, rusticata-macros, thiserror, yasna,
+    zeroize, minimal-lexical
+  MIT
+    data-encoding, nom, pem
+  MIT or Unlicense
+    memchr
+  ISC
+    rustls-webpki (Copyright 2015 Brian Smith), untrusted
+  BSD-3-Clause
+    subtle, Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence; 2016-2024 Isis Agora Lovecruft
+  ISC and Apache-2.0 or ISC
+    aws-lc-rs
+  ISC, Apache-2.0, MIT and BSD-3-Clause, for its parts
+    aws-lc-sys, which builds AWS-LC, a fork of BoringSSL and so of OpenSSL. It holds code of Google Inc., of the
+    OpenSSL Project (Copyright (c) 1998-2011), of Eric Young (Copyright (c) 1995-1998), of the fiat-crypto authors
+    (MIT), of the mlkem-native and mldsa-native authors, of Amazon.com (s2n-bignum), of Stephan Mueller (Jitter
+    Entropy, taken under BSD-3-Clause and not the GPL) and public domain (CC0) reference implementations. Its LICENSE
+    file has every notice.
+
+Used by tests only, and not shipped: libc (MIT or Apache-2.0, Copyright (c) The Rust Project Developers), in the cargo
+implementation of lib/sys.
+
 Rattle standard library
 -----------------------
 

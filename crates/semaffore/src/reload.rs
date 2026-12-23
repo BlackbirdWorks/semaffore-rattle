@@ -1,0 +1,175 @@
+//! SIGHUP: the bootstrap file is read again (semaphore `relay.reload`, `Core.Reload`).
+//!
+//! semaphore applies `flagSets.sources` and `auth.adminKeys` in place. This relay has no admin API; the source list is
+//! handed to the lanes of the poll loop, everything else that differs waits for a restart.
+
+use std::path::Path;
+
+use sr_config::{ApiKey, Bootstrap, ConfigError, FlagSets, IgnoredKey, Overrides};
+use sr_core::loader::SetSource;
+use sr_core::secret::Lookup;
+use sr_rt::Handle;
+
+use crate::app::{read_text, RunError};
+use crate::wire::set_sources;
+
+/// What a file that could be read and checked changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Nothing differs from what runs.
+    Unchanged,
+    /// These settings differ and take effect at a restart only (names, never values), sorted.
+    NeedsRestart(Vec<&'static str>),
+}
+
+/// A file read again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reread {
+    /// What it changes.
+    pub outcome: Outcome,
+    /// The flag set sources the file lists now; they are applied in place.
+    pub sources: Vec<SetSource>,
+    /// The keys of it that this relay ignores.
+    pub ignored: Vec<IgnoredKey>,
+    /// The admin keys of the file that was read.
+    pub admin_keys: Vec<ApiKey>,
+}
+
+/// Read the file again with the same variables as the start, and check it against what runs.
+///
+/// # Errors
+/// [`RunError`] when the file cannot be read, does not load, or names a connection that does not run: the relay keeps
+/// its settings.
+pub async fn read_again(
+    handle: &Handle,
+    config: &Path,
+    overrides: &Overrides,
+    running: &Bootstrap,
+    var: &Lookup,
+) -> Result<Reread, RunError> {
+    let text = read_text(handle, config).await?;
+    // the parse is CPU bound: off the runtime, so requests are served while it runs
+    let overrides = overrides.clone();
+    let parse = handle
+        .spawn_blocking(move || Bootstrap::from_yaml_with(&text, &overrides))
+        .await;
+    let next = match parse {
+        Ok(next) => next?,
+        // cancelled: only a runtime that shuts down does that, and it drops the caller too
+        Err(_) => std::future::pending().await,
+    };
+    for name in connections_named(&next) {
+        // no source was built at the start for a kind that serves no flags
+        let cannot_serve = match running.connections.get(name) {
+            None => true,
+            Some(running) => {
+                running.serves().is_some_and(|serves| !serves.flags) && flag_source(&next, name)
+            }
+        };
+        if cannot_serve {
+            return Err(RunError::Config(ConfigError::Invalid {
+                path: "flagSets.sources".to_owned(),
+                reason: "unknown connection: a reload cannot add a connection".to_owned(),
+            }));
+        }
+    }
+    let pending = pending_restart(running, &next);
+    let outcome = if pending.is_empty() {
+        Outcome::Unchanged
+    } else {
+        Outcome::NeedsRestart(pending)
+    };
+    Ok(Reread {
+        sources: set_sources(&next),
+        admin_keys: crate::wire::admin_keys(handle, &next, var).await?,
+        outcome,
+        ignored: next.ignored,
+    })
+}
+
+/// The settings of `next` that differ from the ones the process started with (semaphore `pendingRestart`), sorted.
+fn pending_restart(base: &Bootstrap, next: &Bootstrap) -> Vec<&'static str> {
+    let (b, n) = (&base.server, &next.server);
+    // semaphore compares a flag set setting only when both files have the section
+    let both = |get: fn(&FlagSets, &FlagSets) -> bool| match (&base.flag_sets, &next.flag_sets) {
+        (Some(x), Some(y)) => get(x, y),
+        _ => false,
+    };
+    let on = |value: Option<bool>| value.unwrap_or(true);
+    let rows: [(&'static str, bool); 22] = [
+        ("version", base.version != next.version),
+        ("server.listeners", b.listeners != n.listeners),
+        (
+            "server.unixSocketPath",
+            b.unix_socket_path != n.unix_socket_path,
+        ),
+        (
+            "server.unixSocketMode",
+            b.unix_socket_mode != n.unix_socket_mode,
+        ),
+        ("server.shutdown", b.shutdown != n.shutdown),
+        ("server.ops", b.ops != n.ops),
+        ("server.evaluation", b.evaluation != n.evaluation),
+        ("server.hideBanner", b.hide_banner != n.hide_banner),
+        (
+            "server.versionHeader",
+            on(b.version_header) != on(n.version_header),
+        ),
+        (
+            "server.allowContextDateTime",
+            on(b.allow_context_date_time) != on(n.allow_context_date_time),
+        ),
+        ("server.configSync", b.config_sync != n.config_sync),
+        ("connections", base.connections != next.connections),
+        (
+            "cacheDir",
+            base.cache_dir.clone().unwrap_or_default()
+                != next.cache_dir.clone().unwrap_or_default(),
+        ),
+        ("startTimeout", base.start_timeout != next.start_timeout),
+        (
+            "flagSets.pollInterval",
+            both(|x, y| x.poll_interval != y.poll_interval),
+        ),
+        ("flagSets.jitter", both(|x, y| x.jitter != y.jitter)),
+        (
+            "flagSets.maxObjects",
+            both(|x, y| x.max_objects != y.max_objects),
+        ),
+        ("exporters", base.exporters != next.exporters),
+        ("observability", base.observability != next.observability),
+        ("evaluation", base.evaluation != next.evaluation),
+        ("segments", base.segments != next.segments),
+        // semaphore applies it in place; here it waits for a restart
+        ("flags", base.flags != next.flags),
+    ];
+    let mut out: Vec<&'static str> = rows
+        .into_iter()
+        .filter_map(|(name, changed)| changed.then_some(name))
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+fn connections_named(boot: &Bootstrap) -> Vec<&str> {
+    let mut names: Vec<&str> = boot
+        .flag_sets
+        .iter()
+        .flat_map(|f| f.sources.iter())
+        .map(|s| s.connection.as_str())
+        .collect();
+    names.extend(
+        boot.flags
+            .iter()
+            .flat_map(|f| f.sources.iter().chain(f.segments.iter()))
+            .map(|s| s.connection.as_str()),
+    );
+    names
+}
+
+fn flag_source(boot: &Bootstrap, name: &str) -> bool {
+    boot.flag_sets
+        .iter()
+        .flat_map(|f| f.sources.iter())
+        .any(|s| s.connection == name)
+}

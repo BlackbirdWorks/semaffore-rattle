@@ -1,0 +1,1158 @@
+//! From the bootstrap file to the parts of a running relay.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use sr_awscreds::{Context, Environment, RuntimeFiles, SystemClock};
+use sr_config::{
+    AdminKey, ApiKey, Bootstrap, Connection, Entry, ExporterKind, FileConnection, Listener,
+    Protocol, Role, S3Connection, Secret, Startup, Tls, ValkeyConnection,
+    DEFAULT_CONFIG_SYNC_MIN_INTERVAL,
+};
+use sr_core::flush::{FlushSettings, Flusher, RetrySettings};
+use sr_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
+use sr_core::poll::{Awaited, PollSettings, TimerWaiter};
+use sr_core::ratelimit::{Limit, Limited, Monotonic};
+use sr_core::report::RequestLimit;
+use sr_core::secret::Lookup;
+use sr_core::segments::{
+    BreakerTuning, CallBound, ConnStates, SegmentSetup, Store, SystemTicker, DEFAULT_CALL_TIMEOUT,
+};
+use sr_core::source::Source;
+use sr_core::trace::{PassTrace, SharedTracer};
+use sr_core::usage::{UsageLedger, UsageSink};
+use sr_file::{FileSource, StateDir};
+use sr_http::server::{Settings, StoreWait};
+use sr_http::spanattr::SpanEntries;
+use sr_http::tls::{CertSource, Identity, Redacted, TlsError, TlsSettings};
+use sr_httpclient::HttpClient;
+use sr_log::{Logger, Value as Field};
+use sr_rt::{Handle, Timer};
+use sr_s3::{S3BuildError, S3Source};
+use sr_tls::{ClientSettings, Rustls, RustlsClient, SelfSignedSpec, TlsBackend, Version};
+use sr_valkey::usage::{Layout, Retention, ValkeyUsageSink};
+use sr_valkey::{DialTracer, GlideOptions, ValkeyBuildError, ValkeyStore};
+
+const TARGET: &str = "semaffore::wire";
+
+/// The address of the client API when the bootstrap file names none (semaphore `DefaultAPIAddress`).
+pub const DEFAULT_ADDRESS: &str = sr_config::DEFAULT_API_ADDRESS;
+/// Default bound of the start (semaphore: `startTimeout` is `1m`).
+pub const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Default bound of the shutdown (semaphore `DefaultShutdownTimeout`: 15 s).
+pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// What the bootstrap file asks for that this relay cannot give yet.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum WireError {
+    /// A key that semaphore applies and this relay cannot.
+    Key(sr_config::ConfigError),
+    /// A connection kind whose source is not built yet.
+    SourceNotBuilt(String),
+    /// A `file` connection whose path is not a directory now.
+    NoRoot(String),
+    /// A `file` connection without a path.
+    NoPath(String),
+    /// An S3 connection that cannot be built.
+    S3(S3BuildError),
+    /// An exporter setting that is wrong. The text never holds a value.
+    Exporter(String, &'static str),
+    /// The TLS client of a connection cannot be built.
+    TlsClient(String),
+    /// The OpenTelemetry exporter could not be built. The text names no endpoint.
+    Telemetry(String),
+    /// A Valkey connection that cannot be built.
+    Valkey(ValkeyBuildError),
+    /// An admin key reference that cannot be read; the text names its position.
+    AdminKey(usize),
+    /// A value of `evaluation.contextEnrichment` that JSON cannot hold. The text names no key and no value.
+    Enrichment,
+    /// The listeners of the file cannot be served.
+    Listeners(&'static str),
+    /// The certificate of a listener cannot be loaded or generated. The text names the key and never a value.
+    Tls(TlsError),
+    /// The `tls.cert` or `tls.key` of a listener cannot be resolved; the text names the key and the variable.
+    TlsSecret {
+        /// The position of the listener in the file.
+        index: usize,
+        /// `cert` or `key`.
+        key: &'static str,
+        /// What is wrong, naming the variable and never its value.
+        why: String,
+    },
+}
+
+impl std::fmt::Display for WireError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Key(error) => error.fmt(f),
+            Self::SourceNotBuilt(name) => write!(
+                f,
+                "connection {name:?}: this kind of source is not built yet"
+            ),
+            Self::NoRoot(name) => write!(
+                f,
+                "connection {name:?}: the root directory is missing or not a directory"
+            ),
+            Self::NoPath(name) => write!(f, "connection {name:?}: a file connection needs a path"),
+            Self::S3(error) => error.fmt(f),
+            Self::Exporter(name, what) => write!(f, "exporter {name:?}: {what}"),
+            Self::TlsClient(name) => {
+                write!(f, "connection {name:?}: the tls client cannot be built")
+            }
+            Self::Telemetry(what) => write!(f, "opentelemetry: {what}"),
+            Self::Valkey(error) => error.fmt(f),
+            Self::AdminKey(index) => {
+                write!(f, "auth.adminKeys[{index}]: the secret cannot be read")
+            }
+            Self::Enrichment => {
+                f.write_str("evaluation.contextEnrichment: a value cannot be used as an attribute")
+            }
+            Self::Listeners(what) => write!(f, "server.listeners: {what}"),
+            Self::Tls(error) => error.fmt(f),
+            Self::TlsSecret { index, key, why } => {
+                write!(f, "server.listeners[{index}].tls: {key}: {why}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for WireError {}
+
+impl From<sr_config::ConfigError> for WireError {
+    fn from(error: sr_config::ConfigError) -> Self {
+        Self::Key(error)
+    }
+}
+
+impl From<S3BuildError> for WireError {
+    fn from(error: S3BuildError) -> Self {
+        Self::S3(error)
+    }
+}
+
+impl From<ValkeyBuildError> for WireError {
+    fn from(error: ValkeyBuildError) -> Self {
+        Self::Valkey(error)
+    }
+}
+
+impl From<TlsError> for WireError {
+    fn from(error: TlsError) -> Self {
+        Self::Tls(error)
+    }
+}
+
+/// What the parts of a relay are made with.
+#[derive(Clone)]
+pub struct Wiring {
+    /// Spawns the tasks of the adapters.
+    pub handle: Handle,
+    /// Every wait of the adapters.
+    pub timer: Arc<dyn Timer>,
+    /// The log of the relay.
+    pub log: Logger,
+    /// The environment that the default AWS credential chain reads.
+    pub aws: Arc<dyn Environment>,
+}
+
+/// The parts of a relay made from the bootstrap file.
+pub struct Parts {
+    /// What the loader reads.
+    pub loader: LoaderConfig,
+    /// `cacheDir`: where what is served is saved, none when unset or empty.
+    pub cache_dir: Option<String>,
+    /// The connections that have `maxRequestsPerSecond`, by name.
+    pub request_limits: Vec<RequestLimit>,
+    /// The sources by connection name.
+    pub sources: BTreeMap<String, Arc<dyn Source>>,
+    /// The trace of the running flag source pass: the sources start their spans under it.
+    pub pass_trace: PassTrace,
+    /// The poll schedule.
+    pub poll: PollSettings,
+    /// `flagSets.maxObjects`; none when unset.
+    pub max_objects: Option<usize>,
+    /// `observability.tracing.spanAttributes.refusedHeaders`.
+    pub refused_span_headers: Vec<String>,
+    /// Shortest time between two checks that clients ask for (`server.configSync.minInterval`, default 1s).
+    pub config_sync_interval: Duration,
+    /// The settings of the server.
+    pub settings: Settings,
+    /// The address of the client API listener.
+    pub address: String,
+    /// The address of the ops listener; none when the bootstrap file defines none (semaphore: off unless defined).
+    pub ops_address: Option<String>,
+    /// The certificate of the client API listener; none for a cleartext listener.
+    pub main_tls: Option<Identity>,
+    /// The certificate of the ops listener; none for a cleartext one or when there is no ops listener.
+    pub ops_tls: Option<Identity>,
+    /// `protocols: [h2c]` on the main and the ops listener: HTTP/2 over cleartext next to HTTP/1.1.
+    pub h2c: (bool, bool),
+    /// The bound of the start.
+    pub start_timeout: Duration,
+    /// The delay between the start of the shutdown and the stop of the listener.
+    pub drain_delay: Duration,
+    /// The bound of the shutdown.
+    pub shutdown_timeout: Duration,
+    /// What the segments of every flag set are made from.
+    pub segment_setup: SegmentSetup,
+    /// The stores of the `startup: wait` connections: the start waits for each of them.
+    pub waits: Vec<(String, Arc<dyn Awaited>)>,
+    /// The stores of the `startup: skip` connections: each is checked once the relay runs and only reported.
+    pub checks: Vec<(String, Arc<dyn Awaited>)>,
+    /// The names of the Valkey connections that are read-only endpoints (no primary at the address).
+    pub read_only: Vec<String>,
+    /// The usage flusher of the exporter, when the bootstrap file has one.
+    pub flusher: Option<Arc<Flusher>>,
+    /// The admin keys: there is no admin API, but a flag set key that is also one grants nothing.
+    pub admin_keys: Vec<ApiKey>,
+}
+
+/// The admin keys of the file, read as semaphore reads them (`ResolveAdminKeys`).
+///
+/// # Errors
+/// [`WireError::AdminKey`] for a reference that cannot be read.
+pub async fn admin_keys(
+    handle: &Handle,
+    bootstrap: &Bootstrap,
+    var: &Lookup,
+) -> Result<Vec<ApiKey>, WireError> {
+    let mut keys = Vec::with_capacity(bootstrap.auth.admin_keys.len());
+    for (index, key) in bootstrap.auth.admin_keys.iter().enumerate() {
+        let text = match key {
+            AdminKey::Plain(text) => Some(text.clone()),
+            AdminKey::Secret(secret) => {
+                sr_core::secret::resolve_secret_with(handle, Some(secret), var)
+                    .await
+                    .map_err(|_| WireError::AdminKey(index))?
+            }
+        };
+        keys.extend(text.map(ApiKey::from));
+    }
+    Ok(keys)
+}
+
+fn entry(connection: &str, key: Option<&String>, prefix: Option<&String>) -> Entry {
+    Entry {
+        connection: Some(connection.to_owned()),
+        key: key.cloned(),
+        prefix: prefix.cloned(),
+    }
+}
+
+/// `server.configSync.minInterval`, default 1s (the validation bounds it).
+fn config_sync_interval(bootstrap: &Bootstrap) -> Duration {
+    bootstrap
+        .server
+        .config_sync
+        .and_then(|sync| sync.min_interval)
+        .map_or(DEFAULT_CONFIG_SYNC_MIN_INTERVAL, sr_config::Duration::get)
+}
+
+/// The limit of a connection that has `maxRequestsPerSecond`; zero is no limit.
+fn request_limit(name: &str, configured: Option<i64>) -> Option<RequestLimit> {
+    let per_second = configured
+        .filter(|limit| *limit > 0)
+        .map(|limit| u32::try_from(limit).unwrap_or(u32::MAX))?;
+    Some(RequestLimit {
+        connection: name.to_owned(),
+        max_per_second: per_second,
+        limit: Arc::new(Limit::new(per_second, Arc::new(Monotonic::start()))),
+    })
+}
+
+/// What the adapter of one connection gives the relay; a part it cannot give is absent.
+#[derive(Default)]
+struct Built {
+    /// Where flag and segments files are read.
+    source: Option<Arc<dyn Source>>,
+    /// Where segment lookups are made.
+    store: Option<BuiltStore>,
+    /// The request limit of the source.
+    limit: Option<RequestLimit>,
+}
+
+/// A segment store and what the relay has to know about it.
+struct BuiltStore {
+    store: Arc<dyn Store>,
+    /// The same store, for its start-up check.
+    awaited: Arc<dyn Awaited>,
+    /// Whether the start waits for that check (`startup: wait`).
+    wait: bool,
+    /// The key prefix of the connection.
+    prefix: Option<String>,
+    /// Whether the endpoint takes no writes.
+    read_only: bool,
+}
+
+/// Build the adapter of a connection.
+async fn build(
+    wiring: &Wiring,
+    bootstrap: &Bootstrap,
+    (name, connection): (&str, &Connection),
+    (pass_trace, options): (&PassTrace, &GlideOptions),
+    var: &Lookup,
+) -> Result<Built, WireError> {
+    if connection.serves().is_some_and(|serves| !serves.flags)
+        && bootstrap_reads_flags_from(bootstrap, name)
+    {
+        return Err(WireError::SourceNotBuilt(name.to_owned()));
+    }
+    match connection {
+        Connection::File(file) => build_file(&wiring.handle, name, file),
+        Connection::S3(s3) => build_s3(wiring, (name, s3), pass_trace, var).await,
+        Connection::Valkey(valkey) => {
+            build_valkey(
+                wiring,
+                (name, valkey),
+                (call_timeout(bootstrap), options),
+                var,
+            )
+            .await
+        }
+        Connection::Unsupported => Ok(Built::default()),
+    }
+}
+
+/// A `file` connection: a source, behind its request limit when it has one.
+fn build_file(handle: &Handle, name: &str, file: &FileConnection) -> Result<Built, WireError> {
+    let path = file
+        .path
+        .clone()
+        .ok_or_else(|| WireError::NoPath(name.to_owned()))?;
+    let source = FileSource::new(handle, path);
+    let limit = request_limit(name, file.max_requests_per_second);
+    let source: Arc<dyn Source> = match &limit {
+        Some(limit) => Arc::new(Limited::behind(source, Arc::clone(&limit.limit))),
+        None => Arc::new(source),
+    };
+    Ok(Built {
+        source: Some(source),
+        limit,
+        ..Built::default()
+    })
+}
+
+/// An `s3` connection: a source.
+async fn build_s3(
+    wiring: &Wiring,
+    (name, s3): (&str, &S3Connection),
+    pass_trace: &PassTrace,
+    var: &Lookup,
+) -> Result<Built, WireError> {
+    let context = aws_context(wiring, name, s3)?;
+    let mut source = S3Source::connect(name, s3, var, &wiring.handle, context)
+        .await?
+        .with_pass_trace(pass_trace.clone());
+    // the limit counts every page of a listing and every read of the connection
+    let limit = request_limit(name, s3.max_requests_per_second);
+    if let Some(limit) = &limit {
+        source = source.with_limit(Arc::clone(&limit.limit));
+    }
+    Ok(Built {
+        source: Some(Arc::new(source)),
+        limit,
+        ..Built::default()
+    })
+}
+
+/// What the S3 client of one connection works with.
+fn aws_context(wiring: &Wiring, name: &str, s3: &S3Connection) -> Result<Context, WireError> {
+    let tls: RustlsClient = Rustls
+        .client(&ClientSettings::new(
+            true,
+            &[],
+            &[sr_tls::Protocol::Http11],
+            Version::Tls13,
+        ))
+        .map_err(|_| WireError::TlsClient(name.to_owned()))?;
+    let http: HttpClient<RustlsClient> = HttpClient::new(
+        wiring.handle.clone(),
+        Arc::clone(&wiring.timer),
+        Some(tls),
+        sr_s3::client_config(s3),
+    );
+    Ok(Context {
+        env: Arc::clone(&wiring.aws),
+        files: Arc::new(RuntimeFiles(wiring.handle.clone())),
+        http: Arc::new(http),
+        timer: Arc::clone(&wiring.timer),
+        clock: Arc::new(SystemClock),
+        jitter: Arc::new(unit_random),
+        region: String::new(),
+    })
+}
+
+/// A random number in `[0, 1)`, for the spread of the retries.
+fn unit_random() -> f64 {
+    let mut bytes = [0_u8; 4];
+    if sr_sys::random(&mut bytes).is_err() {
+        return 0.5;
+    }
+    f64::from(u32::from_le_bytes(bytes)) / (f64::from(u32::MAX) + 1.0)
+}
+
+/// A `valkey` connection: a segment store.
+async fn build_valkey(
+    wiring: &Wiring,
+    (name, valkey): (&str, &ValkeyConnection),
+    (call_timeout, options): (Duration, &GlideOptions),
+    var: &Lookup,
+) -> Result<Built, WireError> {
+    let store = Arc::new(
+        Box::pin(ValkeyStore::connect_with(
+            (&wiring.handle, &wiring.timer),
+            name,
+            valkey,
+            options,
+            var,
+        ))
+        .await?
+        .with_call_timeout(call_timeout),
+    );
+    let wait = valkey.startup == Some(Startup::Wait);
+    if !wait {
+        // `startup: skip` (Go) does not wait for the store: its check runs beside the start and only reports
+        wiring.log.at(TARGET).info(
+            "segment store configured, not waited for",
+            &[("connection", Field::display(name))],
+        );
+    }
+    Ok(Built {
+        store: Some(BuiltStore {
+            read_only: store.read_only_endpoint(),
+            prefix: valkey.key_prefix.clone(),
+            awaited: Arc::<ValkeyStore>::clone(&store),
+            store,
+            wait,
+        }),
+        ..Built::default()
+    })
+}
+
+/// Look at the root of every `file` connection, as the start of the relay does.
+///
+/// # Errors
+/// [`WireError::NoRoot`] for a root that is missing or not a directory.
+pub async fn check_roots(handle: &Handle, bootstrap: &Bootstrap) -> Result<(), WireError> {
+    for (name, connection) in &bootstrap.connections {
+        if let Connection::File(FileConnection {
+            path: Some(path), ..
+        }) = connection
+        {
+            FileSource::new(handle, path)
+                .check_root()
+                .await
+                .map_err(|_| WireError::NoRoot(name.clone()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Make the parts of a relay from a bootstrap file.
+///
+/// `tracer` is the tracer of the `valkey.dial` spans: the dials start here, so the tracer must be here too.
+///
+/// # Errors
+///
+/// [`WireError`] for a connection that cannot be built.
+pub async fn from_bootstrap(
+    wiring: &Wiring,
+    bootstrap: &Bootstrap,
+    var: &Lookup,
+    tracer: Option<&SharedTracer>,
+) -> Result<Parts, WireError> {
+    let dial_tracer = tracer.map(|tracer| DialTracer(Arc::clone(tracer)));
+    crate::unapplied::warn(&wiring.log, &bootstrap.ignored);
+    let usage = usage_exporter(wiring, bootstrap, dial_tracer.clone(), var).await?;
+    let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
+    let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
+    let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
+    let mut gates = Gates::default();
+    let mut read_only: Vec<String> = Vec::new();
+    let mut limits: Vec<RequestLimit> = Vec::new();
+    let (pass_trace, store_options) = segment_options(dial_tracer.clone(), wiring.log.clone());
+    for (name, connection) in &bootstrap.connections {
+        let built = build(
+            wiring,
+            bootstrap,
+            (name, connection),
+            (&pass_trace, &store_options),
+            var,
+        )
+        .await?;
+        if let Some(source) = built.source {
+            sources.insert(name.clone(), source);
+        }
+        limits.extend(built.limit);
+        if let Some(built) = built.store {
+            if built.read_only {
+                read_only.push(name.clone());
+            }
+            if let Some(prefix) = built.prefix {
+                prefixes.insert(name.clone(), prefix);
+            }
+            let gate = if built.wait {
+                &mut gates.waits
+            } else {
+                &mut gates.checks
+            };
+            gate.push((name.clone(), built.awaited));
+            stores.insert(name.clone(), built.store);
+        }
+    }
+    let loader = loader_config(bootstrap);
+    let server = &bootstrap.server;
+    let address = api_address(bootstrap)?;
+    let settings = settings_of(
+        &wiring.timer,
+        bootstrap,
+        usage.as_ref().map(|(ledger, _)| Arc::clone(ledger)),
+    )?;
+    let address_of_ops = ops_address(bootstrap)?;
+    let (main_tls, ops_tls) = identities(
+        wiring,
+        bootstrap,
+        &address,
+        address_of_ops.as_deref(),
+        &settings,
+        var,
+    )
+    .await?;
+    Ok(Parts {
+        main_tls,
+        ops_tls,
+        h2c: (
+            speaks_h2c(bootstrap, Role::Api),
+            speaks_h2c(bootstrap, Role::Ops),
+        ),
+        loader,
+        cache_dir: bootstrap.cache_dir.clone().filter(|dir| !dir.is_empty()),
+        request_limits: limits,
+        sources,
+        pass_trace,
+        poll: PollSettings::from_bootstrap(bootstrap.flag_sets.as_ref()),
+        refused_span_headers: span_entries(bootstrap).refused_headers,
+        max_objects: max_objects(bootstrap),
+        config_sync_interval: config_sync_interval(bootstrap),
+        settings,
+        address,
+        ops_address: address_of_ops,
+        start_timeout: bootstrap
+            .start_timeout
+            .map_or(DEFAULT_START_TIMEOUT, sr_config::Duration::get),
+        drain_delay: server
+            .shutdown
+            .and_then(|s| s.drain_delay)
+            .map_or(Duration::ZERO, sr_config::DelayOrZero::get),
+        shutdown_timeout: server
+            .shutdown
+            .and_then(|s| s.timeout)
+            .map_or(DEFAULT_SHUTDOWN_TIMEOUT, sr_config::Duration::get),
+        segment_setup: segment_setup(wiring, bootstrap, stores, prefixes),
+        waits: gates.waits,
+        checks: gates.checks,
+        read_only,
+        flusher: usage.map(|(_, flusher)| flusher),
+        admin_keys: Box::pin(admin_keys(&wiring.handle, bootstrap, var)).await?,
+    })
+}
+
+/// How many flag set files a place may hold (`flagSets.maxObjects`).
+fn max_objects(bootstrap: &Bootstrap) -> Option<usize> {
+    let max = bootstrap.flag_sets.as_ref()?.max_objects?;
+    usize::try_from(max).ok()
+}
+
+/// The set sources of the `flagSets` block, in order.
+pub(crate) fn set_sources(bootstrap: &Bootstrap) -> Vec<SetSource> {
+    bootstrap
+        .flag_sets
+        .iter()
+        .flat_map(|block| block.sources.iter())
+        .map(|s| SetSource {
+            connection: s.connection.clone(),
+            prefix: s.prefix.clone(),
+            key: s.key.clone(),
+        })
+        .collect()
+}
+
+/// The loader with the cache directory of the bootstrap file, when it names one.
+#[must_use]
+pub fn with_cache(wiring: &Wiring, loader: Loader, dir: Option<String>) -> Loader {
+    match dir {
+        Some(dir) => loader.with_cache(Box::new(
+            StateDir::new(&wiring.handle, dir, Arc::new(crate::app::WallClock))
+                .with_logger(wiring.log.clone()),
+        )),
+        None => loader,
+    }
+}
+
+/// The flag sets and the default set the loader reads.
+fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
+    let set_sources = set_sources(bootstrap);
+    let default_set = bootstrap.flags.as_ref().map(|flags| DefaultSet {
+        segments: flags
+            .segments
+            .iter()
+            .map(|e| entry(&e.connection, e.key.as_ref(), e.prefix.as_ref()))
+            .collect(),
+        sources: flags
+            .sources
+            .iter()
+            .map(|e| entry(&e.connection, e.key.as_ref(), e.prefix.as_ref()))
+            .collect(),
+        api_keys: flags.api_keys.clone(),
+        connection: String::new(),
+    });
+    LoaderConfig {
+        unusable: bootstrap.unusable_connections.clone(),
+        set_sources,
+        default_set,
+    }
+}
+
+/// The settings of the HTTP surface from the bootstrap file.
+fn settings_of(
+    timer: &Arc<dyn Timer>,
+    bootstrap: &Bootstrap,
+    usage: Option<Arc<UsageLedger>>,
+) -> Result<Settings, WireError> {
+    let server = &bootstrap.server;
+    let defaults = Settings::default();
+    Ok(Settings {
+        max_body_bytes: server
+            .evaluation
+            .and_then(|e| e.max_body_size)
+            .map_or(defaults.max_body_bytes, sr_config::ByteSize::bytes),
+        allow_context_date_time: server.allow_context_date_time.unwrap_or(true),
+        version_header: server.version_header.unwrap_or(true),
+        disable_semaphore_metadata: bootstrap.evaluation.disable_semaphore_metadata,
+        context_enrichment: enrichment_of(&bootstrap.evaluation),
+        usage,
+        span_entries: Arc::new(span_entries(bootstrap)),
+        store_wait: Arc::new(store_wait(timer, bootstrap)),
+        ..defaults
+    })
+}
+
+/// `segments.waitForStores` (default true), bounded by the start bound.
+fn store_wait(timer: &Arc<dyn Timer>, bootstrap: &Bootstrap) -> StoreWait {
+    let off = bootstrap
+        .segments
+        .as_ref()
+        .is_some_and(|segments| segments.wait_for_stores == Some(false));
+    if off {
+        return StoreWait::off();
+    }
+    StoreWait::new(
+        bootstrap
+            .start_timeout
+            .map_or(DEFAULT_START_TIMEOUT, sr_config::Duration::get),
+        Arc::new(Monotonic::on(Arc::clone(timer))),
+    )
+}
+
+/// `observability.tracing.spanAttributes`, empty when unset.
+fn span_entries(bootstrap: &Bootstrap) -> SpanEntries {
+    let lists = bootstrap
+        .observability
+        .tracing
+        .as_ref()
+        .and_then(|tracing| tracing.span_attributes.as_ref());
+    let Some(lists) = lists else {
+        return SpanEntries::default();
+    };
+    SpanEntries {
+        request_headers: lists.request_headers.clone(),
+        flag_metadata: lists.flag_metadata.clone(),
+        refused_headers: lists.refused_headers.clone(),
+    }
+}
+
+/// `evaluation.contextEnrichment` as JSON attributes, with the environment under `env` when it is not empty (Go
+/// `flagruntime.newEnrichment`).
+fn enrichment_of(evaluation: &sr_config::Evaluation) -> sr_json::Map {
+    let mut values: sr_json::Map = evaluation
+        .context_enrichment
+        .iter()
+        .map(|(key, value)| (key.clone(), json_of(value)))
+        .collect();
+    if let Some(environment) = evaluation.environment.as_deref().filter(|e| !e.is_empty()) {
+        values.insert(
+            "env".to_owned(),
+            sr_json::Value::String(environment.to_owned()),
+        );
+    }
+    values
+}
+
+/// A value of the bootstrap file as JSON; a number that JSON cannot hold is `null`, as `serde_json` writes it.
+fn json_of(value: &sr_config::Value) -> sr_json::Value {
+    use sr_config::Value;
+    match value {
+        Value::Null => sr_json::Value::Null,
+        Value::Bool(flag) => sr_json::Value::Bool(*flag),
+        Value::Number(number) if number.as_f64().is_finite() => {
+            sr_json::Value::Number(*number)
+        }
+        Value::Number(_) => sr_json::Value::Null,
+        Value::String(text) => sr_json::Value::String(text.clone()),
+        Value::Sequence(items) => sr_json::Value::Array(items.iter().map(json_of).collect()),
+        Value::Mapping(members) => sr_json::Value::Object(
+            members
+                .iter()
+                .map(|(key, value)| (key.to_string(), json_of(value)))
+                .collect(),
+        ),
+        // the tagged value of the original, as `serde_json` reads it
+        Value::Timestamp(text) => sr_json::Value::Object(sr_json::Map::from([(
+            "!timestamp".to_owned(),
+            sr_json::Value::String(text.clone()),
+        )])),
+    }
+}
+
+/// The bound of one request of the exporter's connection when the connection sets none (Go `cloudtimeout.Default`, the
+/// `Timeout` of the exporter that bounds a flush).
+const EXPORTER_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn unix_seconds() -> i64 {
+    sr_time::Timestamp::from_system_time(std::time::SystemTime::now())
+        .map_or(0, |now| now.as_second())
+}
+
+/// A random id of this process start, the kind of Go `newMarker` (`rand.Text`): 128 random bits as hex. When the
+/// system has no random source the id falls back to the time and the process id.
+fn instance_id() -> String {
+    let mut bytes = [0_u8; 16];
+    if sr_sys::random(&mut bytes).is_ok() {
+        return format!("{:032x}", u128::from_be_bytes(bytes));
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{:x}-{:x}", nanos, std::process::id())
+}
+
+/// The usage exporter of the bootstrap file: the ledger the request path counts into and the flusher that hands the
+/// counts to the store on the exporter's own connection. Each kind has its own sink builder; one exporter at most, since
+/// every exporter would take its share of one ledger.
+async fn usage_exporter(
+    wiring: &Wiring,
+    bootstrap: &Bootstrap,
+    dial_tracer: Option<DialTracer>,
+    var: &Lookup,
+) -> Result<Option<(Arc<UsageLedger>, Arc<Flusher>)>, WireError> {
+    // one exporter is served, the first by name
+    let Some((name, exporter)) = bootstrap.exporters.iter().next() else {
+        return Ok(None);
+    };
+    let fail = |what: &'static str| WireError::Exporter(name.clone(), what);
+    if exporter.event_type.as_deref() != Some("usage") {
+        return Err(fail("eventType must be usage"));
+    }
+    let connection = exporter
+        .connection
+        .as_deref()
+        .ok_or_else(|| fail("connection is required"))?;
+    let sink = match exporter.kind {
+        ExporterKind::Valkey => match bootstrap.connections.get(connection) {
+            Some(Connection::Valkey(valkey)) => {
+                let target = (connection, valkey);
+                build_valkey_usage_sink(wiring, (name, exporter), target, (dial_tracer, var))
+                    .await?
+            }
+            Some(Connection::File(_) | Connection::S3(_) | Connection::Unsupported) | None => {
+                return Err(fail("connection must name a valkey connection"));
+            }
+        },
+    };
+    let settings = flush_settings(name, exporter)?;
+    let ledger = Arc::new(UsageLedger::new());
+    let flusher = Arc::new(
+        Flusher::new(
+            name,
+            Arc::clone(&ledger),
+            sink,
+            settings,
+            Arc::clone(&wiring.timer),
+        )
+        .with_logger(wiring.log.clone()),
+    );
+    Ok(Some((ledger, flusher)))
+}
+
+/// The sink of a `valkey` exporter, on its own client.
+async fn build_valkey_usage_sink(
+    wiring: &Wiring,
+    (name, exporter): (&str, &sr_config::Exporter),
+    (connection, valkey): (&str, &ValkeyConnection),
+    (dial_tracer, var): (Option<DialTracer>, &Lookup),
+) -> Result<Arc<dyn UsageSink>, WireError> {
+    let defaults = Retention::default();
+    let retention = Retention {
+        hourly: bucket(
+            exporter.hourly_buckets,
+            exporter.hourly_retention,
+            defaults.hourly,
+        ),
+        daily: bucket(
+            exporter.daily_buckets,
+            exporter.daily_retention,
+            defaults.daily,
+        ),
+        last_used: exporter
+            .last_used_retention
+            .map_or(defaults.last_used, sr_config::DelayOrZero::get),
+    };
+    if retention.hourly.is_zero() && retention.daily.is_zero() {
+        return Err(WireError::Exporter(
+            name.to_owned(),
+            "hourlyBuckets and dailyBuckets cannot both be false",
+        ));
+    }
+    let layout = Layout::new(exporter.key_prefix.as_deref().unwrap_or_default())
+        .map_err(|_| WireError::Exporter(name.to_owned(), "keyPrefix must not hold a brace"))?;
+    // the exporter's own client: the local endpoint of the segments may be read-only while the writes go elsewhere
+    let options = GlideOptions {
+        default_io_timeout: Some(EXPORTER_TIMEOUT),
+        dial_tracer,
+        logger: Some(wiring.log.clone()),
+        ..GlideOptions::default()
+    };
+    let store = ValkeyStore::connect_with(
+        (&wiring.handle, &wiring.timer),
+        connection,
+        valkey,
+        &options,
+        var,
+    )
+    .await?;
+    Ok(Arc::new(ValkeyUsageSink::new(
+        store,
+        layout,
+        retention,
+        Box::new(unix_seconds),
+        &instance_id(),
+    )))
+}
+
+/// The flush settings of an exporter entry, defaults of semaphore `bootstrap/defaults.go` for what it leaves out.
+fn flush_settings(name: &str, exporter: &sr_config::Exporter) -> Result<FlushSettings, WireError> {
+    let fail = |what: &'static str| WireError::Exporter(name.to_owned(), what);
+    let mut settings = FlushSettings::default();
+    if let Some(interval) = exporter.flush_interval {
+        settings.interval = interval.get();
+    }
+    if let Some(max) = exporter.max_event_in_memory {
+        settings.max_in_memory =
+            usize::try_from(max).map_err(|_| fail("maxEventInMemory is out of range"))?;
+    }
+    if let Some(drain) = exporter.drain_timeout {
+        settings.drain_timeout = drain.get();
+    }
+    if let Some(retry) = exporter.retry {
+        let base = RetrySettings::default();
+        settings.retry = RetrySettings {
+            max_attempts: retry.max_attempts.map_or(Ok(base.max_attempts), |n| {
+                u32::try_from(n).map_err(|_| fail("retry.maxAttempts is out of range"))
+            })?,
+            initial_backoff: retry
+                .initial_backoff
+                .map_or(base.initial_backoff, sr_config::Duration::get),
+            max_backoff: retry
+                .max_backoff
+                .map_or(base.max_backoff, sr_config::Duration::get),
+            max_elapsed: retry
+                .max_elapsed
+                .map_or(base.max_elapsed, sr_config::Duration::get),
+            on_exhausted: match retry.on_exhausted {
+                Some(sr_config::OnExhausted::Drop) => sr_core::flush::OnExhausted::Drop,
+                Some(sr_config::OnExhausted::Keep) | None => sr_core::flush::OnExhausted::Keep,
+            },
+        };
+    }
+    Ok(settings)
+}
+
+/// The retention of a kind of bucket: zero when it is off (Go `retentionOf`).
+fn bucket(on: Option<bool>, set: Option<sr_config::Duration>, default: Duration) -> Duration {
+    if on == Some(false) {
+        return Duration::ZERO;
+    }
+    set.map_or(default, sr_config::Duration::get)
+}
+
+/// The ops listener (semaphore `corehttp` listener settings: at most one with the role `ops`).
+fn ops_address(bootstrap: &Bootstrap) -> Result<Option<String>, WireError> {
+    let mut ops = bootstrap
+        .server
+        .listeners
+        .iter()
+        .filter(|l| l.role == Some(Role::Ops));
+    let first = ops.next();
+    if ops.next().is_some() {
+        return Err(WireError::Listeners("more than one ops listener"));
+    }
+    first
+        .map(|l| {
+            l.address
+                .clone()
+                .ok_or(WireError::Listeners("the ops listener needs an address"))
+        })
+        .transpose()
+}
+
+/// The address of the api listener: one is served, so a second is refused and not left unbound.
+fn api_address(bootstrap: &Bootstrap) -> Result<String, WireError> {
+    let mut api = bootstrap
+        .server
+        .listeners
+        .iter()
+        .filter(|l| l.role.unwrap_or(Role::Api) == Role::Api);
+    let first = api.next();
+    if api.next().is_some() {
+        return Err(WireError::Listeners("more than one api listener"));
+    }
+    Ok(first
+        .and_then(|l| l.address.clone())
+        .unwrap_or_else(|| DEFAULT_ADDRESS.to_owned()))
+}
+
+fn segment_setup(
+    wiring: &Wiring,
+    bootstrap: &Bootstrap,
+    stores: BTreeMap<String, Arc<dyn Store>>,
+    prefixes: BTreeMap<String, String>,
+) -> SegmentSetup {
+    SegmentSetup {
+        states: ConnStates::logged(wiring.log.clone()),
+        call: CallBound::new(
+            Some(call_timeout(bootstrap)),
+            Arc::new(TimerWaiter::new(Arc::clone(&wiring.timer))),
+        )
+        .with_breaker(breaker_tuning(bootstrap)),
+        stores,
+        prefixes,
+        clock: Arc::new(SystemTicker::start()),
+        lru: bootstrap.segments.and_then(|s| s.lru),
+        max_id: bootstrap
+            .segments
+            .and_then(|s| s.resolver)
+            .and_then(|r| r.max_id_bytes)
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0),
+    }
+}
+
+/// `segments.resolver.callTimeout`, or its default.
+fn call_timeout(bootstrap: &Bootstrap) -> Duration {
+    bootstrap
+        .segments
+        .and_then(|s| s.resolver)
+        .and_then(|r| r.call_timeout)
+        .map_or(DEFAULT_CALL_TIMEOUT, sr_config::Duration::get)
+}
+
+/// The breaker of `segments.resolver.default`; `None` with `noBreaker`.
+fn breaker_tuning(bootstrap: &Bootstrap) -> Option<BreakerTuning> {
+    let tuning = bootstrap
+        .segments
+        .and_then(|s| s.resolver)
+        .and_then(|r| r.default);
+    if tuning.is_some_and(|t| t.no_breaker) {
+        return None;
+    }
+    Some(BreakerTuning::new(
+        tuning.and_then(|t| t.breaker_failures),
+        tuning
+            .and_then(|t| t.breaker_cooldown)
+            .map(sr_config::Duration::get),
+    ))
+}
+
+/// The stores that have a start-up check, by what the connection's `startup` asks of the start.
+#[derive(Default)]
+struct Gates {
+    waits: Vec<(String, Arc<dyn Awaited>)>,
+    checks: Vec<(String, Arc<dyn Awaited>)>,
+}
+
+/// The options of the connections of the segments: where their dials and their background calls are told.
+fn segment_options(dial_tracer: Option<DialTracer>, log: Logger) -> (PassTrace, GlideOptions) {
+    let pass_trace = PassTrace::default();
+    let options = GlideOptions {
+        dial_tracer,
+        pass_trace: pass_trace.clone(),
+        logger: Some(log),
+        ..GlideOptions::default()
+    };
+    (pass_trace, options)
+}
+
+fn bootstrap_reads_flags_from(bootstrap: &Bootstrap, name: &str) -> bool {
+    bootstrap
+        .flag_sets
+        .iter()
+        .flat_map(|b| b.sources.iter().map(|s| s.connection.as_str()))
+        .chain(
+            bootstrap
+                .flags
+                .iter()
+                .flat_map(|f| f.sources.iter().map(|e| e.connection.as_str())),
+        )
+        .any(|c| c == name)
+}
+
+/// The certificates of the api listener and of the ops listener, for those that serve TLS.
+async fn identities(
+    wiring: &Wiring,
+    bootstrap: &Bootstrap,
+    address: &str,
+    ops: Option<&str>,
+    settings: &Settings,
+    var: &Lookup,
+) -> Result<(Option<Identity>, Option<Identity>), WireError> {
+    let main = listener_identity(wiring, bootstrap, (Role::Api, address), settings, var).await?;
+    let ops = match ops {
+        Some(ops) => listener_identity(wiring, bootstrap, (Role::Ops, ops), settings, var).await?,
+        None => None,
+    };
+    Ok((main, ops))
+}
+
+/// Whether the listener of `role` lists the protocol `h2c`.
+fn speaks_h2c(bootstrap: &Bootstrap, role: Role) -> bool {
+    listener_of(bootstrap, role).is_some_and(|(_, l)| l.protocols.contains(&Protocol::H2c))
+}
+
+/// The listener of a role, with its position in the file: the api listener is the one without the role `ops`.
+fn listener_of(bootstrap: &Bootstrap, role: Role) -> Option<(usize, &Listener)> {
+    bootstrap
+        .server
+        .listeners
+        .iter()
+        .enumerate()
+        .find(|(_, l)| l.role.unwrap_or(Role::Api) == role)
+}
+
+/// The certificate of the listener of `role` when it serves TLS: it has a `tls` block or the protocol `h2`
+/// (`corehttp.usesTLS`). Without files or secrets the certificate is generated.
+async fn listener_identity(
+    wiring: &Wiring,
+    bootstrap: &Bootstrap,
+    (role, address): (Role, &str),
+    settings: &Settings,
+    var: &Lookup,
+) -> Result<Option<Identity>, WireError> {
+    let Some((index, listener)) = listener_of(bootstrap, role) else {
+        return Ok(None);
+    };
+    if listener.tls.is_none() && !listener.protocols.contains(&Protocol::H2) {
+        return Ok(None);
+    }
+    let block = listener.tls.clone().unwrap_or(Tls {
+        self_signed: None,
+        cert_file: None,
+        key_file: None,
+        min_version: None,
+        cert: None,
+        key: None,
+    });
+    let name = match role {
+        Role::Api => "api",
+        Role::Ops => "ops",
+    };
+    let source = cert_source(&wiring.handle, &block, (index, address), var).await?;
+    let tls = TlsSettings {
+        name: name.to_owned(),
+        source,
+        min_tls13: block.min_version.as_deref() == Some("1.3"),
+        http2: listener.protocols.contains(&Protocol::H2),
+    };
+    let identity = Identity::load(
+        &wiring.handle,
+        tls,
+        Arc::clone(&settings.certificates),
+        Arc::new(crate::app::WallClock),
+        wiring.log.clone(),
+    )
+    .await?;
+    Ok(Some(identity))
+}
+
+async fn cert_source(
+    handle: &Handle,
+    block: &Tls,
+    (index, address): (usize, &str),
+    var: &Lookup,
+) -> Result<CertSource, WireError> {
+    if let (Some(cert_file), Some(key_file)) = (
+        block.cert_file.as_deref().filter(|f| !f.is_empty()),
+        block.key_file.as_deref().filter(|f| !f.is_empty()),
+    ) {
+        return Ok(CertSource::Files {
+            cert_file: cert_file.into(),
+            key_file: key_file.into(),
+        });
+    }
+    if let (Some(cert), Some(key)) = (&block.cert, &block.key) {
+        return Ok(CertSource::Pem {
+            cert: pem_secret(cert, index, "cert", var)?,
+            key: Redacted::new(pem_secret(key, index, "key", var)?),
+        });
+    }
+    let bind_host = address
+        .rsplit_once(':')
+        .map_or("", |(host, _)| {
+            host.trim_start_matches('[').trim_end_matches(']')
+        })
+        .to_owned();
+    let hostname = sr_rt::fs::read(handle, std::path::Path::new("/proc/sys/kernel/hostname"))
+        .await
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .map(|name| name.trim().to_owned());
+    Ok(CertSource::SelfSigned(SelfSignedSpec::new(
+        &bind_host,
+        block
+            .self_signed
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.hosts.clone()),
+        hostname,
+    )))
+}
+
+/// The PEM text of `tls.cert` or `tls.key` (`fromEnv` or `fromEnvB64`); a file is refused by the validation.
+fn pem_secret(
+    secret: &Secret,
+    index: usize,
+    key: &'static str,
+    var: &Lookup,
+) -> Result<Vec<u8>, WireError> {
+    let fail = |why: String| WireError::TlsSecret { index, key, why };
+    let (name, encoded) = match (&secret.from_env, &secret.from_env_b64) {
+        (Some(name), _) => (name, false),
+        (None, Some(name)) => (name, true),
+        (None, None) => return Err(fail("not set".to_owned())),
+    };
+    let value = var(name).ok_or_else(|| fail(format!("environment variable {name} is not set")))?;
+    let text = if encoded {
+        // semaphore `decodeBase64`: either alphabet, padded or not, white space anywhere (`base64` wraps its lines)
+        sr_core::secret::decode_base64(&value)
+            .ok_or_else(|| fail(format!("environment variable {name} is not valid base64")))?
+    } else {
+        value
+    };
+    if text.trim().is_empty() {
+        return Err(fail(format!("environment variable {name} is empty")));
+    }
+    Ok(text.into_bytes())
+}

@@ -1,0 +1,185 @@
+//! The relay as a process: its variables and its one argument, and the signals it handles. Each row starts the real
+//! binary on a free port and waits for what it asserts by polling, with a bound.
+//! Cargo-harness-only until a Rattle process helper exists.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+mod common;
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::process::Command;
+
+use common::{free_port, relay_bin, until, Relay, TempDir, BOUND};
+
+const SET: &str = "flags:\n  f:\n    variations: {a: 1, b: 2}\n    defaultRule: {variation: a}\n";
+
+/// A directory with one flag set and a bootstrap file that serves it on `port`.
+struct Site {
+    dir: TempDir,
+}
+
+impl Site {
+    fn new(port: u16, extra: &str) -> Self {
+        let dir = TempDir::new();
+        std::fs::create_dir(dir.path().join("flagsets")).unwrap();
+        std::fs::write(dir.path().join("flagsets").join("s.yaml"), SET).unwrap();
+        let site = Self { dir };
+        site.write(&site.bootstrap(port, extra));
+        site
+    }
+
+    fn bootstrap(&self, port: u16, extra: &str) -> String {
+        format!(
+            "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n{extra}",
+            self.dir.path().display()
+        )
+    }
+
+    fn write(&self, text: &str) {
+        std::fs::write(self.config(), text).unwrap();
+    }
+
+    fn config(&self) -> PathBuf {
+        self.dir.path().join("bootstrap.yaml")
+    }
+
+    fn start(&self) -> Relay {
+        let config = self.config();
+        Relay::start(
+            self.dir.path(),
+            &[],
+            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+        )
+    }
+}
+
+fn status(port: u16, path: &str) -> Option<u16> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.set_read_timeout(Some(BOUND)).ok()?;
+    write!(stream, "GET {path} HTTP/1.0\r\nHost: x\r\n\r\n").ok()?;
+    let mut text = String::new();
+    stream.read_to_string(&mut text).ok()?;
+    text.split(' ').nth(1)?.parse().ok()
+}
+
+fn ready(relay: &mut Relay, port: u16) -> bool {
+    let mut ready = false;
+    until(|| {
+        ready = status(port, "/readyz") == Some(200);
+        ready || relay.child.try_wait().unwrap().is_some()
+    });
+    ready
+}
+
+#[test]
+fn a_second_signal_ends_the_drain_at_once_with_code_1() {
+    struct Case {
+        name: &'static str,
+        signals: [&'static str; 2],
+    }
+    let cases = [
+        Case {
+            name: "term then term",
+            signals: ["TERM", "TERM"],
+        },
+        Case {
+            name: "term then int",
+            signals: ["TERM", "INT"],
+        },
+        Case {
+            name: "int then term",
+            signals: ["INT", "TERM"],
+        },
+    ];
+    for case in cases {
+        let port = free_port();
+        let site = Site::new(port, "  shutdown: {drainDelay: 60s, timeout: 5s}\n");
+        let mut relay = site.start();
+        assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
+        relay.signal(case.signals[0]);
+        assert!(
+            until(|| status(port, "/readyz") == Some(503)),
+            "{}: readiness did not turn off",
+            case.name
+        );
+        assert!(
+            relay.child.try_wait().unwrap().is_none(),
+            "{}: ended during the drain delay on one signal",
+            case.name
+        );
+        relay.signal(case.signals[1]);
+        assert_eq!(relay.code(), Some(1), "{}", case.name);
+        assert!(
+            relay.output().contains("the drain delay was cut short"),
+            "{}: {}",
+            case.name,
+            relay.output()
+        );
+    }
+}
+
+#[test]
+fn one_signal_ends_a_clean_run_with_code_0() {
+    for signal in ["TERM", "INT"] {
+        let port = free_port();
+        let site = Site::new(port, "");
+        let mut relay = site.start();
+        assert!(ready(&mut relay, port), "{signal}: {}", relay.output());
+        relay.signal(signal);
+        assert_eq!(relay.code(), Some(0), "{signal}: {}", relay.output());
+        assert!(
+            relay
+                .output()
+                .contains("shutdown: core stopped, events flushed and state written"),
+            "{signal}: {}",
+            relay.output()
+        );
+    }
+}
+
+#[test]
+fn sighup_reads_the_bootstrap_file_again_and_names_what_needs_a_restart() {
+    let port = free_port();
+    let site = Site::new(port, "");
+    let mut relay = site.start();
+    assert!(ready(&mut relay, port), "{}", relay.output());
+    relay.signal("HUP");
+    assert!(
+        relay.has_logged("nothing that needs a restart changed"),
+        "{}",
+        relay.output()
+    );
+    site.write(&site.bootstrap(port, "startTimeout: 30s\n"));
+    relay.signal("HUP");
+    assert!(
+        relay.has_logged("\"settings\":\"startTimeout\""),
+        "{}",
+        relay.output()
+    );
+    assert_eq!(status(port, "/readyz"), Some(200), "{}", relay.output());
+}
+
+#[test]
+fn the_version_argument_prints_the_version_and_any_other_is_refused() {
+    let version = sr_http::server::Settings::default().version;
+    let number = version.strip_prefix('v').unwrap();
+    let out = Command::new(relay_bin()).arg("--version").output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("semaffore {number}\n")
+    );
+    let out = Command::new(relay_bin()).arg("--help").output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "semaffore: no arguments are taken, the relay is configured by the bootstrap file and SEMAPHORE_* variables\n"
+    );
+}

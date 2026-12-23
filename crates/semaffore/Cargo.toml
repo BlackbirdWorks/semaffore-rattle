@@ -1,0 +1,28 @@
+[package]
+name = "semaffore"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sr-awscreds = { path = "../../lib/awscreds" }
+sr-config = { path = "../config" }
+sr-core = { path = "../core" }
+sr-eval = { path = "../eval" }
+sr-file = { path = "../file" }
+sr-http = { path = "../http" }
+sr-httpclient = { path = "../../lib/httpclient" }
+sr-json = { path = "../../lib/json" }
+sr-log = { path = "../../lib/log" }
+sr-otel = { path = "../otel" }
+sr-otlp = { path = "../../lib/otlp" }
+sr-rt = { path = "../../lib/rt" }
+sr-s3 = { path = "../s3" }
+sr-sys = { path = "../../lib/sys" }
+sr-time = { path = "../../lib/time" }
+sr-tls = { path = "../../lib/tls" }
+sr-valkey = { path = "../valkey" }

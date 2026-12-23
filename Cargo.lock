@@ -464,6 +464,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "semaffore"
+version = "0.1.0"
+dependencies = [
+ "sr-awscreds",
+ "sr-config",
+ "sr-core",
+ "sr-eval",
+ "sr-file",
+ "sr-http",
+ "sr-httpclient",
+ "sr-json",
+ "sr-log",
+ "sr-otel",
+ "sr-otlp",
+ "sr-rt",
+ "sr-s3",
+ "sr-sys",
+ "sr-time",
+ "sr-tls",
+ "sr-valkey",
+]
+
+[[package]]
 name = "serde"
 version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"

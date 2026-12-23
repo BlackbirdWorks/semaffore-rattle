@@ -2,6 +2,7 @@
 //! the error tables of the adapter.
 
 pub mod client;
+pub mod dial;
 mod errors;
 
 pub use errors::{

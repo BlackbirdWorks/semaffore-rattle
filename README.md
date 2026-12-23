@@ -20,6 +20,20 @@ Lineage: GO Feature Flag -> semaphore (Go fork) -> semaffore (Rust port) -> sema
 Rattle is a research preview. It has not been security audited, and its authors say not to use it for production. This
 relay is built with it, and the same warning applies here.
 
+## Building with Rattle
+
+The same sources build with cargo (`task ci`) and with Rattle (`task rattle-build`, `task rattle-test`). The Rattle
+build needs x86-64 Linux, [Bazelisk](https://github.com/bazelbuild/bazelisk) installed as `bazel`, and a checkout of
+Rattle beside this repository (`../rattle`), at commit `3237c1496bb7` with its compiler bootstrapped to
+`rattle/build/rattle`.
+
+`MODULE.bazel` names that checkout by a relative path, so no machine's layout is committed. To use one elsewhere, put
+this in `user.bazelrc`, which git ignores, as are resource limits such as `build --jobs=12`:
+
+```
+common --override_module=rattle=/path/to/rattle/rattle
+```
+
 ## Licence
 
 MIT, see [LICENSE](LICENSE). Upstream attributions are in [NOTICE](NOTICE).

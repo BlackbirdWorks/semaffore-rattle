@@ -1,6 +1,6 @@
 version: "3"
 
-# The cargo side of the dual build. The Bazel tasks arrive with the toolchain.
+# Both sides of the dual build. `ci` is the cargo side alone, so that it runs on a machine without Rattle.
 tasks:
   fmt-check:
     desc: rustfmt, without writing
@@ -30,3 +30,21 @@ tasks:
     cmds:
       - gitleaks dir . --no-banner --redact
       - gitleaks git . --no-banner --redact
+  rattle-check:
+    internal: true
+    desc: fails with the reason when there is no Rattle to build with
+    preconditions:
+      - sh: command -v bazel
+        msg: "bazel is not on PATH; install Bazelisk as `bazel`"
+      - sh: test -x ../rattle/rattle/build/rattle || grep -qs 'override_module=rattle=' user.bazelrc
+        msg: "no Rattle checkout with a built compiler at ../rattle; see 'Building with Rattle' in README.md"
+  rattle-build:
+    desc: proved build of every Bazel target (needs the Rattle checkout)
+    cmds:
+      - task: rattle-check
+      - bazel build //... {{.CLI_ARGS}}
+  rattle-test:
+    desc: every Bazel test (needs the Rattle checkout)
+    cmds:
+      - task: rattle-check
+      - bazel test //... {{.CLI_ARGS}}

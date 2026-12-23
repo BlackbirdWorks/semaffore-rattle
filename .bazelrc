@@ -1,0 +1,8 @@
+build --@rules_rust//rust/toolchain/channel=nightly
+build --incompatible_strict_action_env
+build --sandbox_default_allow_network=false
+build --keep_going
+test --test_output=errors
+
+# Local settings: resource limits, or another place for the Rattle checkout.
+try-import %workspace%/user.bazelrc

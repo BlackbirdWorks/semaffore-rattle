@@ -63,10 +63,38 @@ refused.
 - No unofficial prebuilt compiler or toolchain: the compiler comes from our own bootstrap of the pinned upstream commit.
 - Community Rattle packages are reference only, never copied.
 
+## Dual build
+
+- Every change is green under both builds: cargo (`task ci`) and Rattle (`task rattle-build`, `task rattle-test`).
+  `ci` does not run Rattle, so that it works on a machine without it; run the Rattle tasks on the machine that has the
+  compiler before pushing. A new crate or `tests/*.rs` file needs its `BUILD.bazel` entry.
+- Not in the Rattle build yet: `lib/sys`, `lib/rt` and what depends on them, TLS and its users, the binary.
+- In the Rust dialect arithmetic overflow and indexing panic, and a panic aborts the process. The proof covers memory
+  safety and the contracts of system calls, not freedom from panics, so working rule 3 stays mandatory.
+- Domain crates list in `visibility` who may depend on them, so that Bazel refuses a dependency against the direction.
+  An adapter is not visible to a domain crate.
+
+Dialect, do and don't:
+
+| Don't | Do |
+|---|---|
+| `cache.peek("key")`, a `str` or slice as a generic `?Sized` parameter | `cache.peek(&owned)` or `cache.peek::<&str>(&key)` |
+| `include!`, `include_bytes!` | a `mod` file; `include_str!(..).as_bytes()` or a byte literal |
+| a string or constant of 64 KiB or more, or a large constant aggregate | parts joined at run time (`to_owned() + ..`, `vec![b'c'; n]`) |
+| `std::process::Command` | the call itself, or leave the test to cargo and say so in `BUILD.bazel` |
+| closures in a `const` initializer | `fn points() -> Vec<Point>` |
+| a generic `async move` block boxed as a `'static` trait object | a named `async fn` with `'static` bounds |
+| `#[derive(Debug)]` over a std type that may lack it | write the `impl` |
+| computed flags, families or lengths given to `std::os::linux` | branch and pass literals; paths end in NUL |
+| rely on `HashMap` order or on `HashMap::new()` for outside keys | `lib/hashseed` or `BTreeMap` |
+
+Every rule sets `crate_edition = "2021"` and `const_eval = True`, and lists std in `deps`. A crate that calls the system
+needs `proofs/Lib.antt` naming the default tactic.
+
 ## Repository layout
 
 ```
-MODULE.bazel            bazel_dep(rattle) + local_path_override(../rattle)
+MODULE.bazel            bazel_dep(rattle) + local_path_override(../rattle/rattle)
 Taskfile.yml            build, test, lint, coverage, soak, bench, ci
 AGENTS.md  CLAUDE.md    these rules
 NOTICE  README.md

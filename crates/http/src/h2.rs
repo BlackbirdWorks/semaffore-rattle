@@ -20,6 +20,9 @@ use crate::service::{Body, BodyError, Head, Request, Response, Version};
 
 /// How long an idle connection stays after its `GOAWAY`.
 const GOAWAY_TIMEOUT: Duration = Duration::from_secs(1);
+/// `prefaceTimeout` and `firstSettingsTimeout` of the `http2` server of Go.
+const PREFACE_TIMEOUT: Duration = Duration::from_secs(10);
+const FIRST_SETTINGS_TIMEOUT: Duration = Duration::from_secs(2);
 /// `DefaultMaxHeaderValueCount` of `net/http`.
 const MAX_HEADER_VALUES: usize = 500;
 const TOO_MANY_HEADERS: &str = "<h1>HTTP Error 431</h1><p>Request Header Field(s) Too Large</p>";
@@ -34,6 +37,8 @@ const MAX_TASKS: usize = 2 * MAX_CONCURRENT_STREAMS;
 struct Inbox {
     bytes: Vec<u8>,
     ended: bool,
+    /// The read limit passed before the body ended.
+    failed: bool,
     released: usize,
     /// The client waits for `100 Continue`, not yet sent.
     expects: bool,
@@ -71,14 +76,17 @@ impl Body for Incoming {
             loop {
                 let found = self.queue.with(|inbox| {
                     if inbox.bytes.is_empty() {
-                        return inbox.ended.then_some(None);
+                        if inbox.ended {
+                            return Some(Ok(None));
+                        }
+                        return inbox.failed.then_some(Err(BodyError));
                     }
                     inbox.released = inbox.released.saturating_add(inbox.bytes.len());
-                    Some(Some(std::mem::take(&mut inbox.bytes)))
+                    Some(Ok(Some(std::mem::take(&mut inbox.bytes))))
                 });
                 if let Some(chunk) = found {
                     self.taken.notify_one();
-                    return Ok(chunk);
+                    return chunk;
                 }
                 self.queue.arrived.notified().await;
             }
@@ -105,7 +113,16 @@ struct Stream {
     head_only: bool,
     /// The write limit.
     until: Option<Instant>,
+    /// The read limit: the end of the time to send the whole request.
+    body_until: Option<Instant>,
     _request: Counted,
+}
+
+/// What the client still owes before the connection is in use.
+enum Greeting {
+    Preface { until: Instant },
+    Settings { until: Instant },
+    Done,
 }
 
 /// The protocol state and the streams of one connection.
@@ -115,6 +132,7 @@ struct Driver<'a> {
     streams: BTreeMap<u32, Stream>,
     tasks: JoinSet<(u32, Response)>,
     taken: Arc<Notify>,
+    greeting: Greeting,
     /// Since when there is no request; none while there is one.
     quiet_since: Option<Instant>,
     /// The idle limit passed and the `GOAWAY` is out.
@@ -246,6 +264,7 @@ impl Driver<'_> {
                 receiving: !end_stream,
                 head_only: head.method() == "HEAD",
                 until,
+                body_until: (!end_stream).then(|| after(now, self.conn.limits.read)),
                 _request: request,
             },
         );
@@ -344,8 +363,25 @@ impl Driver<'_> {
         }
     }
 
+    /// Fails the bodies that did not end within the read limit, as `net/http` closes them: the service gets the error
+    /// and its answer ends the stream.
+    fn expire_bodies(&mut self, now: Instant) {
+        for stream in self.streams.values_mut() {
+            let due = stream.receiving && stream.body_until.is_some_and(|until| now >= until);
+            if !due {
+                continue;
+            }
+            stream.body_until = None;
+            if let Some(queue) = stream.queue.take() {
+                queue.with(|inbox| inbox.failed = true);
+                queue.arrived.notify_one();
+            }
+        }
+    }
+
     /// Resets the streams that are past their write limit: a handler still running is an internal error, as in `hyper`.
     fn expire(&mut self, now: Instant) {
+        self.expire_bodies(now);
         let due: Vec<(u32, Reason)> = self
             .streams
             .iter()
@@ -416,6 +452,25 @@ impl Driver<'_> {
         }
     }
 
+    /// Whether the client is past the time to greet.
+    fn late(&mut self, now: Instant) -> bool {
+        if let Greeting::Preface { until } = self.greeting {
+            if !self.h2.preface_received() {
+                return now >= until;
+            }
+            self.greeting = Greeting::Settings {
+                until: after(now, FIRST_SETTINGS_TIMEOUT),
+            };
+        }
+        if let Greeting::Settings { until } = self.greeting {
+            if self.h2.frames_received() == 0 {
+                return now >= until;
+            }
+            self.greeting = Greeting::Done;
+        }
+        false
+    }
+
     /// The idle limit; no ping is sent, as `net/http` sends none unless told to. True when the connection is to be closed at once.
     fn clock(&mut self, now: Instant) -> bool {
         if self.streams.is_empty() {
@@ -444,8 +499,17 @@ impl Driver<'_> {
             };
             after(since, wait)
         });
+        let greeting = match self.greeting {
+            Greeting::Preface { until } | Greeting::Settings { until } => Some(until),
+            Greeting::Done => None,
+        };
         let writes = self.streams.values().filter_map(|stream| stream.until);
-        writes.chain(idle).min()
+        let bodies = self
+            .streams
+            .values()
+            .filter(|stream| stream.receiving)
+            .filter_map(|stream| stream.body_until);
+        writes.chain(bodies).chain(idle).chain(greeting).min()
     }
 }
 
@@ -485,6 +549,9 @@ impl Conn {
             streams: BTreeMap::new(),
             tasks: JoinSet::new(&self.handle),
             taken: Arc::new(Notify::new()),
+            greeting: Greeting::Preface {
+                until: after(self.timer.now(), PREFACE_TIMEOUT),
+            },
             quiet_since: Some(accepted),
             going: false,
         };
@@ -519,6 +586,10 @@ impl Conn {
             driver.feed(&mut input, now);
             driver.release();
             driver.send();
+            if driver.late(now) {
+                driver.ended_with(&"no greeting in time");
+                return;
+            }
             if driver.clock(now) {
                 return;
             }

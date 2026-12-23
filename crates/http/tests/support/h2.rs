@@ -33,6 +33,15 @@ pub struct H2<S> {
 }
 
 impl<S: Read + Write> H2<S> {
+    /// A client over `io` of which the preface is already sent.
+    pub fn resume(io: S) -> Self {
+        Self {
+            io,
+            encoder: Encoder::new(),
+            decoder: Decoder::new(4096, 1 << 22),
+        }
+    }
+
     /// Sends the preface with `settings` and reads until the server has acknowledged them.
     pub fn start(io: S, settings: &[(u16, u32)]) -> Self {
         let mut client = Self {
@@ -225,4 +234,15 @@ fn word(head: Head, payload: &[u8]) -> String {
         GOAWAY => format!("GOAWAY({},{})", number(payload, 0), number(payload, 4)),
         other => format!("?{other}"),
     }
+}
+
+/// The kinds of the whole frames in `bytes`.
+pub fn kinds(mut bytes: &[u8]) -> Vec<u8> {
+    let mut found = Vec::new();
+    while let Some((&[a, b, c, kind, ..], rest)) = bytes.split_first_chunk::<HEAD_LEN>() {
+        let length = usize::from(a) << 16 | usize::from(b) << 8 | usize::from(c);
+        found.push(kind);
+        bytes = rest.get(length..).unwrap_or_default();
+    }
+    found
 }

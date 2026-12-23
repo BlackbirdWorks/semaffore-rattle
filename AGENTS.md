@@ -165,6 +165,9 @@ These cannot be closed in Rattle today.
 19. Follows Go, differs from semaffore: HTTP/2 answers `100 Continue` when an expected body is first read.
 20. Follows Go, differs from semaffore: HTTP/1.1 answers a `Transfer-Encoding` other than one `chunked` with `501`, and an
     `Expect` without `100-continue` with `417`; `100-continue` may stand in a list.
+21. Follows Go, differs from semaffore: HTTP/2 closes a connection, with no `GOAWAY`, when the client preface has not
+    come within 10 s or no frame has followed it within 2 s; a request body over HTTP/2 that does not end within the read
+    time (30 s) fails to be read.
 
 Anything else found during the port is stopped and reported, not added here silently.
 

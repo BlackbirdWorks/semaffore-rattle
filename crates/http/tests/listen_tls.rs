@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sr_core::poll::TimerWaiter;
+use sr_h2::frame::PREFACE;
 use sr_http::listen::{Limits, TlsListener, DEFAULT_DRAIN};
 use sr_http::tls::{CertRegistry, CertSource, Identity, TlsSettings, DEFAULT_INTERVAL};
 use sr_rt::{ManualTimer, Runtime};
@@ -400,4 +401,27 @@ fn an_open_h2_connection_keeps_its_certificate_across_a_reload_and_finishes_at_t
     assert_eq!(client.answers(1)[&3].body, b"slow");
     drop(client);
     listener.server.joined();
+}
+
+/// `prefaceTimeout` of Go: a connection that agreed on `h2` and sends no whole preface is closed after ten seconds.
+#[test]
+fn an_h2_client_that_sends_no_preface_is_closed_after_ten_seconds() {
+    for (name, sent) in [("nothing", 0), ("a part", 10)] {
+        let listener = listening(true, |tls| tls);
+        let server = &listener.server;
+        let mut stream = Tls::connect(&listener, &[Protocol::H2]);
+        // the server's settings: the connection is being served
+        assert_ne!(stream.read(&mut [0; 9]).unwrap(), 0, "{name}");
+        stream.write_all(&PREFACE[..sent]).unwrap();
+        server.timer.wait_for_sleepers(1);
+        server
+            .timer
+            .advance(Duration::from_secs(10) - Duration::from_millis(1));
+        assert_eq!(server.stats.connections(), 1, "{name}");
+        server.timer.advance(Duration::from_millis(1));
+        stream.read_to_end(&mut Vec::new()).unwrap();
+        server.until(|stats| stats.connections() == 0);
+        drop(stream);
+        listener.server.joined();
+    }
 }

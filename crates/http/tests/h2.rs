@@ -11,9 +11,9 @@ mod support;
 
 use std::time::Duration;
 
-use sr_h2::frame::write_frame;
+use sr_h2::frame::{write_frame, PREFACE};
 use sr_http::listen::{Limits, DEFAULT_DRAIN};
-use support::h2::{CONTINUATION, DATA, INITIAL_WINDOW, PING, SETTINGS};
+use support::h2::{CONTINUATION, DATA, GOAWAY, INITIAL_WINDOW, PING, SETTINGS};
 use support::server::{Client, Running, BIG, WORDS};
 
 const MS: Duration = Duration::from_millis(1);
@@ -646,4 +646,69 @@ fn an_h2c_stream_is_told_its_peer_and_that_the_socket_sends_without_delay() {
     assert_eq!(client.answers(1)[&1].body, b"127.0.0.1 true");
     drop(client);
     server.joined();
+}
+
+/// `firstSettingsTimeout` of Go: the connection is closed, with no `GOAWAY`, when no frame follows the preface.
+#[test]
+fn a_preface_that_no_settings_follow_is_closed_after_two_seconds() {
+    let server = Running::start(api());
+    let mut client = server.client();
+    client.send(PREFACE);
+    server.settled();
+    server.timer.advance(secs(2) - MS);
+    assert_eq!(server.stats.connections(), 1);
+    server.timer.advance(MS);
+    let rest = client.rest();
+    let kinds = support::h2::kinds(&rest);
+    assert!(!kinds.contains(&GOAWAY), "{kinds:?}");
+    server.until(|stats| stats.connections() == 0);
+    server.joined();
+}
+
+#[test]
+fn settings_in_time_keep_the_connection() {
+    let server = Running::start(api());
+    let mut client = server.client();
+    client.send(PREFACE);
+    server.settled();
+    server.timer.advance(secs(2) - MS);
+    let mut settings = Vec::new();
+    write_frame(&mut settings, SETTINGS, 0, 0, &[]);
+    client.send(&settings);
+    let mut client = support::h2::H2::resume(client.0);
+    while !matches!(client.frame(), Some((head, _)) if head.kind == SETTINGS && head.flags == 1) {}
+    server.timer.advance(secs(10));
+    client.get(1, "/");
+    assert_eq!(client.answers(1)[&1].body, b"ok");
+    drop(client);
+    server.joined();
+}
+
+/// The `ReadTimeout` of Go on a stream, at semaffore's value: the body fails to be read and the stream is over.
+#[test]
+fn a_body_that_stops_is_failed_after_the_read_time() {
+    let cases = [("stops", false, "400"), ("ends just in time", true, "200")];
+    for (name, ends, status) in cases {
+        let server = Running::start(api());
+        let mut client = server.h2();
+        client.request(1, "POST", "/echo", false);
+        client.data(1, b"ab", false);
+        server.until(|stats| stats.requests() == 1);
+        server.timer.wait_for_sleepers(1);
+        server.timer.advance(secs(30) - MS);
+        assert_eq!(server.stats.requests(), 1, "{name}");
+        if ends {
+            client.data(1, b"cd", true);
+        } else {
+            server.timer.advance(MS);
+        }
+        let answer = client.answers(1).remove(&1).unwrap();
+        assert_eq!(answer.status, status, "{name}");
+        if !ends {
+            assert_eq!(client.word().unwrap(), "RST(1,0)", "{name}");
+        }
+        server.until(|stats| stats.requests() == 0);
+        drop(client);
+        server.joined();
+    }
 }

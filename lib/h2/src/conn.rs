@@ -444,6 +444,12 @@ impl Connection {
             .saturating_add(self.encoder.dynamic_table_size())
     }
 
+    /// Whether the whole client preface has come.
+    #[must_use]
+    pub const fn preface_received(&self) -> bool {
+        self.preface_seen >= frame::PREFACE.len()
+    }
+
     /// Frames received so far; a caller that pings an idle peer watches it.
     #[must_use]
     pub const fn frames_received(&self) -> u64 {

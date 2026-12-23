@@ -627,3 +627,14 @@ fn a_window_is_announced_from_4096_released_octets() {
         "WINUP(0,4096) WINUP(1,4096)"
     );
 }
+
+#[test]
+fn the_preface_is_told_once_whole() {
+    let mut connection = sr_h2::Connection::new();
+    let whole = sr_h2::frame::PREFACE;
+    let (first, rest) = whole.split_at(5);
+    assert_eq!(connection.feed(first), Ok(5));
+    assert!(!connection.preface_received());
+    assert_eq!(connection.feed(rest), Ok(rest.len()));
+    assert!(connection.preface_received());
+}

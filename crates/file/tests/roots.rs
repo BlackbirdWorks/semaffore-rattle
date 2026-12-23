@@ -9,6 +9,8 @@
 
 mod support;
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 use std::sync::Arc;
@@ -363,6 +365,107 @@ fn a_file_that_vanishes_during_a_listing_does_not_empty_the_source() {
                         wrong = Some(format!("{how:?}: a file that stayed is not listed"));
                     }
                 }
+                Err(err) => wrong = Some(format!("{how:?}: {err}")),
+            }
+            if wrong.is_some() {
+                break;
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+        churn.join().unwrap();
+        assert_eq!(wrong, None);
+    });
+}
+
+#[test]
+fn a_directory_of_thousands_of_entries_is_listed_whole() {
+    run(|handle| async move {
+        let root = TempDir::new();
+        let want: Vec<String> = (0..5000).map(|at| format!("entry-{at:05}")).collect();
+        for name in &want {
+            std::fs::write(root.path().join(name), "").unwrap();
+        }
+        for how in RESOLUTIONS {
+            let source = FileSource::new(&handle, root.path()).with_resolution(how);
+            let found = source.list("").await.unwrap();
+            let keys: Vec<String> = found.into_iter().map(|o| o.key).collect();
+            assert_eq!(keys, want, "{how:?}");
+        }
+    });
+}
+
+/// A key is text: a name that is not UTF-8 is listed with U+FFFD for what is not (semaffore `to_string_lossy`).
+#[test]
+fn a_name_that_is_not_text_is_listed_with_replacement_characters() {
+    run(|handle| async move {
+        let root = TempDir::new();
+        let dir = root.path().join(OsStr::from_bytes(b"d\xff"));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(OsStr::from_bytes(b"a\xfe.yaml")), "a").unwrap();
+        for how in RESOLUTIONS {
+            let source = FileSource::new(&handle, root.path()).with_resolution(how);
+            let found = source.list("").await.unwrap();
+            let keys: Vec<(String, Option<u64>)> =
+                found.into_iter().map(|o| (o.key, o.size)).collect();
+            assert_eq!(
+                keys,
+                [("d\u{fffd}/a\u{fffd}.yaml".to_owned(), Some(1))],
+                "{how:?}"
+            );
+        }
+    });
+}
+
+/// The entries of a folder are looked at one by one, directories too: one that can be read and not searched refuses.
+#[test]
+fn a_folder_that_cannot_be_searched_is_refused_with_only_directories_in_it() {
+    run(|handle| async move {
+        let root = TempDir::new();
+        let folder = root.path().join("sets");
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        mode(&folder, 0o400);
+        // the super user searches it all the same
+        let privileged = std::fs::metadata(folder.join("sub")).is_ok();
+        for how in RESOLUTIONS {
+            let source = FileSource::new(&handle, root.path()).with_resolution(how);
+            let got = source.list_folder("sets/", None).await;
+            if !privileged {
+                let got = got.map(|page| page.entries.len());
+                assert_eq!(got, Err(SourceError::Denied), "{how:?}");
+            }
+        }
+        mode(&folder, 0o700);
+    });
+}
+
+/// A directory that goes while the listing walks it is one that is not there.
+#[test]
+fn a_directory_removed_while_it_is_listed_is_no_failure() {
+    run(|handle| async move {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let base = TempDir::new();
+        std::fs::write(base.path().join("a.yaml"), "x").unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let churn = std::thread::spawn({
+            let (done, dir) = (Arc::clone(&done), base.path().join("sub"));
+            move || {
+                while !done.load(Ordering::Relaxed) {
+                    std::fs::create_dir(&dir).unwrap();
+                    for at in 0..64 {
+                        std::fs::write(dir.join(format!("{at}.yaml")), "x").unwrap();
+                    }
+                    std::fs::remove_dir_all(&dir).unwrap();
+                }
+            }
+        });
+        let mut wrong = None;
+        for round in 0..2000 {
+            let how = RESOLUTIONS[round % 2];
+            let source = FileSource::new(&handle, base.path()).with_resolution(how);
+            match source.list("").await {
+                Ok(found) if found.iter().any(|o| o.key == "a.yaml") => {}
+                Ok(_) => wrong = Some(format!("{how:?}: the file that stayed is not listed")),
                 Err(err) => wrong = Some(format!("{how:?}: {err}")),
             }
             if wrong.is_some() {

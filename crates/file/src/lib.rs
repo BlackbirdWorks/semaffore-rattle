@@ -1,6 +1,7 @@
 //! The file source: a directory as a source of flag set files. A development and test source, the `file` connection of
 //! semaphore's bootstrap (`internal/relay/bootstrap/connection_file.go`), and the cache directory [`StateDir`].
 
+mod at;
 mod beneath;
 mod cache;
 mod envelope;
@@ -13,6 +14,7 @@ pub use cache::StateDir;
 
 use std::fs::Metadata;
 use std::io::{ErrorKind, Read};
+use std::os::fd::AsFd;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -183,16 +185,16 @@ fn list_files(
     let mut found = Vec::new();
     let mut pending = vec![start.to_path_buf()];
     while let Some(below) = pending.pop() {
-        let (_directory, entries) = match dir.entries(&below) {
+        let (directory, names) = match dir.entries(&below) {
             Ok(entries) => entries,
             Err(err) if gone(&err) => continue,
             Err(err) => return Err(failure(&err)),
         };
-        for entry in entries {
-            let entry = entry.map_err(|e| failure(&e))?;
-            let path = below.join(entry.file_name());
+        for name in names {
+            let name = Path::new(&name);
+            let path = below.join(name);
             // semaphore's `os.Root` listing does not fail for a file that goes while it looks: it is not listed
-            let meta = match entry.metadata() {
+            let meta = match at::metadata(directory.as_fd(), name) {
                 Ok(meta) => meta,
                 Err(err) if gone(&err) => continue,
                 Err(err) => return Err(failure(&err)),

@@ -1,16 +1,17 @@
 //! The root directory of a source and what is opened below it, never outside of it (semaphore `os.Root`, semaffore
 //! `cap-std`).
 
-use std::fs::{File, Metadata, OpenOptions, ReadDir};
-use std::io::{self, ErrorKind};
-use std::os::fd::{AsFd, AsRawFd};
+use std::ffi::OsString;
+use std::fs::{File, Metadata, OpenOptions};
+use std::io;
+use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use sr_sys::{flags, open_beneath};
 
-use crate::walk;
+use crate::{at, walk};
 
 const EPERM: i32 = 1;
 const EAGAIN: i32 = 11;
@@ -53,13 +54,8 @@ pub(crate) struct Root {
     walk: bool,
 }
 
-/// The path of an open descriptor itself (Linux).
-pub(crate) fn held(file: &File) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
-}
-
 impl Root {
-    /// The directory at `path`, which has to be readable and listable, on a kernel that can confine an open to it.
+    /// The directory at `path`, which has to be readable.
     pub(crate) fn open(path: &Path, resolution: Resolution) -> io::Result<Self> {
         // a fifo in its place is refused, never waited on
         let directory = OpenOptions::new()
@@ -68,7 +64,6 @@ impl Root {
                 i32::try_from(flags::DIRECTORY | flags::NONBLOCK).map_err(io::Error::other)?,
             )
             .open(path)?;
-        std::fs::read_dir(held(&directory))?;
         let walk = resolution == Resolution::Walk
             || !available(&OPENAT2, || {
                 open_beneath(directory.as_fd(), Path::new("."), flags::PATH)
@@ -115,20 +110,16 @@ impl Root {
         self.at(path, flags::READ_ONLY | flags::DIRECTORY | flags::NONBLOCK)
     }
 
-    /// The entries of the directory at `path`, the root for an empty one. The handle has to outlive the entries.
-    pub(crate) fn entries(&self, path: &Path) -> io::Result<(File, ReadDir)> {
+    /// The directory at `path`, the root for an empty one, and the names in it.
+    pub(crate) fn entries(&self, path: &Path) -> io::Result<(File, Vec<OsString>)> {
         let here = if path.as_os_str().is_empty() {
             Path::new(".")
         } else {
             path
         };
         let directory = self.directory(here)?;
-        // the directory is open: a `/proc` that is not there must not read as a directory that has gone
-        let entries = std::fs::read_dir(held(&directory)).map_err(|error| match error.kind() {
-            ErrorKind::NotFound => io::Error::other(error),
-            _ => error,
-        })?;
-        Ok((directory, entries))
+        let names = at::names(directory.as_fd(), Path::new("."))?;
+        Ok((directory, names))
     }
 }
 

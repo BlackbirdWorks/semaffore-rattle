@@ -11,9 +11,14 @@ mod imp;
 mod imp;
 
 pub use imp::{
-    connect, lock_exclusive, open_at, open_beneath, random, read_link, set_backlog, EventFd,
-    Poller, Signals,
+    connect, lock_exclusive, make_dir_at, open_at, open_beneath, random, read_link, remove_dir_at,
+    remove_file_at, rename_at, set_backlog, EventFd, Poller, Signals,
 };
+
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::os::fd::BorrowedFd;
+use std::os::unix::ffi::OsStrExt;
 
 /// The `open` flags of x86-64 Linux, which `std` does not name.
 pub mod flags {
@@ -89,4 +94,52 @@ fn milliseconds(timeout: Option<std::time::Duration>) -> i32 {
     timeout.map_or(-1, |timeout| {
         i32::try_from(timeout.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
     })
+}
+
+/// The bytes of one read of a directory.
+const RECORDS: usize = 32 * 1024;
+/// Where `d_reclen` and the name of a `linux_dirent64` start, after the inode, the offset and the type.
+const LENGTH_AT: usize = 16;
+const NAME_AT: usize = 19;
+
+/// The next names of the open directory `directory`, without `.` and `..` (`getdents64`); none at its end, which a
+/// directory that has been removed has reached.
+///
+/// # Errors
+///
+/// What the read says, and `InvalidData` for records that do not hold.
+pub fn next_names(directory: BorrowedFd<'_>) -> io::Result<Option<Vec<OsString>>> {
+    let mut records = vec![0; RECORDS];
+    match imp::read_records(directory, &mut records) {
+        Ok(0) => Ok(None),
+        Ok(length) => names(records.get(..length).ok_or(io::ErrorKind::InvalidData)?).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The names in a buffer of `linux_dirent64` records, without `.` and `..`.
+///
+/// # Errors
+///
+/// `InvalidData` when a record is cut off, too short or holds no NUL.
+pub fn names(mut records: &[u8]) -> io::Result<Vec<OsString>> {
+    let mut found = Vec::new();
+    while !records.is_empty() {
+        let (name, rest) = record(records).ok_or(io::ErrorKind::InvalidData)?;
+        if name != b"." && name != b".." {
+            found.push(OsStr::from_bytes(name).to_owned());
+        }
+        records = rest;
+    }
+    Ok(found)
+}
+
+/// The name of the first record and what follows it.
+fn record(records: &[u8]) -> Option<(&[u8], &[u8])> {
+    let length = records.get(LENGTH_AT..)?.first_chunk::<2>()?;
+    let length = usize::from(u16::from_ne_bytes(*length));
+    let name = records.get(NAME_AT..length)?;
+    let end = name.iter().position(|byte| *byte == 0)?;
+    Some((name.get(..end)?, records.get(length..)?))
 }

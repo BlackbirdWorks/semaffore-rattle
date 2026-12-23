@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,10 +18,10 @@ use sr_crypto::base64::Encoding;
 use sr_crypto::sha256::sha256;
 use sr_log::{Logger, Value};
 use sr_rt::Handle;
-use sr_sys::{flags, lock_exclusive};
+use sr_sys::{flags, lock_exclusive, open_at, remove_dir_at, remove_file_at, rename_at};
 use sr_time::Timestamp;
 
-use crate::beneath::held;
+use crate::at;
 use crate::envelope::{digest, Envelope, ObjectRef};
 use crate::yaml::{self, Node, Tree};
 
@@ -192,8 +192,8 @@ impl SnapshotCache for StateDir {
 
 /// The saved flag sets of `owned` and their generation; none, with the line that says why, when there are none to use.
 fn load(owned: &Owned, log: &Logger) -> Option<(Vec<Arc<SetRecord>>, Generation)> {
-    let dir = owned.path();
-    let raw = match read_regular(&dir.join(SNAPSHOT_FILE), MAX_ENVELOPE) {
+    let dir = owned.dir();
+    let raw = match read_regular(dir, Path::new(SNAPSHOT_FILE), MAX_ENVELOPE) {
         Ok(raw) => raw,
         Err(err) if err.kind() == ErrorKind::NotFound => return None,
         Err(_) => {
@@ -214,8 +214,8 @@ fn load(owned: &Owned, log: &Logger) -> Option<(Vec<Arc<SetRecord>>, Generation)
     let mut bodies: BTreeMap<&str, Arc<[u8]>> = BTreeMap::new();
     let mut discarded = 0_u64;
     for object in &envelope.objects {
-        let path = dir.join(OBJECTS_DIR).join(&object.sum);
-        match read_regular(&path, object.size) {
+        let path = Path::new(OBJECTS_DIR).join(&object.sum);
+        match read_regular(dir, &path, object.size) {
             Ok(body) if sum_of(&body) == object.sum => {
                 bodies.insert(&object.sum, body.into());
             }
@@ -270,7 +270,7 @@ fn store(
     {
         return (sealed.generation, Err(ErrorKind::FileTooLarge.into()));
     }
-    let written = write(&owned.path(), &sealed.envelope, &sealed.bodies);
+    let written = write(owned.dir(), &sealed.envelope, &sealed.bodies);
     (sealed.generation, written)
 }
 
@@ -375,38 +375,44 @@ fn seal(sets: &[Arc<SetRecord>], last: Generation, clock: &(dyn Clock + Send + S
 
 /// Objects first and the snapshot last, so the snapshot on disk never names an object that is not there; what it
 /// does not name goes afterwards.
-fn write(dir: &Path, envelope: &Envelope, bodies: &BTreeMap<String, Arc<[u8]>>) -> io::Result<()> {
+fn write(
+    dir: BorrowedFd<'_>,
+    envelope: &Envelope,
+    bodies: &BTreeMap<String, Arc<[u8]>>,
+) -> io::Result<()> {
     inspect(dir).map_err(|reason| io::Error::new(ErrorKind::PermissionDenied, reason))?;
-    if std::fs::symlink_metadata(dir.join(VERSION_FILE)).is_err() {
-        write_atomic(dir, VERSION_FILE, VERSION_CONTENT)?;
+    if at::metadata(dir, Path::new(VERSION_FILE)).is_err() {
+        write_atomic(dir, Path::new(VERSION_FILE), VERSION_CONTENT)?;
     }
-    let objects = dir.join(OBJECTS_DIR);
-    private_dir(&objects)?;
-    // `create` accepts a link to a directory: one planted since the start would take the writes and the deletions
-    // below out of the cache directory
-    if !std::fs::symlink_metadata(&objects)?.is_dir() {
+    let objects = Path::new(OBJECTS_DIR);
+    at::private_dir(dir, objects)?;
+    // a link to a directory passes above: one planted since the start would take the writes and the deletions below
+    // out of the cache directory
+    if !at::metadata(dir, objects)?.is_dir() {
         return Err(io::Error::new(ErrorKind::PermissionDenied, UNSAFE));
     }
     for (sum, body) in bodies {
+        let object = objects.join(sum);
         // an object of the right name and content is left as it is
-        if read_regular(&objects.join(sum), MAX_OBJECT)
+        if read_regular(dir, &object, MAX_OBJECT)
             .is_ok_and(|found| found.as_slice() == body.as_ref())
         {
             continue;
         }
-        unblock(&objects.join(sum))?;
-        write_atomic(&objects, sum, body)?;
+        unblock(dir, &object)?;
+        write_atomic(dir, &object, body)?;
     }
-    sync_dir(&objects)?;
+    sync_dir(dir, objects)?;
     let raw = envelope.to_json();
-    unblock(&dir.join(SNAPSHOT_FILE))?;
-    write_atomic(dir, SNAPSHOT_FILE, &raw)?;
-    sync_dir(dir)?;
+    let snapshot = Path::new(SNAPSHOT_FILE);
+    unblock(dir, snapshot)?;
+    write_atomic(dir, snapshot, &raw)?;
+    sync_dir(dir, Path::new("."))?;
     // a failure here costs disk space until the next save, never consistency
     let wanted: BTreeSet<&str> = bodies.keys().map(String::as_str).collect();
-    remove_unnamed(&objects, |name| is_sum(name) && !wanted.contains(name));
-    remove_unnamed(&objects, is_our_tmp);
-    remove_unnamed(dir, is_our_tmp);
+    remove_unnamed(dir, objects, |name| is_sum(name) && !wanted.contains(name));
+    remove_unnamed(dir, objects, is_our_tmp);
+    remove_unnamed(dir, Path::new("."), is_our_tmp);
     Ok(())
 }
 
@@ -679,8 +685,8 @@ struct Owned {
 }
 
 impl Owned {
-    fn path(&self) -> PathBuf {
-        held(&self.handle)
+    fn dir(&self) -> BorrowedFd<'_> {
+        self.handle.as_fd()
     }
 }
 
@@ -707,22 +713,17 @@ fn open_owned(dir: &Path) -> Result<Owned, &'static str> {
         .custom_flags(open_flags(flags::DIRECTORY | flags::NOFOLLOW).map_err(|_| UNSAFE)?)
         .open(dir)
         .map_err(|_| UNSAFE)?;
-    let under = held(&handle);
+    let under = handle.as_fd();
     for name in [VERSION_FILE, LOCK_FILE, SNAPSHOT_FILE, OBJECTS_DIR] {
-        if std::fs::symlink_metadata(under.join(name)).is_ok_and(|meta| meta.is_symlink()) {
+        if at::metadata(under, Path::new(name)).is_ok_and(|meta| meta.is_symlink()) {
             return Err(UNSAFE);
         }
     }
-    inspect(&under)?;
+    inspect(under)?;
     // read and write, as semaphore: such an open never waits for a FIFO, which holds a lock like a file
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(open_flags(flags::NOFOLLOW | flags::NONBLOCK).map_err(|_| UNSAFE)?)
-        .open(under.join(LOCK_FILE))
+    let lock_flags = flags::READ_WRITE | flags::CREATE | flags::NOFOLLOW | flags::NONBLOCK;
+    let lock = open_at(under, Path::new(LOCK_FILE), lock_flags, 0o600)
+        .map(File::from)
         .map_err(|_| UNSAFE)?;
     // does not wait: a directory that another process holds is refused
     lock_exclusive(lock.as_fd()).map_err(|_| "locked")?;
@@ -734,13 +735,12 @@ fn open_owned(dir: &Path) -> Result<Owned, &'static str> {
 }
 
 /// A directory is ours with our `VERSION`, or without one when it holds nothing but our lock and temporary files.
-fn inspect(dir: &Path) -> Result<(), &'static str> {
-    match read_regular(&dir.join(VERSION_FILE), 64) {
+fn inspect(dir: BorrowedFd<'_>) -> Result<(), &'static str> {
+    match read_regular(dir, Path::new(VERSION_FILE), 64) {
         Ok(found) if found == VERSION_CONTENT => Ok(()),
         Ok(_) => Err("foreign-version"),
         Err(err) if err.kind() == ErrorKind::NotFound => {
-            for entry in std::fs::read_dir(dir).map_err(|_| UNSAFE)? {
-                let name = entry.map_err(|_| UNSAFE)?.file_name();
+            for name in at::names(dir, Path::new(".")).map_err(|_| UNSAFE)? {
                 if !name
                     .to_str()
                     .is_some_and(|n| n == LOCK_FILE || is_our_tmp(n))
@@ -755,11 +755,8 @@ fn inspect(dir: &Path) -> Result<(), &'static str> {
 }
 
 /// The content of a regular file of at most `limit` bytes. The open never waits, and what it opened is what is judged.
-fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(open_flags(flags::NOFOLLOW | flags::NONBLOCK)?)
-        .open(path)?;
+fn read_regular(dir: BorrowedFd<'_>, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let file = at::open(dir, path, flags::NOFOLLOW | flags::NONBLOCK)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(io::Error::new(ErrorKind::InvalidData, "not a regular file"));
@@ -774,58 +771,54 @@ fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 
 /// Make way for a rename to `path`: an empty directory there is removed, one that holds something stays and fails the
 /// save (semaphore `destinationBlocked`). Nothing is ever removed recursively.
-fn unblock(path: &Path) -> io::Result<()> {
-    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
-        std::fs::remove_dir(path)?;
+fn unblock(dir: BorrowedFd<'_>, path: &Path) -> io::Result<()> {
+    if at::metadata(dir, path).is_ok_and(|meta| meta.is_dir()) {
+        remove_dir_at(dir, path)?;
     }
     Ok(())
 }
 
-/// Write a temporary file beside `name`, flush it and rename it over `name`.
-fn write_atomic(dir: &Path, name: &str, content: &[u8]) -> io::Result<()> {
-    // one writer holds the lock, so the process id and a part of the content make a name that is free
-    let unique = sum_of(format!("{}/{name}", std::process::id()).as_bytes());
-    let tmp = dir.join(format!(
-        "{TMP_PREFIX}{}",
-        unique.get(..16).unwrap_or_default()
-    ));
+/// Write a temporary file beside `path`, flush it and rename it over `path`.
+fn write_atomic(dir: BorrowedFd<'_>, path: &Path, content: &[u8]) -> io::Result<()> {
+    let tmp = temporary(path);
     // there is usually nothing to remove
-    drop(std::fs::remove_file(&tmp));
+    drop(remove_file_at(dir, &tmp));
     let written = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let new = flags::WRITE_ONLY | flags::CREATE | flags::EXCLUSIVE;
+        let mut file = File::from(open_at(dir, &tmp, new, 0o600)?);
         file.write_all(content)?;
         file.sync_all()?;
-        std::fs::rename(&tmp, dir.join(name))
+        rename_at(dir, &tmp, path)
     })();
     if written.is_err() {
-        drop(std::fs::remove_file(&tmp));
+        drop(remove_file_at(dir, &tmp));
     }
     written
 }
 
-fn sync_dir(dir: &Path) -> io::Result<()> {
-    // a FIFO that took the place of the directory is refused, not waited on
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(open_flags(flags::DIRECTORY | flags::NONBLOCK)?)
-        .open(dir)?
-        .sync_all()
+/// The temporary file of `path`, beside it. One writer holds the lock, so the process id and the name make one that is
+/// free.
+fn temporary(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let unique = sum_of(format!("{}/{name}", std::process::id()).as_bytes());
+    path.with_file_name(format!(
+        "{TMP_PREFIX}{}",
+        unique.get(..16).unwrap_or_default()
+    ))
 }
 
-fn remove_unnamed(dir: &Path, unwanted: impl Fn(&str) -> bool) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+fn sync_dir(dir: BorrowedFd<'_>, path: &Path) -> io::Result<()> {
+    // a FIFO that took the place of the directory is refused, not waited on
+    at::open(dir, path, flags::DIRECTORY | flags::NONBLOCK)?.sync_all()
+}
+
+fn remove_unnamed(dir: BorrowedFd<'_>, below: &Path, unwanted: impl Fn(&str) -> bool) {
+    let Ok(names) = at::names(dir, below) else {
         return;
     };
-    for entry in entries {
-        let Ok(entry) = entry else {
-            return;
-        };
-        if entry.file_name().to_str().is_some_and(&unwanted) {
-            drop(std::fs::remove_file(entry.path()));
+    for name in names {
+        if name.to_str().is_some_and(&unwanted) {
+            drop(remove_file_at(dir, &below.join(name)));
         }
     }
 }

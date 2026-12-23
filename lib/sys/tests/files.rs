@@ -1,12 +1,22 @@
-#![allow(clippy::unwrap_used, clippy::panic, clippy::arithmetic_side_effects)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing
+)]
 
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use sr_sys::{flags, lock_exclusive, open_at, open_beneath, read_link};
+use sr_sys::{
+    flags, lock_exclusive, make_dir_at, names, next_names, open_at, open_beneath, read_link,
+    remove_dir_at, remove_file_at, rename_at,
+};
 
 struct Scratch(PathBuf);
 
@@ -132,5 +142,142 @@ fn an_entry_is_opened_by_name_and_a_link_is_read_from_its_descriptor() {
     assert_eq!(
         std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777,
         0o600
+    );
+}
+
+/// One `linux_dirent64` as the kernel writes it, padded to 8 bytes.
+fn dirent(name: &[u8]) -> Vec<u8> {
+    let length = (19 + name.len() + 1).next_multiple_of(8);
+    let mut record = vec![0; length];
+    record[16..18].copy_from_slice(&u16::try_from(length).unwrap().to_ne_bytes());
+    record[19..19 + name.len()].copy_from_slice(name);
+    record
+}
+
+#[test]
+fn the_records_of_a_directory_are_read_within_their_bounds() {
+    let two = [dirent(b"."), dirent(b"a"), dirent(b".."), dirent(b"\xff b")].concat();
+    let mut long = dirent(b"a");
+    long[16..18].copy_from_slice(&200_u16.to_ne_bytes());
+    let mut short = dirent(b"a");
+    short[16..18].copy_from_slice(&4_u16.to_ne_bytes());
+    let mut endless = dirent(b"abcd");
+    endless[19..].fill(b'x');
+    type Want<'a> = Option<Vec<&'a [u8]>>;
+    let cases: [(&str, &[u8], Want); 6] = [
+        ("nothing", b"", Some(vec![])),
+        ("two names and the dots", &two, Some(vec![b"a", b"\xff b"])),
+        ("a cut off header", &two[..10], None),
+        ("a length past the end", &long, None),
+        ("a length under the header", &short, None),
+        ("a name without its end", &endless, None),
+    ];
+    for (name, records, want) in cases {
+        let got = names(records).map_err(|error| error.kind());
+        let want = want
+            .map(|names| {
+                names
+                    .iter()
+                    .map(|n| OsStr::from_bytes(n).to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .ok_or(ErrorKind::InvalidData);
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+fn all_names(directory: &File) -> (usize, Vec<OsString>) {
+    let (mut reads, mut found) = (0, Vec::new());
+    while let Some(names) = next_names(directory.as_fd()).unwrap() {
+        reads += 1;
+        found.extend(names);
+    }
+    found.sort();
+    (reads, found)
+}
+
+#[test]
+fn a_directory_is_read_over_as_many_buffers_as_it_needs() {
+    let base = Scratch::new("many");
+    assert_eq!(
+        all_names(&File::open(&base.0).unwrap()).1,
+        Vec::<OsString>::new(),
+        "empty"
+    );
+    let want: Vec<OsString> = (0..5000)
+        .map(|at| format!("entry-{at:05}").into())
+        .collect();
+    for name in &want {
+        std::fs::write(base.0.join(name), "").unwrap();
+    }
+    let (reads, got) = all_names(&File::open(&base.0).unwrap());
+    assert!(reads > 1, "one buffer held 5000 names");
+    assert_eq!(got, want);
+}
+
+#[test]
+fn a_directory_removed_while_it_is_read_ends() {
+    let base = Scratch::new("removed");
+    let gone = base.0.join("gone");
+    std::fs::create_dir(&gone).unwrap();
+    for at in 0..5000 {
+        std::fs::write(gone.join(format!("entry-{at:05}")), "").unwrap();
+    }
+    let directory = File::open(&gone).unwrap();
+    assert!(
+        next_names(directory.as_fd()).unwrap().is_some(),
+        "the first read"
+    );
+    std::fs::remove_dir_all(&gone).unwrap();
+    assert_eq!(next_names(directory.as_fd()).unwrap(), None);
+}
+
+#[test]
+fn entries_are_made_renamed_and_removed_below_a_held_directory() {
+    let base = Scratch::new("entries");
+    let held = File::open(&base.0).unwrap();
+    let at = held.as_fd();
+    let number = |done: std::io::Result<()>| done.map_err(|e| e.raw_os_error().unwrap_or(0));
+    assert_eq!(
+        number(make_dir_at(at, Path::new("d"), 0o700)),
+        Ok(()),
+        "made"
+    );
+    assert_eq!(
+        number(make_dir_at(at, Path::new("d"), 0o700)),
+        Err(17),
+        "twice"
+    );
+    std::fs::write(base.0.join("d/a"), "a").unwrap();
+    assert_eq!(
+        number(rename_at(at, Path::new("d/a"), Path::new("b"))),
+        Ok(()),
+        "moved"
+    );
+    assert_eq!(std::fs::read(base.0.join("b")).unwrap(), b"a");
+    assert_eq!(
+        number(remove_dir_at(at, Path::new("b"))),
+        Err(20),
+        "not a directory"
+    );
+    assert_eq!(
+        number(remove_file_at(at, Path::new("d"))),
+        Err(21),
+        "a directory"
+    );
+    assert_eq!(
+        number(remove_file_at(at, Path::new("b"))),
+        Ok(()),
+        "file removed"
+    );
+    assert_eq!(
+        number(remove_dir_at(at, Path::new("d"))),
+        Ok(()),
+        "directory removed"
+    );
+    assert_eq!(
+        std::fs::read_dir(&base.0).unwrap().count(),
+        0,
+        "nothing is left"
     );
 }

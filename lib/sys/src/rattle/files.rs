@@ -69,6 +69,39 @@ pub fn read_link(link: BorrowedFd<'_>) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(target)))
 }
 
+pub fn make_dir_at(directory: BorrowedFd<'_>, name: &Path, mode: u32) -> io::Result<()> {
+    let directory = directory.as_raw_fd() as u32;
+    checked(linux::mkdirat(directory, name_of(name)?, mode)).map(drop)
+}
+
+pub fn rename_at(directory: BorrowedFd<'_>, from: &Path, to: &Path) -> io::Result<()> {
+    let directory = directory.as_raw_fd() as u32;
+    let answer = linux::renameat(directory, name_of(from)?, directory, name_of(to)?);
+    checked(answer).map(drop)
+}
+
+/// `AT_REMOVEDIR`
+const REMOVE_DIRECTORY: u32 = 0x200;
+
+pub fn remove_file_at(directory: BorrowedFd<'_>, name: &Path) -> io::Result<()> {
+    let directory = directory.as_raw_fd() as u32;
+    checked(linux::unlinkat(directory, name_of(name)?, 0)).map(drop)
+}
+
+pub fn remove_dir_at(directory: BorrowedFd<'_>, name: &Path) -> io::Result<()> {
+    let directory = directory.as_raw_fd() as u32;
+    checked(linux::unlinkat(directory, name_of(name)?, REMOVE_DIRECTORY)).map(drop)
+}
+
+pub(crate) fn read_records(directory: BorrowedFd<'_>, records: &mut [u8]) -> io::Result<usize> {
+    let length = u32::try_from(records.len()).map_err(io::Error::other)?;
+    checked(linux::getdents64(
+        directory.as_raw_fd() as u32,
+        records,
+        length,
+    ))
+}
+
 pub fn lock_exclusive(file: BorrowedFd<'_>) -> io::Result<()> {
     checked(linux::flock(file.as_raw_fd() as u32, EXCLUSIVE)).map(drop)
 }

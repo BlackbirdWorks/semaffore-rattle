@@ -8,7 +8,11 @@ mod poll;
 mod signals;
 mod sockets;
 
-pub use files::{lock_exclusive, open_at, open_beneath, read_link};
+pub(crate) use files::read_records;
+pub use files::{
+    lock_exclusive, make_dir_at, open_at, open_beneath, read_link, remove_dir_at, remove_file_at,
+    rename_at,
+};
 pub use poll::{EventFd, Poller};
 pub use signals::Signals;
 pub use sockets::{connect, random, set_backlog};

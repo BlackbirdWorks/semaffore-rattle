@@ -98,6 +98,71 @@ pub fn read_link(link: BorrowedFd<'_>) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(target)))
 }
 
+/// Makes the directory `name` below `directory` (`mkdirat`).
+///
+/// # Errors
+///
+/// What `mkdir` says.
+pub fn make_dir_at(directory: BorrowedFd<'_>, name: &Path, mode: u32) -> io::Result<()> {
+    let name = CString::new(name.as_os_str().as_bytes())?;
+    // SAFETY: the name lives for the call, which only reads it.
+    let answer = unsafe { libc::mkdirat(directory.as_raw_fd(), name.as_ptr(), mode) };
+    checked(answer).map(drop)
+}
+
+/// Renames `from` over `to`, both below `directory` (`renameat`).
+///
+/// # Errors
+///
+/// What `rename` says.
+pub fn rename_at(directory: BorrowedFd<'_>, from: &Path, to: &Path) -> io::Result<()> {
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    let directory = directory.as_raw_fd();
+    // SAFETY: both names live for the call, which only reads them.
+    let answer = unsafe { libc::renameat(directory, from.as_ptr(), directory, to.as_ptr()) };
+    checked(answer).map(drop)
+}
+
+/// Removes the file `name` below `directory` (`unlinkat`).
+///
+/// # Errors
+///
+/// What `unlink` says.
+pub fn remove_file_at(directory: BorrowedFd<'_>, name: &Path) -> io::Result<()> {
+    unlink_at(directory, name, 0)
+}
+
+/// Removes the empty directory `name` below `directory` (`unlinkat`).
+///
+/// # Errors
+///
+/// What `rmdir` says.
+pub fn remove_dir_at(directory: BorrowedFd<'_>, name: &Path) -> io::Result<()> {
+    unlink_at(directory, name, libc::AT_REMOVEDIR)
+}
+
+/// Fills `records` with the next `linux_dirent64` of a directory: the bytes filled, 0 at the end.
+pub(crate) fn read_records(directory: BorrowedFd<'_>, records: &mut [u8]) -> io::Result<usize> {
+    // SAFETY: the pointer and the length are those of one slice, which is the most the call writes.
+    let answer = unsafe {
+        libc::syscall(
+            libc::SYS_getdents64,
+            directory.as_raw_fd(),
+            records.as_mut_ptr(),
+            records.len(),
+        )
+    };
+    usize::try_from(answer).map_err(|_| io::Error::last_os_error())
+}
+
+fn unlink_at(directory: BorrowedFd<'_>, name: &Path, flags: libc::c_int) -> io::Result<()> {
+    let name = CString::new(name.as_os_str().as_bytes())?;
+    // SAFETY: the name lives for the call, which only reads it.
+    let answer = unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), flags) };
+    checked(answer).map(drop)
+}
+
 /// Takes the exclusive `flock` of an open file without waiting; it is released when the file is closed.
 ///
 /// # Errors

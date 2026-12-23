@@ -18,12 +18,12 @@ use crate::reactor::{Direction, Registered};
 /// The resolver found nothing, or the runtime has stopped.
 pub async fn lookup_host(handle: &Handle, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     let host = host.to_string();
-    crate::fs::blocking(handle, move || {
+    let lookup = handle.spawn_blocking(move || {
         (host.as_str(), port)
             .to_socket_addrs()
             .map(Iterator::collect)
-    })
-    .await
+    });
+    crate::fs::finished(lookup).await
 }
 
 /// A socket that takes connections.

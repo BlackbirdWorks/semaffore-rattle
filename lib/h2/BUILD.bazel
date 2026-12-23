@@ -13,8 +13,9 @@ rattle_library(
 rattle_library(
     name = "h2_abuse_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/abuse.rs"],
     const_eval = True,
     crate_edition = "2021",
@@ -35,8 +36,9 @@ rattle_test(
 rattle_library(
     name = "h2_conn_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/conn.rs"],
     const_eval = True,
     crate_edition = "2021",
@@ -57,8 +59,9 @@ rattle_test(
 rattle_library(
     name = "h2_frame_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/frame.rs"],
     const_eval = True,
     crate_edition = "2021",
@@ -79,8 +82,9 @@ rattle_test(
 rattle_library(
     name = "h2_hpack_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/hpack.rs"],
     const_eval = True,
     crate_edition = "2021",

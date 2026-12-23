@@ -10,8 +10,9 @@ rattle_library(
 rattle_library(
     name = "resp_decode_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/decode.rs"],
     const_eval = True,
     crate_edition = "2021",
@@ -31,8 +32,9 @@ rattle_test(
 rattle_library(
     name = "resp_protocol_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/protocol.rs"],
     const_eval = True,
     crate_edition = "2021",

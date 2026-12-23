@@ -10,8 +10,9 @@ rattle_library(
 rattle_library(
     name = "xml_xml_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/xml.rs"],
     const_eval = True,
     crate_edition = "2021",

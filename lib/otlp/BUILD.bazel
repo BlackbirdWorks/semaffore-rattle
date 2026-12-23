@@ -10,8 +10,9 @@ rattle_library(
 rattle_library(
     name = "otlp_fuzz_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/fuzz.rs"],
     const_eval = True,
     crate_edition = "2021",
@@ -31,8 +32,9 @@ rattle_test(
 rattle_library(
     name = "otlp_otlp_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/otlp.rs"],
     const_eval = True,
     crate_edition = "2021",
@@ -52,8 +54,9 @@ rattle_test(
 rattle_library(
     name = "otlp_pb_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/pb.rs"],
     const_eval = True,
     crate_edition = "2021",
@@ -73,8 +76,9 @@ rattle_test(
 rattle_library(
     name = "otlp_propagation_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/propagation.rs"],
     const_eval = True,
     crate_edition = "2021",
@@ -94,8 +98,9 @@ rattle_test(
 rattle_library(
     name = "otlp_settings_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/settings.rs"],
     const_eval = True,
     crate_edition = "2021",

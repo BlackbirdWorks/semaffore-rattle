@@ -10,8 +10,9 @@ rattle_library(
 rattle_library(
     name = "http1_fuzz_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/fuzz.rs"],
     const_eval = True,
     crate_edition = "2021",
@@ -31,8 +32,9 @@ rattle_test(
 rattle_library(
     name = "http1_limits_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/limits.rs"],
     const_eval = True,
     crate_edition = "2021",
@@ -52,8 +54,9 @@ rattle_test(
 rattle_library(
     name = "http1_request_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/request.rs"],
     const_eval = True,
     crate_edition = "2021",
@@ -73,8 +76,9 @@ rattle_test(
 rattle_library(
     name = "http1_response_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/response.rs"],
     const_eval = True,
     crate_edition = "2021",
@@ -94,8 +98,9 @@ rattle_test(
 rattle_library(
     name = "http1_smuggling_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/smuggling.rs"],
     const_eval = True,
     crate_edition = "2021",
@@ -115,8 +120,9 @@ rattle_test(
 rattle_library(
     name = "http1_text_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/text.rs"],
     const_eval = True,
     crate_edition = "2021",
@@ -136,8 +142,9 @@ rattle_test(
 rattle_library(
     name = "http1_write_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/write.rs"],
     const_eval = True,
     crate_edition = "2021",

@@ -10,8 +10,9 @@ rattle_library(
 rattle_library(
     name = "hashseed_seed_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/seed.rs"],
     const_eval = True,
     crate_edition = "2021",

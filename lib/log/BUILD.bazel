@@ -14,8 +14,9 @@ rattle_library(
 rattle_library(
     name = "log_format_it",
     srcs = glob(
-        ["tests/*/**"],
+        ["tests/**"],
         allow_empty = True,
+        exclude = ["tests/*.rs"],
     ) + ["tests/format.rs"],
     const_eval = True,
     crate_edition = "2021",

@@ -1124,16 +1124,20 @@ fn port_of_every_host(address: &str) -> Option<u16> {
 }
 
 /// One socket on `[::]` that takes IPv4 too (the system default, `net.ipv6.bindv6only=0`), or `0.0.0.0` where the host
-/// has no IPv6.
+/// has no IPv6. Any other failure ends the start: an IPv4 socket alone would leave the IPv6 clients out unseen.
 fn listen_everywhere(handle: &Handle, port: u16) -> io::Result<TcpListener> {
     let on = |host: IpAddr| TcpListener::bind(handle, SocketAddr::new(host, port), BACKLOG);
     match on(IpAddr::V6(Ipv6Addr::UNSPECIFIED)) {
-        Err(error) if error.kind() != io::ErrorKind::AddrInUse => {
+        // what `socket` says without IPv6: the original falls back only when it cannot make the socket
+        Err(error) if matches!(error.raw_os_error(), Some(EAFNOSUPPORT | EPROTONOSUPPORT)) => {
             on(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
         }
         bound => bound,
     }
 }
+
+const EPROTONOSUPPORT: i32 = 93;
+const EAFNOSUPPORT: i32 = 97;
 
 /// What a start line says of a listener: TLS on or off, and the protocols it speaks.
 const fn protocols_of(tls: Option<&Identity>, h2c: bool) -> (bool, &'static str) {

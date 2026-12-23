@@ -123,7 +123,7 @@ fn https(listener: &Listener, ca: &[u8], request: &[u8]) -> Result<String, Strin
     }
 }
 
-const GET: &[u8] = b"GET / HTTP/1.1\r\nconnection: close\r\n\r\n";
+const GET: &[u8] = b"GET / HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n";
 
 #[test]
 fn https_answers_and_ends_with_close_notify() {
@@ -141,7 +141,7 @@ fn a_large_body_goes_both_ways_under_tls() {
     let listener = start(|tls| tls);
     let body = "a".repeat(48 * 1024);
     let request = format!(
-        "POST /echo HTTP/1.1\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+        "POST /echo HTTP/1.1\r\nhost: a\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
         body.len()
     );
     let answer = https(&listener, &listener.certs.ca, request.as_bytes()).unwrap();

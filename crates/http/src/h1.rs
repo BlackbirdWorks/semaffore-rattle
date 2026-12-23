@@ -18,6 +18,10 @@ use crate::service::{Body, BodyError, Head, Request, Response, Version};
 
 /// The largest head: Go reads `MaxHeaderBytes` (1 MiB) and 4 KiB of slop before it answers 431.
 const MAX_HEADER_BUF: usize = (1 << 20) + 4096;
+/// The answer of `net/http` to an HTTP/1.1 request that names no host.
+const MISSING_HOST: &[u8] = b"HTTP/1.1 400 Bad Request: missing required Host header\r\n\
+Content-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n\
+400 Bad Request: missing required Host header";
 const READ_CHUNK: usize = 8 * 1024;
 /// Pipelined bytes kept while a request is answered; more wait in the kernel.
 const MAX_AHEAD: usize = 64 * 1024;
@@ -193,6 +197,13 @@ impl Conn {
         loop {
             match step(&mut reader.parser, &mut reader.input) {
                 Step::Head(head) => {
+                    if head.version() == Wire::Http11
+                        && head.method() != "CONNECT"
+                        && !head.headers().contains("host")
+                    {
+                        self.send_refusal(MISSING_HOST).await;
+                        return None;
+                    }
                     let from = match waiting {
                         Waiting::Header { from, .. } => Some(from),
                         Waiting::Idle(_) => None,
@@ -406,13 +417,17 @@ impl Conn {
             .date(&date)
             .write(&mut out);
         if written.is_ok() {
-            let _ = sr_rt::timeout(
-                self.timer.as_ref(),
-                self.limits.read_header,
-                self.io.write_all(&out),
-            )
-            .await;
+            self.send_refusal(&out).await;
         }
+    }
+
+    async fn send_refusal(&self, answer: &[u8]) {
+        let _ = sr_rt::timeout(
+            self.timer.as_ref(),
+            self.limits.read_header,
+            self.io.write_all(answer),
+        )
+        .await;
     }
 }
 

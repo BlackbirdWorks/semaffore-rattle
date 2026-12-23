@@ -168,6 +168,8 @@ These cannot be closed in Rattle today.
 21. Follows Go, differs from semaffore: HTTP/2 closes a connection, with no `GOAWAY`, when the client preface has not
     come within 10 s or no frame has followed it within 2 s; a request body over HTTP/2 that does not end within the read
     time (30 s) fails to be read.
+22. Follows Go, differs from semaffore: an HTTP/1.1 request other than `CONNECT` without a `Host` field is answered
+    `400` with the text of `net/http`.
 
 Anything else found during the port is stopped and reported, not added here silently.
 

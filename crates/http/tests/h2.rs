@@ -529,8 +529,8 @@ fn prior_knowledge_needs_h2c_on_a_cleartext_listener() {
 fn a_listener_with_h2c_still_answers_http1() {
     let server = Running::start(api());
     for request in [
-        &b"GET / HTTP/1.1\r\nconnection: close\r\n\r\n"[..],
-        b"PUT /x HTTP/1.1\r\nconnection: close\r\n\r\n",
+        &b"GET / HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n"[..],
+        b"PUT /x HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n",
     ] {
         let mut client = server.client();
         // the first octet alone, so that the choice takes more than one read

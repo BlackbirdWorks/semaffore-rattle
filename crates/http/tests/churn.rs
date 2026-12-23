@@ -22,7 +22,7 @@ fn twenty_thousand_connections_leak_no_descriptor() {
     let before = open_files();
     for _ in 0..20_000 {
         let mut client = server.client();
-        client.send(b"GET / HTTP/1.1\r\nconnection: close\r\n\r\n");
+        client.send(b"GET / HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n");
         assert!(client.rest().ends_with(b"ok"));
     }
     server.until(|stats| stats.connections() == 0);

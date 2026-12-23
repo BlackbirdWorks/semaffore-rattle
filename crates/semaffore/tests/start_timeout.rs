@@ -12,7 +12,9 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{free_port, NoAws, Relay, TempDir, BOUND as CEILING};
+use common::{
+    free_port, leaving_no_descriptor, no_task_left, NoAws, Relay, TempDir, BOUND as CEILING,
+};
 use semaffore::app::{run_with, RunError};
 use semaffore::host::Host;
 use sr_config::Overrides;
@@ -113,6 +115,10 @@ impl Timer for Told {
 /// at the configured value, neither before it nor at the default, however slow the machine is.
 #[test]
 fn the_start_bound_fires_at_the_configured_value_and_not_before() {
+    leaving_no_descriptor(the_bound_on_a_manual_clock);
+}
+
+fn the_bound_on_a_manual_clock() {
     let silent = Silent::new(&format!("127.0.0.1:{}", free_port()));
     let config = silent.config();
     let lines = Capture::default();
@@ -156,5 +162,6 @@ fn the_start_bound_fires_at_the_configured_value_and_not_before() {
     let text = lines.text();
     assert_eq!(lines.lines_with(LINE), 1, "{text}");
     assert!(text.contains(FIELD), "{text}");
+    no_task_left(&runtime);
     runtime.shutdown(CEILING);
 }

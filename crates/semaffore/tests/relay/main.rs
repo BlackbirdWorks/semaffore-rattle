@@ -1,0 +1,12 @@
+//! The original's `relay` suite: rows that run a relay, or its loader, in this process.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+#[path = "../common/mod.rs"]
+mod common;
+mod reload;

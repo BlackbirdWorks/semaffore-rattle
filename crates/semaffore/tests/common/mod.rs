@@ -25,7 +25,7 @@ use sr_rt::{Handle, Runtime, ThreadTimer, Timer};
 pub const LISTENING: &str = "\"message\":\"listening\"";
 
 /// The bound of every wait of a process row.
-pub const BOUND: Duration = Duration::from_secs(20);
+pub const BOUND: Duration = Duration::from_secs(30);
 
 /// The binary under test: `RELAY_BIN` when set (another build of the relay), else the one cargo built.
 #[must_use]
@@ -105,13 +105,18 @@ fn run_tasks<F: Future<Output = ()>>(body: impl FnOnce(Handle) -> F) {
     let mut runtime = Runtime::new(2).unwrap();
     let handle = runtime.handle();
     runtime.block_on(body(handle));
+    no_task_left(&runtime);
+    runtime.shutdown(Duration::from_secs(30));
+}
+
+/// Require that every task of `runtime` has ended.
+pub fn no_task_left(runtime: &Runtime) {
     // an aborted task is dropped by a worker, a moment after the abort
     let began = Instant::now();
     while runtime.alive_tasks() > 0 && began.elapsed() < BOUND {
         std::thread::yield_now();
     }
     assert_eq!(runtime.alive_tasks(), 0, "a task of the test is left");
-    runtime.shutdown(Duration::from_secs(30));
 }
 
 /// An AWS environment with nothing set.

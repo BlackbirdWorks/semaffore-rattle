@@ -549,11 +549,11 @@ fn verify(raw: &[u8]) -> Option<(Envelope, Document)> {
     {
         return None;
     }
-    let document = document(yaml::read(&snapshot)?)?;
+    let document = document(yaml::read(&snapshot)?.root())?;
     Some((envelope, document))
 }
 
-fn timestamp(node: Option<Tree>) -> Option<Option<Timestamp>> {
+fn timestamp(node: Option<Tree<'_>>) -> Option<Option<Timestamp>> {
     match node {
         None => Some(None),
         Some(node) if node.is_null() => Some(None),
@@ -561,7 +561,7 @@ fn timestamp(node: Option<Tree>) -> Option<Option<Timestamp>> {
     }
 }
 
-fn document(tree: Tree) -> Option<Document> {
+fn document(tree: Tree<'_>) -> Option<Document> {
     let [api_version, kind, channel, generation, created, objects] = tree.members([
         "apiVersion",
         "kind",
@@ -589,7 +589,7 @@ fn document(tree: Tree) -> Option<Document> {
     })
 }
 
-fn doc_object(tree: Tree) -> Option<DocObject> {
+fn doc_object(tree: Tree<'_>) -> Option<DocObject> {
     let [name, kind, connection, key, format, checksum, size, modified] = tree.members([
         "name",
         "kind",

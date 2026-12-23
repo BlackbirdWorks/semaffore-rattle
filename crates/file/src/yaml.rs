@@ -1,6 +1,8 @@
 //! The block YAML that `yaml_serde` (libyaml's emitter, unlimited width, unicode) writes for the two documents of a
 //! saved state, and the reading of the manifest.
 
+use std::collections::BTreeMap;
+
 use sr_yaml::{Event, Parser, ScalarStyle};
 
 /// What is written.
@@ -323,21 +325,94 @@ fn is_float(text: &str) -> bool {
         || unsigned.parse::<f64>().is_ok_and(f64::is_finite)
 }
 
-/// What is read.
-pub(crate) enum Tree {
-    Scalar { text: String, plain: bool },
-    Map(Vec<(String, Tree)>),
-    List(Vec<Tree>),
+/// The tags that change how a plain scalar is read.
+const INT: &str = "tag:yaml.org,2002:int";
+const NULL: &str = "tag:yaml.org,2002:null";
+
+/// One node or the end of a collection, in the order of the text.
+enum Item {
+    Scalar {
+        text: String,
+        plain: bool,
+        tag: Option<String>,
+    },
+    /// A sequence or a mapping, and where its end is.
+    Collection {
+        mapping: bool,
+        end: usize,
+    },
+    /// `*anchor`, resolved to the node that had the name when the alias was read.
+    Alias(usize),
+    End,
 }
 
-impl Tree {
-    /// The members of a mapping that has each of `names` at most once; the others are ignored.
-    pub(crate) fn members<const N: usize>(self, names: [&str; N]) -> Option<[Option<Tree>; N]> {
-        let Self::Map(entries) = self else {
-            return None;
+/// A document as `yaml_serde` holds it: nothing is built of it until a field asks, and nothing here recurses.
+pub(crate) struct Document(Vec<Item>);
+
+impl Document {
+    pub(crate) fn root(&self) -> Tree<'_> {
+        Tree {
+            items: &self.0,
+            at: 0,
+        }
+    }
+}
+
+/// A node of a document. An alias is followed where the node is read, and only there.
+#[derive(Clone, Copy)]
+pub(crate) struct Tree<'a> {
+    items: &'a [Item],
+    at: usize,
+}
+
+impl<'a> Tree<'a> {
+    /// The item of the node, that of its anchor for an alias.
+    fn resolved(self) -> Option<(usize, &'a Item)> {
+        match self.items.get(self.at)? {
+            Item::Alias(target) => Some((*target, self.items.get(*target)?)),
+            item => Some((self.at, item)),
+        }
+    }
+
+    /// Where the node after this one starts.
+    fn after(self) -> Option<usize> {
+        match self.items.get(self.at)? {
+            Item::Collection { end, .. } => end.checked_add(1),
+            Item::Scalar { .. } | Item::Alias(_) | Item::End => self.at.checked_add(1),
+        }
+    }
+
+    /// The nodes in the collection whose start is at `start` and whose end is at `end`.
+    fn children(self, start: usize, end: usize) -> impl Iterator<Item = Tree<'a>> {
+        let items = self.items;
+        let node = move |at: usize| (at < end).then_some(Tree { items, at });
+        std::iter::successors(start.checked_add(1).and_then(node), move |child| {
+            child.after().and_then(node)
+        })
+    }
+
+    /// An empty plain scalar, which stands for an empty collection.
+    fn is_empty_scalar(item: &Item) -> bool {
+        matches!(item, Item::Scalar { text, plain: true, .. } if text.is_empty())
+    }
+
+    /// The members of a mapping that has each of `names` at most once; the others are not looked at.
+    pub(crate) fn members<const N: usize>(self, names: [&str; N]) -> Option<[Option<Tree<'a>>; N]> {
+        let mut found: [Option<Tree<'a>>; N] = [None; N];
+        let (start, end) = match self.resolved()? {
+            (
+                at,
+                Item::Collection {
+                    mapping: true, end, ..
+                },
+            ) => (at, *end),
+            (_, item) if Self::is_empty_scalar(item) => return Some(found),
+            _ => return None,
         };
-        let mut found: [Option<Tree>; N] = std::array::from_fn(|_| None);
-        for (name, node) in entries {
+        let mut children = self.children(start, end);
+        while let Some(key) = children.next() {
+            let name = key.str()?;
+            let value = children.next()?;
             let Some(slot) = names
                 .iter()
                 .position(|known| *known == name)
@@ -345,100 +420,151 @@ impl Tree {
             else {
                 continue;
             };
-            if slot.replace(node).is_some() {
+            if slot.replace(value).is_some() {
                 return None;
             }
         }
         Some(found)
     }
 
+    fn str(self) -> Option<&'a str> {
+        match self.resolved()?.1 {
+            Item::Scalar { text, .. } => Some(text),
+            Item::Collection { .. } | Item::Alias(_) | Item::End => None,
+        }
+    }
+
     pub(crate) fn text(self) -> Option<String> {
-        match self {
-            Self::Scalar { text, .. } => Some(text),
-            Self::Map(_) | Self::List(_) => None,
-        }
+        self.str().map(str::to_owned)
     }
 
+    /// An unsigned number as `yaml_serde` reads one: plain (or a literal tagged `!!int`), in decimal without a leading
+    /// zero, or in another base behind its prefix.
     pub(crate) fn number(self) -> Option<u64> {
-        match self {
-            Self::Scalar { text, plain: true } => text.parse().ok(),
-            Self::Scalar { .. } | Self::Map(_) | Self::List(_) => None,
+        let (_, Item::Scalar { text, plain, tag }) = self.resolved()? else {
+            return None;
+        };
+        if !*plain && tag.as_deref() != Some(INT) {
+            return None;
         }
-    }
-
-    pub(crate) fn list(self) -> Option<Vec<Tree>> {
-        match self {
-            Self::List(items) => Some(items),
-            Self::Scalar { .. } | Self::Map(_) => None,
-        }
-    }
-
-    pub(crate) fn is_null(&self) -> bool {
-        matches!(self, Self::Scalar { text, plain: true }
-            if matches!(text.as_str(), "" | "~" | "null" | "Null" | "NULL"))
-    }
-}
-
-/// The nesting that is read; a manifest has four levels.
-const DEPTH: usize = 64;
-
-/// The one document of `body`; none when it is not YAML, has an alias (the writer makes none) or is nested too deep.
-pub(crate) fn read(body: &[u8]) -> Option<Tree> {
-    let mut parser = Parser::new(body).ok()?;
-    let mut root = None;
-    loop {
-        match parser.next_event().ok()??.event {
-            Event::StreamStart | Event::DocumentEnd => {}
-            Event::StreamEnd => return root,
-            Event::DocumentStart { .. } => {
-                if root.is_some() {
+        let unsigned = text.strip_prefix('+').unwrap_or(text);
+        for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+            if let Some(rest) = unsigned.strip_prefix(prefix) {
+                if rest.starts_with(['+', '-']) {
                     return None;
                 }
-                let first = parser.next_event().ok()??.event;
-                root = Some(node(&mut parser, first, 0)?);
+                if let Ok(number) = u64::from_str_radix(rest, radix) {
+                    return Some(number);
+                }
             }
-            _ => return None,
+        }
+        let zero_led = unsigned.len() > 1
+            && unsigned.starts_with('0')
+            && unsigned.bytes().all(|b| b.is_ascii_digit());
+        if unsigned.starts_with(['+', '-']) || zero_led {
+            return None;
+        }
+        unsigned.parse().ok()
+    }
+
+    pub(crate) fn list(self) -> Option<Vec<Tree<'a>>> {
+        match self.resolved()? {
+            (
+                at,
+                Item::Collection {
+                    mapping: false,
+                    end,
+                },
+            ) => Some(self.children(at, *end).collect()),
+            (_, item) if Self::is_empty_scalar(item) => Some(Vec::new()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_null(self) -> bool {
+        let Some((
+            _,
+            Item::Scalar {
+                text,
+                plain: true,
+                tag,
+            },
+        )) = self.resolved()
+        else {
+            return false;
+        };
+        let word = matches!(text.as_str(), "~" | "null" | "Null" | "NULL");
+        match tag.as_deref() {
+            None => word || text.is_empty(),
+            Some(tag) => tag == NULL && word,
         }
     }
 }
 
-fn node(parser: &mut Parser<'_>, event: Event, depth: usize) -> Option<Tree> {
-    if depth > DEPTH {
-        return None;
-    }
-    let inner = depth.saturating_add(1);
-    match event {
-        Event::Scalar { value, style, .. } => Some(Tree::Scalar {
-            text: value,
-            plain: style == ScalarStyle::Plain,
-        }),
-        Event::SequenceStart { .. } => {
-            let mut items = Vec::new();
-            loop {
-                match parser.next_event().ok()??.event {
-                    Event::SequenceEnd => return Some(Tree::List(items)),
-                    next => items.push(node(parser, next, inner)?),
+/// The one document of `body`; none when it is not YAML, names an anchor that is not there, or is not one document.
+pub(crate) fn read(body: &[u8]) -> Option<Document> {
+    let mut parser = Parser::new(body).ok()?;
+    let mut items = Vec::new();
+    let mut anchors: BTreeMap<String, usize> = BTreeMap::new();
+    // the collections that have not ended
+    let mut open = Vec::new();
+    let mut documents = 0_u8;
+    loop {
+        let at = items.len();
+        let (anchor, item) = match parser.next_event().ok()??.event {
+            Event::StreamStart | Event::DocumentEnd => continue,
+            Event::DocumentStart { .. } => {
+                documents = documents.saturating_add(1);
+                if documents > 1 {
+                    return None;
                 }
+                continue;
             }
-        }
-        Event::MappingStart { .. } => {
-            let mut entries = Vec::new();
-            loop {
-                let name = match parser.next_event().ok()??.event {
-                    Event::MappingEnd => return Some(Tree::Map(entries)),
-                    Event::Scalar { value, .. } => value,
-                    _ => return None,
-                };
-                let next = parser.next_event().ok()??.event;
-                entries.push((name, node(parser, next, inner)?));
+            Event::StreamEnd => return (documents == 1).then_some(Document(items)),
+            Event::Alias { anchor } => (None, Item::Alias(*anchors.get(&anchor)?)),
+            Event::Scalar {
+                anchor,
+                tag,
+                value,
+                style,
+            } => (
+                anchor,
+                Item::Scalar {
+                    text: value,
+                    plain: style == ScalarStyle::Plain,
+                    tag,
+                },
+            ),
+            Event::SequenceStart { anchor, .. } => {
+                open.push(at);
+                (
+                    anchor,
+                    Item::Collection {
+                        mapping: false,
+                        end: at,
+                    },
+                )
             }
+            Event::MappingStart { anchor, .. } => {
+                open.push(at);
+                (
+                    anchor,
+                    Item::Collection {
+                        mapping: true,
+                        end: at,
+                    },
+                )
+            }
+            Event::SequenceEnd | Event::MappingEnd => {
+                if let Some(Item::Collection { end, .. }) = items.get_mut(open.pop()?) {
+                    *end = at;
+                }
+                (None, Item::End)
+            }
+        };
+        if let Some(anchor) = anchor {
+            anchors.insert(anchor, at);
         }
-        Event::StreamStart
-        | Event::StreamEnd
-        | Event::DocumentStart { .. }
-        | Event::DocumentEnd
-        | Event::Alias { .. }
-        | Event::SequenceEnd
-        | Event::MappingEnd => None,
+        items.push(item);
     }
 }

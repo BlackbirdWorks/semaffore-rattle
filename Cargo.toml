@@ -1,0 +1,20 @@
+# Dual build: the Rust-dialect sources also compile with rustc, so tests and
+# coverage can run under cargo. The Rattle build is driven by Bazel.
+[workspace]
+resolver = "2"
+members = ["lib/*", "crates/*"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"

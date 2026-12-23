@@ -20,7 +20,6 @@ mod support;
 
 use sr_json::Value;
 use sr_rules::{EvalContext, Query};
-use support::JsonExt;
 
 /// What the relay does with a row: refuse the document when the flags are loaded, fail the evaluation, or answer.
 #[derive(Debug, PartialEq, Eq)]

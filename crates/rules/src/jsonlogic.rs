@@ -17,7 +17,6 @@ use sr_json::{ErrorKind, Map, Number, Value};
 use crate::ast::SegmentTerm;
 use crate::context::EvalContext;
 use crate::eval::{EvalError, Match};
-use crate::json_ext::ValueExt;
 use crate::limits::{Limit, LimitError, MAX_SEGMENT_NAME_LEN, MAX_SEGMENT_TERMS};
 use crate::num::{float_to_int, go_parse_float, int_to_float};
 

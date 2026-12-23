@@ -10,7 +10,6 @@ use sr_json::Map;
 use crate::engine::{json_values, rule_requires_bucketing, Stage, Values};
 use crate::queries::Queries;
 use crate::schedule;
-use crate::value::to_json;
 
 /// How many scheduled dates after the current one have their flag ready. With the current one a [`PreparedFlag`] holds
 /// its flag at most five times (as loaded and four stages), whatever the number of steps. The dates of a rollout are
@@ -70,7 +69,7 @@ impl PreparedFlag {
             .metadata
             .iter()
             .flatten()
-            .map(|(name, value)| (name.clone(), to_json(value)))
+            .map(|(name, value)| (name.clone(), value.to_json()))
             .collect();
         let own_queries = if dates.is_empty() {
             Queries::default()

@@ -24,7 +24,7 @@ use sr_rules::{
     EvalContext, EvalError, JsonLogic, JsonLogicError, Match, ParseError, Query, SegmentAnswer,
     SegmentLookup, SegmentState, SegmentStatus,
 };
-use support::{attributes, json, JsonExt};
+use support::{attributes, json};
 
 /// Parse and apply; the error is the text.
 fn run(query: &str, attrs: &Value, key: &str) -> Result<bool, String> {

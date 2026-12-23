@@ -9,7 +9,6 @@
 mod common;
 
 use common::fuzz::{bounded, go_corpus, Rng, CASES};
-use common::Json;
 use sr_config::Bootstrap;
 
 /// Documents that crashed or hung a run, by name.

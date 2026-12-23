@@ -13,7 +13,6 @@ use sr_json::{Map, Value};
 use crate::bucket::{hash, percentage_variation, trunc_u32, MULTIPLIER};
 use crate::prepared::PreparedFlag;
 use crate::queries::Queries;
-use crate::value::to_json;
 
 /// The variation name of an answer that serves the default value of the caller.
 pub const SDK_DEFAULT: &str = "SdkDefault";
@@ -183,7 +182,7 @@ pub(crate) fn json_values(flag: &Flag) -> Values {
         flag.variations()
             .into_iter()
             .flat_map(sr_config::Variations::iter)
-            .map(|(name, value)| (name.to_owned(), to_json(value)))
+            .map(|(name, value)| (name.to_owned(), value.to_json()))
             .collect(),
     )
 }
@@ -220,7 +219,7 @@ impl Stage {
                 .variations()?
                 .iter()
                 .find(|(name, _)| *name == variation)
-                .map(|(_, value)| Cow::Owned(to_json(value))),
+                .map(|(_, value)| Cow::Owned(value.to_json())),
         }
     }
 

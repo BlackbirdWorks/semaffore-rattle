@@ -7,58 +7,6 @@ use std::time::Duration;
 
 use sr_json::{Map, Value};
 
-/// The accessors of `serde_json::Value` that the tests call.
-pub trait JsonExt {
-    /// `value[name]`: `null` when there is no such member.
-    fn at(&self, name: &str) -> &Value;
-    fn as_str(&self) -> Option<&str>;
-    fn as_bool(&self) -> Option<bool>;
-    fn as_array(&self) -> Option<&Vec<Value>>;
-    fn as_object(&self) -> Option<&Map>;
-    fn is_string(&self) -> bool;
-}
-
-impl JsonExt for Value {
-    fn at(&self, name: &str) -> &Value {
-        const NULL: &Value = &Value::Null;
-        self.as_object()
-            .and_then(|map| map.get(name))
-            .unwrap_or(NULL)
-    }
-
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Value::String(text) => Some(text),
-            _ => None,
-        }
-    }
-
-    fn as_bool(&self) -> Option<bool> {
-        match self {
-            Value::Bool(value) => Some(*value),
-            _ => None,
-        }
-    }
-
-    fn as_array(&self) -> Option<&Vec<Value>> {
-        match self {
-            Value::Array(list) => Some(list),
-            _ => None,
-        }
-    }
-
-    fn as_object(&self) -> Option<&Map> {
-        match self {
-            Value::Object(map) => Some(map),
-            _ => None,
-        }
-    }
-
-    fn is_string(&self) -> bool {
-        matches!(self, Value::String(_))
-    }
-}
-
 /// A value written as JSON text, in the place of `json!`.
 pub fn json(text: &str) -> Value {
     sr_json::parse(text.as_bytes()).unwrap()

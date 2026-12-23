@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{object, text, Json, Value};
+use common::{object, text, Value};
 
 use sr_config::{ConfigError, Duration, SegmentDefinition, SegmentsDocument};
 

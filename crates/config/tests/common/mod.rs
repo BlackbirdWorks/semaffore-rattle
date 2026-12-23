@@ -5,62 +5,7 @@
 
 pub mod fuzz;
 
-pub use sr_json::{Map, Value};
-
-const NULL: Value = Value::Null;
-
-/// The accessors of `serde_json::Value` that the tests use.
-pub trait Json {
-    fn at(&self, key: &str) -> &Value;
-    fn as_str(&self) -> Option<&str>;
-    fn as_bool(&self) -> Option<bool>;
-    fn as_u64(&self) -> Option<u64>;
-    fn as_array(&self) -> Option<&Vec<Value>>;
-    fn as_object(&self) -> Option<&Map>;
-}
-
-impl Json for Value {
-    fn at(&self, key: &str) -> &Value {
-        self.as_object()
-            .and_then(|object| object.get(key))
-            .unwrap_or(&NULL)
-    }
-
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Value::String(text) => Some(text),
-            _ => None,
-        }
-    }
-
-    fn as_bool(&self) -> Option<bool> {
-        match self {
-            Value::Bool(value) => Some(*value),
-            _ => None,
-        }
-    }
-
-    fn as_u64(&self) -> Option<u64> {
-        match self {
-            Value::Number(number) => number.as_u64(),
-            _ => None,
-        }
-    }
-
-    fn as_array(&self) -> Option<&Vec<Value>> {
-        match self {
-            Value::Array(items) => Some(items),
-            _ => None,
-        }
-    }
-
-    fn as_object(&self) -> Option<&Map> {
-        match self {
-            Value::Object(members) => Some(members),
-            _ => None,
-        }
-    }
-}
+pub use sr_json::Value;
 
 pub fn parse(text: &str) -> Option<Value> {
     sr_json::parse(text.as_bytes()).ok()

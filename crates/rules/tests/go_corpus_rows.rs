@@ -15,7 +15,6 @@ use sr_json::{Map, Value};
 use sr_rules::{
     EvalContext, Match, Query, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus,
 };
-use support::JsonExt;
 
 /// Every `segment()` term has the same membership.
 struct Uniform(SegmentState);

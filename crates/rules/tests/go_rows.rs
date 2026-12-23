@@ -13,7 +13,6 @@ mod support;
 
 use sr_json::{Map, Value};
 use sr_rules::{EvalContext, EvalError, ParseError, Query};
-use support::JsonExt;
 
 #[derive(Debug)]
 enum RowError {

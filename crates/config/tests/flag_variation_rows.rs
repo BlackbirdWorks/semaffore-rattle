@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{Json, Value};
+use common::Value;
 
 use std::collections::BTreeMap;
 

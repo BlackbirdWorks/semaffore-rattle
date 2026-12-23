@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{Json, Value};
+use common::Value;
 use sr_config::{Bootstrap, ConfigError};
 
 const BASE: &str = include_str!("golden/bootstrap_base.json");

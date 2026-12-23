@@ -9,7 +9,6 @@ mod prepared;
 pub mod queries;
 pub mod schedule;
 pub mod validate;
-mod value;
 
 pub use engine::{evaluate, Clock, Context, ErrorCode, EvalInputs, Outcome, Reason, RuleFailure};
 pub use prepared::PreparedFlag;

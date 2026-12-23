@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{Json, Value};
+use common::Value;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -55,16 +55,15 @@ fn same(left: &Value, right: &Value) -> bool {
 fn differs(want: &Value, got: Option<&BTreeMap<String, Value>>) -> bool {
     match (want, got) {
         (Value::String(s), None) if s == "refuse" => false,
-        (Value::Object(o), Some(got)) => {
-            o.get("flags")
-                .and_then(Json::as_object)
-                .is_none_or(|flags| {
-                    flags.len() != got.len()
-                        || flags
-                            .iter()
-                            .any(|(k, w)| got.get(k).is_none_or(|g| !same(w, g)))
-                })
-        }
+        (Value::Object(o), Some(got)) => o
+            .get("flags")
+            .and_then(sr_json::Value::as_object)
+            .is_none_or(|flags| {
+                flags.len() != got.len()
+                    || flags
+                        .iter()
+                        .any(|(k, w)| got.get(k).is_none_or(|g| !same(w, g)))
+            }),
         _ => true,
     }
 }

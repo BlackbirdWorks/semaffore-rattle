@@ -6,8 +6,6 @@
 
 mod common;
 
-use common::Json;
-
 use sr_config::{valid_name, SetFile};
 
 const ROWS: &str = include_str!("golden/set_file_rows.jsonl");

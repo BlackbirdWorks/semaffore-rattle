@@ -13,7 +13,6 @@ mod support;
 
 use sr_json::Map;
 use sr_rules::{str_trim, EvalContext, Query};
-use support::JsonExt;
 
 #[test]
 fn str_trim_joins_the_lines_as_semaphore_does() {

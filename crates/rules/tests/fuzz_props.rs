@@ -19,7 +19,6 @@ use std::time::Duration;
 use sr_json::{Map, Number, Value};
 use sr_rules::jsonlogic::{is_json_logic, MAX_PRODUCED_BYTES, MAX_STEPS};
 use sr_rules::{EvalContext, JsonLogic, Match, NoSegments, Query};
-use support::JsonExt;
 
 const LIMIT: Duration = Duration::from_secs(20);
 /// The stack of a tokio worker thread, where the OFREP handlers and the flag loader run.

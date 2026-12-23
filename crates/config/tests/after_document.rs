@@ -7,8 +7,6 @@
 
 mod common;
 
-use common::Json;
-
 use sr_config::{Bootstrap, Flags, SegmentsDocument, SetFile};
 
 const ROWS: &str = include_str!("golden/after_document_rows.jsonl");

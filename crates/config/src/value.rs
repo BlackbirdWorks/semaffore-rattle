@@ -199,3 +199,30 @@ impl<'a> IntoIterator for &'a Mapping {
         self.0.iter().map(|(key, value)| (key.as_str(), value))
     }
 }
+
+impl Value {
+    /// The JSON form an answer carries. A timestamp keeps the shape the original's tagged value has there: an object,
+    /// which an answer leaves out.
+    #[must_use]
+    pub fn to_json(&self) -> sr_json::Value {
+        use sr_json::Value as Json;
+        match self {
+            Self::Null => Json::Null,
+            Self::Bool(value) => Json::Bool(*value),
+            Self::Number(number) => Json::Number(*number),
+            Self::String(text) => Json::String(text.clone()),
+            Self::Sequence(items) => Json::Array(items.iter().map(Self::to_json).collect()),
+            Self::Mapping(mapping) => Json::Object(
+                mapping
+                    .iter()
+                    .map(|(key, value)| (key.to_owned(), value.to_json()))
+                    .collect(),
+            ),
+            Self::Timestamp(text) => Json::Object(
+                [("!timestamp".to_owned(), Json::String(text.clone()))]
+                    .into_iter()
+                    .collect(),
+            ),
+        }
+    }
+}

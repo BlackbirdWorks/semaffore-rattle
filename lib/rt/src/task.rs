@@ -322,6 +322,12 @@ impl<T> JoinHandle<T> {
         AbortHandle(Arc::clone(&self.task))
     }
 
+    /// The output of a finished task.
+    pub(crate) fn take_output(&self) -> Result<T, JoinError> {
+        let id = self.task.id();
+        lock(&self.cell.0).output.take().ok_or(JoinError { id })
+    }
+
     /// Whether the task has ended and its future is dropped.
     #[must_use]
     pub fn is_finished(&self) -> bool {

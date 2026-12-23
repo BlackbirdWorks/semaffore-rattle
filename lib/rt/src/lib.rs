@@ -3,11 +3,22 @@
 //! A [`Runtime`] owns every thread. Every task has an owner: dropping its [`JoinHandle`] aborts it, and no task can be
 //! detached. Nothing here is global, so code that spawns is handed a [`Handle`].
 
+mod blocking;
 mod executor;
 mod future;
+mod join_set;
+mod mutex;
+mod notify;
+pub mod oneshot;
+mod semaphore;
 mod std_compat;
 mod task;
+mod waiters;
 
 pub use executor::{block_on, Config, Handle, Runtime, ShutdownReport, StartError};
 pub use future::{yield_now, BoxFuture};
+pub use join_set::JoinSet;
+pub use mutex::{Mutex, MutexGuard, TryLockError};
+pub use notify::{Notified, Notify};
+pub use semaphore::{AcquireError, OwnedPermit, Permit, Semaphore, TryAcquireError};
 pub use task::{AbortHandle, JoinError, JoinHandle, TaskId};

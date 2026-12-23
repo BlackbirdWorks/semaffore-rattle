@@ -9,6 +9,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
+use crate::blocking::Pool;
 use crate::std_compat::{join, lock, wait};
 use crate::task::{Cell, Finish, JoinHandle, Task, TaskId};
 
@@ -27,6 +28,7 @@ pub(crate) struct Shared {
     work: Condvar,
     next_id: AtomicU64,
     workers: usize,
+    pool: Arc<Pool>,
     /// Threads of the runtime that have not ended.
     running: AtomicUsize,
     /// The thread that waits in `shutdown`.
@@ -70,6 +72,10 @@ pub struct Handle {
 }
 
 impl Handle {
+    pub(crate) fn pool(&self) -> &Arc<Pool> {
+        &self.shared.pool
+    }
+
     /// Starts a task. After a shutdown the future is dropped at once and the handle reports it cancelled.
     pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
     where
@@ -145,15 +151,33 @@ impl fmt::Debug for Handle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
     workers: usize,
+    blocking_threads: usize,
+    blocking_queue: usize,
 }
 
 impl Config {
-    /// `workers` threads that poll tasks, at least one.
+    /// `workers` threads that poll tasks, at least one, 4 blocking threads and a blocking queue of 64.
     #[must_use]
     pub fn new(workers: usize) -> Self {
         Self {
             workers: workers.max(1),
+            blocking_threads: 4,
+            blocking_queue: 64,
         }
+    }
+
+    /// The threads that run blocking jobs, at least one.
+    #[must_use]
+    pub fn blocking_threads(mut self, threads: usize) -> Self {
+        self.blocking_threads = threads.max(1);
+        self
+    }
+
+    /// The blocking jobs that may wait for a thread, at least one.
+    #[must_use]
+    pub fn blocking_queue(mut self, jobs: usize) -> Self {
+        self.blocking_queue = jobs.max(1);
+        self
     }
 }
 
@@ -245,6 +269,7 @@ impl Runtime {
             work: Condvar::new(),
             next_id: AtomicU64::new(0),
             workers: config.workers,
+            pool: Arc::new(Pool::new(config.blocking_queue)),
             running: AtomicUsize::new(0),
             joiner: Mutex::new(None),
         });
@@ -255,6 +280,10 @@ impl Runtime {
         for _ in 0..config.workers {
             let shared = Arc::clone(&runtime.handle.shared);
             runtime.start("sr-worker", move || shared.work_loop())?;
+        }
+        for _ in 0..config.blocking_threads {
+            let pool = Arc::clone(runtime.handle.pool());
+            runtime.start("sr-blocking", move || pool.work_loop())?;
         }
         Ok(runtime)
     }
@@ -316,6 +345,12 @@ impl Runtime {
         self.handle.workers()
     }
 
+    /// Jobs that wait in the queue for a blocking thread.
+    #[must_use]
+    pub fn blocking_queue_depth(&self) -> usize {
+        self.handle.blocking_queue_depth()
+    }
+
     /// Aborts every task, waits at most `timeout` for the threads to end and joins those that did.
     ///
     /// A thread is late only if a task or a blocking job does not return. Calling again waits for it again.
@@ -332,6 +367,7 @@ impl Runtime {
         drop(tasks);
         lock(&shared.inner).stopped = true;
         shared.work.notify_all();
+        shared.pool.stop();
         self.wait_for_threads(timeout);
         self.join_ended();
         ShutdownReport {

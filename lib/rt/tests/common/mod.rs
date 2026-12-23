@@ -1,5 +1,7 @@
 //! Shared test support: a value that counts its own drops and tells a waiting thread of each.
 
+#![allow(dead_code, clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -52,5 +54,42 @@ impl Drop for Token {
     fn drop(&mut self) {
         self.live.fetch_sub(1, Ordering::SeqCst);
         let _ = self.tell.send(());
+    }
+}
+
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll, Wake, Waker};
+
+/// A future polled by hand, which counts the wakes it got.
+pub struct Manual<F> {
+    future: Pin<Box<F>>,
+    wakes: Arc<Wakes>,
+}
+
+#[derive(Default)]
+struct Wakes(AtomicUsize);
+
+impl Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl<F: Future> Manual<F> {
+    pub fn new(future: F) -> Self {
+        Self {
+            future: Box::pin(future),
+            wakes: Arc::default(),
+        }
+    }
+
+    pub fn poll(&mut self) -> Poll<F::Output> {
+        let waker = Waker::from(Arc::clone(&self.wakes));
+        self.future.as_mut().poll(&mut Context::from_waker(&waker))
+    }
+
+    pub fn wakes(&self) -> usize {
+        self.wakes.0.load(Ordering::SeqCst)
     }
 }

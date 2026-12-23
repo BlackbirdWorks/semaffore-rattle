@@ -14,13 +14,15 @@ pub mod oneshot;
 mod semaphore;
 mod std_compat;
 mod task;
+mod time;
 mod waiters;
 pub mod watch;
 
 pub use executor::{block_on, Config, Handle, Runtime, ShutdownReport, StartError};
-pub use future::{yield_now, BoxFuture};
+pub use future::{join2, join_all, race2, race3, yield_now, BoxFuture, Race2, Race3};
 pub use join_set::JoinSet;
 pub use mutex::{Mutex, MutexGuard, TryLockError};
 pub use notify::{Notified, Notify};
 pub use semaphore::{AcquireError, OwnedPermit, Permit, Semaphore, TryAcquireError};
 pub use task::{AbortHandle, JoinError, JoinHandle, TaskId};
+pub use time::{sleep, timeout, timeout_at, Elapsed, ManualTimer, ThreadTimer, Timer};

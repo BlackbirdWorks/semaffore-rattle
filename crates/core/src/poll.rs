@@ -419,6 +419,43 @@ pub struct StartGate {
 }
 
 /// What the passes of the flag sources run with.
+///
+/// # Examples
+///
+/// ```
+/// use std::collections::BTreeMap;
+/// use std::sync::Arc;
+///
+/// use sr_core::loader::{Loader, LoaderConfig};
+/// use sr_core::poll::{run_refreshable, PollSettings, Polling, Spread, TimerWaiter};
+/// use sr_core::state::{Registry, Status};
+/// use sr_rt::{watch, ManualTimer, Runtime, Timer};
+///
+/// let runtime = Runtime::new(1).expect("a runtime");
+/// let timer: Arc<dyn Timer> = Arc::new(ManualTimer::new());
+/// let config = LoaderConfig {
+///     unusable: BTreeMap::new(),
+///     set_sources: Vec::new(),
+///     default_set: None,
+/// };
+/// let (stopper, stop) = watch::channel(false);
+/// let polling = Polling {
+///     loader: Loader::new(
+///         &runtime.handle(),
+///         config,
+///         BTreeMap::new(),
+///         Arc::new(Registry::new()),
+///         Arc::new(Status::new()),
+///     ),
+///     settings: PollSettings::default(),
+///     waiter: Arc::new(TimerWaiter::new(Arc::clone(&timer))),
+///     spread: Spread::new(1),
+///     stop,
+///     timer,
+/// };
+/// stopper.send_replace(true);
+/// runtime.block_on(run_refreshable(polling, None));
+/// ```
 pub struct Polling {
     /// The loader whose passes run.
     pub loader: Loader,

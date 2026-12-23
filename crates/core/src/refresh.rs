@@ -158,6 +158,23 @@ impl Refresher {
     ///
     /// # Errors
     /// As [`Refresher::refresh`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    /// use sr_core::poll::{TimerWaiter, Waiter};
+    /// use sr_core::ratelimit::{Elapsed, Monotonic};
+    /// use sr_core::refresh::Refresher;
+    ///
+    /// let timer = Arc::new(sr_rt::ManualTimer::new());
+    /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter::new(timer));
+    /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    /// let gate = Refresher::new(Duration::ZERO, clock, waiter);
+    /// gate.stop();
+    /// assert!(sr_rt::block_on(gate.refresh_for(None)).is_err());
+    /// ```
     pub async fn refresh_for(&self, cause: Option<SpanLink>) -> Result<(), RefreshError> {
         if self.state().idle {
             return Ok(());
@@ -685,12 +702,51 @@ impl BoundedCheck {
 
     /// End the checks that run and wait until they have ended; a check asked for later ends at once. A drop of the
     /// gate ends them too, without the wait.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    /// use sr_core::poll::{TimerWaiter, Waiter};
+    /// use sr_core::ratelimit::{Elapsed, Monotonic};
+    /// use sr_core::refresh::{BoundedCheck, Places};
+    ///
+    /// let runtime = sr_rt::Runtime::new(1).expect("a runtime");
+    /// let timer = Arc::new(sr_rt::ManualTimer::new());
+    /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter::new(timer));
+    /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    /// let places = Arc::new(Places::new(&runtime.handle(), 1, Duration::ZERO, &clock, &waiter));
+    /// let second = Duration::from_secs(1);
+    /// let check = BoundedCheck::new(places, second, (waiter.clone(), waiter), clock, second);
+    /// runtime.block_on(check.stop());
+    /// assert_eq!(check.running(), 0);
+    /// ```
     pub async fn stop(&self) {
         self.stopping.send_replace(true);
         self.stopping.closed().await;
     }
 
     /// Start a `configsync check` root span for each check that runs.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    /// use sr_core::poll::{TimerWaiter, Waiter};
+    /// use sr_core::ratelimit::{Elapsed, Monotonic};
+    /// use sr_core::refresh::{BoundedCheck, Places};
+    ///
+    /// let runtime = sr_rt::Runtime::new(1).expect("a runtime");
+    /// let timer = Arc::new(sr_rt::ManualTimer::new());
+    /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter::new(timer));
+    /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+    /// let places = Arc::new(Places::new(&runtime.handle(), 1, Duration::ZERO, &clock, &waiter));
+    /// let second = Duration::from_secs(1);
+    /// let check = BoundedCheck::new(places, second, (waiter.clone(), waiter), clock, second);
+    /// let _untraced = check.with_tracer(None);
+    /// ```
     #[must_use]
     pub fn with_tracer(mut self, tracer: Option<SharedTracer>) -> Self {
         self.tracer = tracer;

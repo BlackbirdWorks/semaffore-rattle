@@ -20,6 +20,7 @@ sr-time = { path = "../../lib/time" }
 sr-tls = { path = "../../lib/tls" }
 
 [dev-dependencies]
+sr-http1 = { path = "../../lib/http1" }
 sr-tls-ffi = { path = "../../ffi/tls", features = ["test-support"] }
 sr-crypto = { path = "../../lib/crypto" }
 

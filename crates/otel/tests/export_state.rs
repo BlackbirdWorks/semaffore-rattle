@@ -16,9 +16,10 @@ use std::time::Duration;
 use run::{collector, settings};
 use sr_core::ratelimit::Elapsed;
 use sr_core::trace::{Component, Tracer};
-use sr_otel::export_state::{Observed, StateSpanExporter};
+use sr_otel::export_state::{Observed, StateMetricExporter, StateSpanExporter};
 use sr_otel::{
-    ExportFailed, ExportFuture, InMemorySpanExporter, OtelTracer, SpanData, SpanExport, Variables,
+    ExportFailed, ExportFuture, InMemorySpanExporter, MetricExport, MetricsData, OtelTracer,
+    SpanData, SpanExport, Variables,
 };
 
 #[derive(Default)]
@@ -138,4 +139,60 @@ fn http_error_status_is_logged_without_collector_url_or_body() {
         });
         server.join().unwrap();
     }
+}
+
+struct FlakyMetrics(Arc<AtomicBool>);
+
+impl MetricExport for FlakyMetrics {
+    fn export(&self, _data: MetricsData) -> ExportFuture<'_> {
+        let result = if self.0.load(Ordering::SeqCst) {
+            Err(ExportFailed)
+        } else {
+            Ok(())
+        };
+        Box::pin(std::future::ready(result))
+    }
+}
+
+#[test]
+fn metric_export_state_transitions_and_15_minute_reminder() {
+    run::run(|env, log| async move {
+        let down = Arc::new(AtomicBool::new(false));
+        let clock = Arc::new(ManualClock::default());
+        let state = StateMetricExporter::with_clock(
+            FlakyMetrics(down.clone()),
+            Arc::new(Observed::default()),
+            clock.clone(),
+            &env.log,
+        );
+        let data = || MetricsData { scopes: Vec::new() };
+        let first = "metric export delivered its first batch";
+        let failing = "metric export is failing: metrics are dropped until it recovers";
+        let recovered = "metric export recovered";
+
+        for _ in 0..2 {
+            assert_eq!(state.export(data()).await, Ok(()));
+        }
+        assert_eq!(log.lines_with(first), 1, "{}", log.text());
+        assert!(log.text().contains("items=1"), "{}", log.text());
+
+        down.store(true, Ordering::SeqCst);
+        for _ in 0..50 {
+            assert_eq!(state.export(data()).await, Ok(()));
+        }
+        assert_eq!(log.lines_with(failing), 1, "{}", log.text());
+        assert!(!log.text().contains("httpStatus"), "{}", log.text());
+
+        clock.0.fetch_add(15 * 60, Ordering::SeqCst);
+        assert_eq!(state.export(data()).await, Ok(()));
+        assert_eq!(log.lines_with(failing), 2, "{}", log.text());
+        assert!(log.text().contains("failedBatches=51"), "{}", log.text());
+
+        down.store(false, Ordering::SeqCst);
+        for _ in 0..2 {
+            assert_eq!(state.export(data()).await, Ok(()));
+        }
+        assert_eq!(log.lines_with(recovered), 1, "{}", log.text());
+        assert_eq!(log.lines_with(first), 1, "{}", log.text());
+    });
 }

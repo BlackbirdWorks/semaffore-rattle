@@ -12,6 +12,7 @@ mod propagator;
 mod resource;
 pub mod sampler;
 mod settings;
+mod shutdown;
 mod tracer;
 mod userinfo;
 mod variables;
@@ -29,6 +30,7 @@ pub use proc::{cpu_seconds, status as process_status, ticks_to_f64, Status as Pr
 pub use propagator::{build_propagator, propagator_fields};
 pub use resource::{build_resource, parse_resource_attributes};
 pub use settings::{enabled, signal_on, SdkSettings, Settings};
+pub use shutdown::{shutdown_bounded, shutdown_pair, ShutdownOutcome, SignalShutdown};
 pub use tracer::{otlp_exporter, Env, OtelTracer};
 pub use variables::{Variables, NAMES};
 

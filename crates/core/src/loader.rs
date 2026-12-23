@@ -1974,7 +1974,7 @@ impl Loader {
 
     /// The number of places: one for each set source, and one for the flag set `default`.
     #[must_use]
-    pub const fn places(&self) -> usize {
+    pub fn places(&self) -> usize {
         self.cfg.set_sources.len().saturating_add(1)
     }
 
@@ -2576,7 +2576,7 @@ impl Loader {
     }
 
     /// No place could be listed: the one cut that is a failed pass (semaphore: `ErrPass`). Asked after discovery.
-    const fn nothing_listed(&self) -> bool {
+    fn nothing_listed(&self) -> bool {
         self.cfg.default_set.is_none()
             && !self.cfg.set_sources.is_empty()
             && self.listing_failures.len() >= self.cfg.set_sources.len()

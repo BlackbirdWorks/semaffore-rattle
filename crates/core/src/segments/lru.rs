@@ -133,9 +133,9 @@ impl Lru {
 
     /// The live answer for `id`, which becomes the most recently used. An expired entry is removed.
     pub fn get(&mut self, id: &str, now: Duration) -> Option<SegmentState> {
-        let entry = self.entries.get_mut(id)?;
+        let entry = self.entries.get_mut_str(id)?;
         if entry.expires <= now {
-            self.entries.pop(id);
+            self.entries.pop_str(id);
             return None;
         }
         Some(entry.state)
@@ -150,7 +150,7 @@ impl Lru {
             state,
             expires: now.saturating_add(ttl),
         };
-        if let Some(held) = self.entries.get_mut(id) {
+        if let Some(held) = self.entries.get_mut_str(id) {
             *held = entry;
             return;
         }

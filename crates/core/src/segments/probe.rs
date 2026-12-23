@@ -120,7 +120,7 @@ impl ProbePlan {
 
     /// Does the plan hold a lookup command (a command that runs in a transaction)? The `MULTI` probe is sent only then.
     #[must_use]
-    pub const fn has_lookup_commands(&self) -> bool {
+    pub fn has_lookup_commands(&self) -> bool {
         !self.sets.is_empty() || !self.keys.is_empty()
     }
 }

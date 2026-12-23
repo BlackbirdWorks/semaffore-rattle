@@ -38,6 +38,22 @@ enum Displaced<K, V> {
     Evicted(K, V),
 }
 
+// Rattle takes no `str` as an unsized type parameter, so string keys have lookups of their own.
+impl<V> LruCache<String, V> {
+    /// As [`LruCache::get_mut`], for a borrowed string key.
+    pub fn get_mut_str(&mut self, key: &str) -> Option<&mut V> {
+        let at = *self.index.get(key)?;
+        self.promote(at);
+        self.value_at(at)
+    }
+
+    /// As [`LruCache::pop`], for a borrowed string key.
+    pub fn pop_str(&mut self, key: &str) -> Option<V> {
+        let at = self.index.remove(key)?;
+        self.release(at).map(|node| node.value)
+    }
+}
+
 impl<K: Hash + Eq + Clone, V> LruCache<K, V> {
     /// A cache of at most `capacity` entries. Entries are allocated as they are used.
     #[must_use]

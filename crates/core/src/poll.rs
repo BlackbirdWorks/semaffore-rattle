@@ -14,6 +14,7 @@ use sr_rt::{race2, race3, watch, Race2, Race3, Timer};
 use crate::loader::Loader;
 use crate::ratelimit::{Elapsed, Monotonic};
 use crate::refresh::Places;
+use crate::segments::{Due, Segments, StoreCheck};
 use crate::source::BoxFuture;
 use crate::state::{Registry, Snapshot, Status};
 
@@ -759,6 +760,39 @@ impl std::fmt::Debug for MetaWatch {
     }
 }
 
+/// What one pass of [`run_meta_watch`] takes into its task.
+struct WatchPass {
+    connection: String,
+    tracer: Option<crate::trace::SharedTracer>,
+    served: Arc<Registry>,
+    log: Logger,
+    done: Arc<dyn Fn(bool) + Send + Sync>,
+    alive: Arc<std::sync::atomic::AtomicU64>,
+}
+
+// A named function, because Rattle refuses the lifetimes of the same block boxed where it stands.
+async fn watch_pass(pass: WatchPass, work: Vec<(Arc<Segments>, Due, Vec<StoreCheck>)>) {
+    let mut lines = Vec::new();
+    for (segments, due, checks) in work {
+        // the check of the store first, then the reads (semaphore `poll`)
+        let tracer = pass.tracer.as_ref();
+        lines.extend(segments.check_lines(&pass.connection, checks, tracer).await);
+        segments
+            .watch_pass_lines(&pass.connection, due, tracer, &mut lines)
+            .await;
+        pass.alive
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    // the lines after every read, by the state of the whole connection (`reportErrors`)
+    if !lines.is_empty() {
+        let down = connection_down(&pass.connection, &pass.served.load());
+        for line in lines {
+            line.write(&pass.log, &pass.connection, down);
+        }
+    }
+    (pass.done)(false);
+}
+
 /// Read what the segments of one connection follow, off the flag pass, until `stop` turns true.
 ///
 /// Port of semaphore `segmentruntime` `RunVersions`: the loop wakes at a constant tick ([`META_TICK`]); time is the sum
@@ -835,33 +869,17 @@ pub async fn run_meta_watch(
             }
             if !work.is_empty() {
                 on_pass(true);
-                let (name, done, pass_tracer) =
-                    (connection.clone(), Arc::clone(&on_pass), tracer.clone());
-                let served = Arc::clone(&registry);
-                let lines_log = log.clone();
                 let progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
-                let alive = Arc::clone(&progress);
+                let pass = WatchPass {
+                    connection: connection.clone(),
+                    tracer: tracer.clone(),
+                    served: Arc::clone(&registry),
+                    log: log.clone(),
+                    done: Arc::clone(&on_pass),
+                    alive: Arc::clone(&progress),
+                };
                 running = Some(Running {
-                    work: Box::pin(async move {
-                        let mut lines = Vec::new();
-                        for (segments, due, checks) in work {
-                            // the check of the store first, then the reads (semaphore `poll`)
-                            let tracer = pass_tracer.as_ref();
-                            lines.extend(segments.check_lines(&name, checks, tracer).await);
-                            segments
-                                .watch_pass_lines(&name, due, tracer, &mut lines)
-                                .await;
-                            alive.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        }
-                        // the lines after every read, by the state of the whole connection (`reportErrors`)
-                        if !lines.is_empty() {
-                            let down = connection_down(&name, &served.load());
-                            for line in lines {
-                                line.write(&lines_log, &name, down);
-                            }
-                        }
-                        done(false);
-                    }),
+                    work: Box::pin(watch_pass(pass, work)),
                     since: now,
                     progress,
                     seen: 0,

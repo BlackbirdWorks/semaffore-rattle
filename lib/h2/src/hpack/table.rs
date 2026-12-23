@@ -70,11 +70,18 @@ pub(super) const STATIC: [(&str, &str); 61] = [
 ];
 
 /// The dynamic table, newest entry first.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(super) struct Table {
     entries: VecDeque<(Vec<u8>, Vec<u8>)>,
     size: usize,
     max: usize,
+}
+
+impl std::fmt::Debug for Table {
+    /// Sizes only: an entry may be a credential.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Table({} of {})", self.size, self.max)
+    }
 }
 
 pub(super) const fn entry_size(name: usize, value: usize) -> usize {

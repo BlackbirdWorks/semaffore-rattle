@@ -5,6 +5,7 @@ mod recv;
 mod send;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
 
 use sr_http1::HeaderMap;
 
@@ -39,7 +40,7 @@ const KEEPALIVE_PING: [u8; 8] = [0x3b, 0x7c, 0xdb, 0x7a, 0x0b, 0x87, 0x16, 0xb4]
 const SHUTDOWN_PING: [u8; 8] = [0x0b, 0x7b, 0xa2, 0xf0, 0x8b, 0x9b, 0xfe, 0x54];
 
 /// What arrived, in order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Event {
     /// A new request.
     Request {
@@ -73,6 +74,18 @@ pub enum Event {
         /// Why.
         reason: Reason,
     },
+}
+
+impl fmt::Debug for Event {
+    /// Which stream and how much: bodies and values may hold user data.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Request { stream, head, .. } => write!(f, "Request({stream}, {head:?})"),
+            Self::Data { stream, data, .. } => write!(f, "Data({stream}, {} octets)", data.len()),
+            Self::Trailers { stream, headers } => write!(f, "Trailers({stream}, {headers:?})"),
+            Self::Reset { stream, reason } => write!(f, "Reset({stream}, {reason:?})"),
+        }
+    }
 }
 
 /// How far the response of a stream is.
@@ -173,7 +186,6 @@ enum Life {
 }
 
 /// The server side of one HTTP/2 connection.
-#[derive(Debug)]
 pub struct Connection {
     input: Vec<u8>,
     preface_seen: usize,
@@ -206,6 +218,18 @@ pub struct Connection {
     draining: Draining,
     life: Life,
     frames_received: u64,
+}
+
+impl fmt::Debug for Connection {
+    /// Counts only: the buffers and tables hold request bytes and credentials.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Connection")
+            .field("life", &self.life)
+            .field("streams_open", &self.streams_open())
+            .field("queued_bytes", &self.queued_bytes())
+            .field("pending_events", &self.pending_events())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for Connection {

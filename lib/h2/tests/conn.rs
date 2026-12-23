@@ -594,3 +594,19 @@ fn an_unanswered_ping_closes() {
     assert_eq!(render(&written(&mut connection)), "PING(0) GOAWAY(0,0)");
     assert!(connection.is_closed());
 }
+
+#[test]
+fn debug_output_holds_no_request_bytes() {
+    let mut connection = connected();
+    // indexed into the table, so the decoder keeps it
+    let block = [GET, b"\x40\x01k\x04SEEN"].concat();
+    connection.feed(&headers(1, 4, &block)).unwrap();
+    connection.feed(&data(1, 0, b"SEEN")).unwrap();
+    let state = format!("{connection:?}");
+    let all = format!("{state} {:?}", events(&mut connection));
+    // "SEEN" as text and as a list of octets
+    assert!(
+        !all.contains("SEEN") && !all.contains("83, 69, 69, 78"),
+        "{all}"
+    );
+}

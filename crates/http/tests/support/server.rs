@@ -178,7 +178,12 @@ pub struct Client(pub TcpStream);
 
 impl Client {
     pub fn connect(address: SocketAddr) -> Self {
-        let stream = TcpStream::connect(address).expect("connect");
+        let stream = TcpStream::connect(address).unwrap_or_else(|error| {
+            panic!(
+                "connecting failed: {error}; with `Too many open files` the open-file limit (`ulimit -n`) was reached, \
+                 and no test may need more than 2,000 descriptors"
+            )
+        });
         // a ceiling for a test that would hang; no test waits it out
         stream
             .set_read_timeout(Some(Duration::from_secs(60)))

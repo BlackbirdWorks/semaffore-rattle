@@ -247,14 +247,17 @@ fn a_stuck_request_does_not_hold_the_stop_past_the_drain_bound() {
     );
 }
 
+/// Both ends of a connection are in this process, and no test may need more than 2,000 descriptors.
+const HELD: usize = 900;
+
 #[test]
-fn two_thousand_idle_connections_drain_and_leave_nothing() {
+fn idle_connections_held_900_at_once_drain_and_leave_nothing() {
     let mut server = Running::start(api());
-    let clients: Vec<Client> = (0..2000).map(|_| server.client()).collect();
-    server.until(|stats| stats.connections() == 2000);
+    let clients: Vec<Client> = (0..HELD).map(|_| server.client()).collect();
+    server.until(|stats| stats.connections() == HELD);
     server.stop();
     // none has sent a request: each keeps its header limit, and the drain ends first
-    server.timer.wait_for_sleepers(2001);
+    server.timer.wait_for_sleepers(HELD + 1);
     server.timer.advance(DEFAULT_DRAIN);
     let log = server.joined();
     assert_eq!(log.lines_with("no request in flight"), 1);
@@ -262,15 +265,18 @@ fn two_thousand_idle_connections_drain_and_leave_nothing() {
 }
 
 #[test]
-fn five_thousand_silent_connections_are_all_closed_by_the_header_limit() {
+fn silent_connections_in_waves_of_900_are_all_closed_by_the_header_limit() {
     let server = Running::start(api());
-    let clients: Vec<Client> = (0..5000).map(|_| server.client()).collect();
-    server.until(|stats| stats.connections() == 5000);
-    server.timer.wait_for_sleepers(5000);
-    server.timer.advance(secs(10));
-    server.until(|stats| stats.connections() == 0);
-    assert_eq!(server.timer.sleepers(), 0);
-    drop(clients);
+    // 5,400 in all: what one wave leaves behind would show in the next
+    for wave in 0..6 {
+        let clients: Vec<Client> = (0..HELD).map(|_| server.client()).collect();
+        server.until(|stats| stats.connections() == HELD);
+        server.timer.wait_for_sleepers(HELD);
+        server.timer.advance(secs(10));
+        server.until(|stats| stats.connections() == 0);
+        assert_eq!(server.timer.sleepers(), 0, "wave {wave}");
+        drop(clients);
+    }
     server.joined();
 }
 

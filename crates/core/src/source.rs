@@ -1,0 +1,202 @@
+//! Where flag set files and flag files come from.
+//!
+//! A small trait (list objects under a prefix, read one object with a version stamp) so that a store (`S3` with its
+//! `ETag`, in a later phase) drops in next to the file source.
+
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+
+/// A boxed future, so that a source can be used as `dyn Source`.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The largest object a source hands over (`flagspec.DefaultMaxObjectBytes`): the limit of flag files and segments
+/// files.
+pub const MAX_OBJECT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The largest flag set file (`polling.DefaultMaxSetFileBytes`): they are small documents.
+pub const MAX_SET_FILE_BYTES: u64 = 1024 * 1024;
+
+/// An opaque stamp of the content of an object: equal stamps mean equal content (an `S3` `ETag`, or mtime and size).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Version(String);
+
+impl Version {
+    /// A stamp from its text.
+    #[must_use]
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    /// The text of the stamp.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// One object of a listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectInfo {
+    /// Key below the root of the source, `/` separated.
+    pub key: String,
+    /// Stamp of the content.
+    pub version: Version,
+    /// Size in bytes as the listing says it, when the store tells: an object over [`MAX_OBJECT_BYTES`] is never
+    /// requested.
+    pub size: Option<u64>,
+    /// The modification time the store reports (a file system to the
+    /// nanosecond, an object store in whole seconds), none when it does not say (semaphore:
+    /// `objectstore.Object.Modified`, zero). The date of a flag set is the newest of its files.
+    pub modified: Option<std::time::SystemTime>,
+}
+
+/// One object that was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Object {
+    /// Key below the root of the source.
+    pub key: String,
+    /// Stamp of the content that was read.
+    pub version: Version,
+    /// The bytes.
+    pub body: Vec<u8>,
+}
+
+/// One page of the objects directly in a folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FolderPage {
+    /// Sorted by key.
+    pub entries: Vec<ObjectInfo>,
+    /// Where the next page starts, none when the listing ended.
+    pub next: Option<String>,
+}
+
+/// Why a source could not answer. The text never holds the content of an object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SourceError {
+    /// The object does not exist.
+    NotFound,
+    /// The key leaves the root of the source or is not a plain relative path.
+    BadKey,
+    /// The object is larger than [`MAX_OBJECT_BYTES`].
+    TooLarge,
+    /// The object has no bytes: semaphore keeps what it had and tries again (`the object is empty`).
+    Empty,
+    /// The root of the source cannot be opened: missing, not mounted, not a directory or not readable. Never a removal
+    /// (semaphore `ErrRootUnavailable`): what was read from the source stands.
+    RootUnavailable,
+    /// The store refuses the object: permissions, a link that leaves the root, a link loop, not a regular file
+    /// (semaphore `ReasonDenied`).
+    Denied,
+    /// The request limit of the connection is used up: nothing was asked, and the pass is partial.
+    Throttled,
+    /// The store failed.
+    Failed {
+        /// The kind of the failure in words, never a key, an id or a host.
+        detail: String,
+    },
+}
+
+impl fmt::Display for SourceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("object not found"),
+            Self::BadKey => f.write_str("object key is not allowed"),
+            Self::TooLarge => f.write_str("the object is over the limit"),
+            Self::Empty => f.write_str("the object is empty"),
+            Self::RootUnavailable => f.write_str("root directory unavailable"),
+            Self::Denied => f.write_str("the store refuses the object (denied)"),
+            Self::Throttled => write!(f, "source failed: {}", crate::ratelimit::REFUSED),
+            Self::Failed { detail } => write!(f, "source failed: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for SourceError {}
+
+impl SourceError {
+    /// A failure of the store.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sr_core::source::SourceError;
+    ///
+    /// let error = SourceError::failed("timeout");
+    /// assert_eq!(error.to_string(), "source failed: timeout");
+    /// ```
+    #[must_use]
+    pub fn failed(detail: impl Into<String>) -> Self {
+        Self::Failed {
+            detail: detail.into(),
+        }
+    }
+}
+
+/// A place that holds flag set files and flag files.
+pub trait Source: Send + Sync {
+    /// The objects whose key starts with `prefix`, sorted by key.
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>>;
+
+    /// The entry that [`Source::list`] gives for exactly `key`, none when there is no such object (semaphore
+    /// `Lister.Head`): a source that has directories asks for the one file and walks nothing, so an unreadable
+    /// directory beside it says nothing about it. The second value is that of [`Source::list_paged`].
+    fn head<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move {
+            let (found, paged) = self.list_paged(key).await;
+            let found = found.map(|mut found| {
+                found.retain(|o| o.key == key);
+                found
+            });
+            (found, paged)
+        })
+    }
+
+    /// [`Source::list`] that also tells whether the store answered a page of a listing that then failed.
+    fn list_paged<'a>(
+        &'a self,
+        prefix: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move { (self.list(prefix).await, false) })
+    }
+
+    /// [`Source::list_paged`] that may stop once it holds more than `max_keys` objects (semaphore `lane.list`): the
+    /// caller refuses such a listing, so the rest is not asked for.
+    fn list_bounded<'a>(
+        &'a self,
+        prefix: &'a str,
+        _max_keys: usize,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        self.list_paged(prefix)
+    }
+
+    /// No flag set names `place` (a prefix or a key) any more: drop what was kept to go on with its listing.
+    fn forget_listing(&self, _place: &str) {}
+
+    /// Whether [`Source::list_folder`] works.
+    fn lists_folders(&self) -> bool {
+        false
+    }
+
+    /// One page of the objects directly in `folder` (empty, or ending in `/`), without those of folders below it
+    /// (semaphore `Lister.List` with the delimiter `/`).
+    fn list_folder<'a>(
+        &'a self,
+        _folder: &'a str,
+        _token: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<FolderPage, SourceError>> {
+        Box::pin(async { Err(SourceError::failed("unsupported")) })
+    }
+
+    /// One object with the stamp of the bytes that were read.
+    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>>;
+
+    /// The requests per second its connection allows, none when it has no limit.
+    fn request_limit(&self) -> Option<u32> {
+        None
+    }
+}

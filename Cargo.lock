@@ -23,6 +23,17 @@ name = "sr-crypto"
 version = "0.1.0"
 
 [[package]]
+name = "sr-eval"
+version = "0.1.0"
+dependencies = [
+ "sr-config",
+ "sr-crypto",
+ "sr-json",
+ "sr-rules",
+ "sr-time",
+]
+
+[[package]]
 name = "sr-h2"
 version = "0.1.0"
 dependencies = [

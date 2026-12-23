@@ -1097,6 +1097,7 @@ fn the_waiter_of_a_running_relay_waits_on_its_timer() {
     run(|handle| async move {
         let clock = timer();
         let waiter = TimerWaiter::new(clock.clone());
+        assert_eq!(format!("{waiter:?}"), "TimerWaiter");
         let task = handle.spawn(async move { waiter.wait(Duration::from_secs(5)).await });
         clock.wait_for_sleepers(1);
         clock.advance(Duration::from_secs(5));

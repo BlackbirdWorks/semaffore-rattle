@@ -216,3 +216,27 @@ fn a_variable_is_read_through_the_lookup() {
         }
     });
 }
+
+#[test]
+fn a_file_that_is_not_text_cannot_be_resolved() {
+    run(|handle| async move {
+        let dir = TempDir::new();
+        let path = dir.path().join("secret");
+        std::fs::write(&path, [0xff_u8]).unwrap();
+        let secret = Secret {
+            from_env: None,
+            from_env_b64: None,
+            from_file: Some(path.display().to_string()),
+        };
+        let got = resolve_secret_with(&handle, Some(&secret), |_| None).await;
+        assert_eq!(got, Err(Unresolved));
+        assert_eq!(Unresolved.to_string(), "the secret cannot be resolved");
+        let none = Secret {
+            from_env: Some(String::new()),
+            from_env_b64: None,
+            from_file: None,
+        };
+        let got = resolve_secret_with(&handle, Some(&none), |_| None).await;
+        assert_eq!(got, Ok(None), "a reference that names no source");
+    });
+}

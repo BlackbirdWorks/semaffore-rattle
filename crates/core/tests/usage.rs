@@ -2,10 +2,13 @@
 
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
+mod support;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use sr_core::usage::{UsageError, UsageLedger, UsageRecord};
+use sr_core::source::BoxFuture;
+use sr_core::usage::{AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
 
 /// One answer of one flag, counted as a published flag set counts it.
 fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
@@ -161,4 +164,46 @@ fn the_errors_say_the_words_of_semaffore() {
     for (error, want) in rows {
         assert_eq!(error.to_string(), want);
     }
+}
+
+#[test]
+fn the_ledger_counts_its_counters_its_sets_and_their_making() {
+    let ledger = UsageLedger::new();
+    assert_eq!(
+        (ledger.counters(), ledger.sets(), ledger.registrations()),
+        (0, 0, 0)
+    );
+    let held = ledger.retain("default", ["a", "b"].into_iter());
+    assert_eq!(
+        (ledger.counters(), ledger.sets(), ledger.registrations()),
+        (2, 1, 1)
+    );
+    drop(held);
+}
+
+/// A sink that gives only what the port asks of every sink.
+struct Plain;
+
+impl UsageSink for Plain {
+    fn export<'a>(
+        &'a self,
+        _records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn kind(&self) -> &'static str {
+        "plain"
+    }
+}
+
+#[test]
+fn a_sink_that_never_loses_an_answer_needs_no_settling() {
+    support::run(|_| async {
+        assert_eq!(Plain.export(&[], 0).await, Ok(()));
+        assert_eq!(Plain.settle(AttemptId(1)).await, Settlement::NotApplied);
+        Plain.abandon(AttemptId(1));
+        assert_eq!(Plain.kind(), "plain");
+    });
 }

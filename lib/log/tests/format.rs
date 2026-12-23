@@ -5,7 +5,7 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
-use sr_log::{Capture, Format, Level, Logger, Sensitive, Value};
+use sr_log::{Capture, Format, Level, Logger, Sensitive, Sink, Stderr, Stdout, Value};
 use sr_time::Timestamp;
 
 const AT: &str = "2026-12-23T17:41:38.03725Z";
@@ -186,4 +186,12 @@ fn the_default_clock_is_utc_with_six_digits() {
     let stamp = line.split(' ').next().unwrap();
     assert_eq!(stamp.len(), TS.len(), "{line}");
     assert!(stamp.ends_with('Z'), "{line}");
+}
+
+#[test]
+fn the_standard_streams_take_a_line() {
+    Stdout.write("a line of the log test");
+    Stderr.write("a line of the log test");
+    let log = Logger::new(Format::Json, Level::Info, Arc::new(Stderr));
+    assert_eq!(format!("{log:?}"), "Logger { target: \"\", .. }");
 }

@@ -1330,6 +1330,14 @@ fn a_second_signal_ends_the_telemetry_stage_and_the_exit_is_clean() {
         "the second signal did not cut the stage: {}",
         relay.output()
     );
+    // the exporter's own bound may run out first, and it says so in other words
+    assert!(
+        !relay
+            .output()
+            .contains("the last spans were not all exported"),
+        "the second signal did not cut the stage: {}",
+        relay.output()
+    );
 }
 
 fn json(text: &str) -> Value {

@@ -63,17 +63,26 @@ impl Drop for TempDir {
     }
 }
 
-/// A port the kernel chose a moment ago. Another socket may take it before the relay does (the bootstrap file refuses
-/// port 0, as the original), so a row talks to it only after its own relay logged [`LISTENING`]: a port has one
-/// listener.
+/// A port that is free now, for a relay to bind later (the bootstrap file refuses port 0, as the original). It is below
+/// the ports the kernel hands out by itself (`ip_local_port_range`), so no socket of a parallel row can take it between
+/// here and the relay, and no two calls of a process give the same one.
 #[must_use]
 pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    // test processes start at different places
+    let start = u64::from(std::process::id()) * 101;
+    for _ in 0..PORTS {
+        let step = start.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)) % PORTS;
+        let port = FIRST_PORT + u16::try_from(step).unwrap();
+        if TcpListener::bind(("0.0.0.0", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no free port")
 }
+
+const FIRST_PORT: u16 = 10_000;
+const PORTS: u64 = 20_000;
 
 /// The open descriptors of this process.
 #[must_use]

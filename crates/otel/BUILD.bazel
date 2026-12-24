@@ -1,0 +1,22 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "sr_otel",
+    const_eval = True,
+    crate_edition = "2021",
+    visibility = [
+        "//crates/semaffore:__pkg__",
+    ],
+    deps = [
+        "//crates/config:sr_config",
+        "//crates/core:sr_core",
+        "//lib/httpclient:sr_httpclient",
+        "//lib/log:sr_log",
+        "//lib/otlp:sr_otlp",
+        "//lib/rt:sr_rt",
+        "//lib/sys:sr_sys",
+        "//lib/time:sr_time",
+        "//lib/tls:sr_tls",
+        "@rattle//library/std",
+    ],
+)

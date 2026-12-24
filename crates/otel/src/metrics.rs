@@ -63,7 +63,7 @@ pub trait MetricExport: Send + Sync {
     fn export(&self, data: MetricsData) -> ExportFuture<'_>;
 }
 
-impl<T: MetricExport + ?Sized> MetricExport for Arc<T> {
+impl MetricExport for Arc<dyn MetricExport> {
     fn export(&self, data: MetricsData) -> ExportFuture<'_> {
         (**self).export(data)
     }

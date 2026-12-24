@@ -112,7 +112,7 @@ pub trait SpanExport: Send + Sync {
     fn export(&self, batch: Vec<SpanData>) -> ExportFuture<'_>;
 }
 
-impl<T: SpanExport + ?Sized> SpanExport for std::sync::Arc<T> {
+impl SpanExport for std::sync::Arc<dyn SpanExport> {
     fn export(&self, batch: Vec<SpanData>) -> ExportFuture<'_> {
         (**self).export(batch)
     }

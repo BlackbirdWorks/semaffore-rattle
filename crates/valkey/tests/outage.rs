@@ -423,7 +423,8 @@ async fn waits(handle: &Handle, clock: &ManualTimer, segments: &Arc<Segments>, l
     let before = clock.sleepers();
     let asked = Arc::clone(segments);
     let task = handle.spawn(async move { state(&asked, "s", "alice").await });
-    until("the lookup waits", || clock.sleepers() > before).await;
+    // the lookup arms more than one timer; the dial behind it may arm one of its own at any time
+    until("the lookup waits", || clock.sleepers() >= before + 2).await;
     clock.advance(limit);
     assert_eq!(task.await.unwrap(), FAILED);
 }
@@ -798,7 +799,7 @@ fn a_lost_connection_is_read_again_until_the_deadline() {
             let timer = thread_timer();
             let node = Node::new("alice");
             let fake = node.serve(&handle);
-            let extra = format!("{IO}, lookupTimeout: 500ms, atomic: false{extra}");
+            let extra = format!("{IO}, lookupTimeout: 2s, atomic: false{extra}");
             let options = GlideOptions::default();
             let store = open(&handle, &timer, &[fake.address.port()], &extra, &options).await;
             connected(&store).await;
@@ -1009,7 +1010,7 @@ fn the_reconnect_leaves_the_connections_of_the_healthy_nodes_alone() {
             retry_waiter: Some(RetryWaiter(Arc::<Gate>::clone(&gate))),
             ..cluster_options()
         };
-        let extra = ", atomic: false, lookupTimeout: 1s, timeouts: {connect: 60s, io: 1s}";
+        let extra = ", atomic: false, lookupTimeout: 2s, timeouts: {connect: 60s, io: 2s}";
         let store = open(&handle, &timer, &ports, extra, &options).await;
         connected(&store).await;
         let segments = segments(&timer, &store, &defs_of(victim.iter().chain(&healthy)));

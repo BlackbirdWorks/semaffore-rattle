@@ -3,7 +3,10 @@
 //!
 //! - `SR_VALKEY_ADDR=127.0.0.1:<port>`: a standalone primary the rows may empty;
 //! - `SR_VALKEY_REPLICA=127.0.0.1:<port>`: its read-only replica;
-//! - `SR_VALKEY_CLUSTER=127.0.0.1:<port>,...`: the primaries of a cluster the rows may empty.
+//! - `SR_VALKEY_CLUSTER=127.0.0.1:<port>,...`: the primaries of a cluster the rows may empty;
+//! - `SR_VALKEY_VICTIM=127.0.0.1:<port>` and `SR_VALKEY_VICTIM_ID`: a standalone server and its container, which the
+//!   rows stop and pause;
+//! - `SR_VALKEY_CLUSTER_VICTIM_ID`: the container of the second node of the cluster (its node timeout long).
 //!
 //! The rows share the servers, so one runs at a time and each starts from an empty server with the default user.
 #![allow(
@@ -1875,5 +1878,370 @@ fn a_slot_that_moved_is_answered_by_its_new_primary() {
             drop(segments);
             Arc::into_inner(store).unwrap().close().await;
         }
+    });
+}
+
+/// The named variable's value, `None` (with a line that says so) when it is unset.
+fn named(variable: &str) -> Option<String> {
+    let value = std::env::var(variable).ok();
+    if value.is_none() {
+        eprintln!("skipped: set {variable} to run against a server the row may stop");
+    }
+    value
+}
+
+/// A container the row's runner started, stopped or paused while the value lives and brought back on drop, so that a
+/// failed row does not leave the next one without its server.
+struct Away {
+    id: String,
+    back: &'static str,
+}
+
+fn docker(how: &str, id: &str) {
+    let out = std::process::Command::new("docker")
+        .args([how, id])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "docker {how} failed");
+}
+
+impl Away {
+    fn stop(id: &str) -> Self {
+        docker("stop", id);
+        Self {
+            id: id.to_owned(),
+            back: "start",
+        }
+    }
+
+    fn pause(id: &str) -> Self {
+        docker("pause", id);
+        Self {
+            id: id.to_owned(),
+            back: "unpause",
+        }
+    }
+}
+
+impl Drop for Away {
+    fn drop(&mut self) {
+        docker(self.back, &self.id);
+    }
+}
+
+/// Retries until the server takes the row's own connection again.
+async fn up_again(handle: &Handle, timer: &Arc<dyn Timer>, port: u16) {
+    let settings = Settings::new("127.0.0.1".to_owned(), port);
+    let start = Instant::now();
+    loop {
+        let made = Connection::connect(handle, Arc::clone(timer), &settings).await;
+        if let Ok(connection) = made {
+            connection.close().await;
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "never back");
+        sr_rt::yield_now().await;
+    }
+}
+
+const FAILING: &str = "segments:
+  - {name: s, connection: v, mode: lookup, onError: notMember, lru: {enabled: false}}
+  - {name: err-member, connection: v, mode: lookup, onError: member, lru: {enabled: false}}
+  - {name: err-unknown, connection: v, mode: lookup, onError: unknown, lru: {enabled: false}}
+";
+
+#[test]
+fn store_goes_away_follows_on_error_and_recovers() {
+    let (Some(ports), Some(id)) = (ports("SR_VALKEY_VICTIM"), named("SR_VALKEY_VICTIM_ID")) else {
+        return;
+    };
+    let _serial = serial();
+    run(|handle, timer| async move {
+        for how in ["stop", "pause"] {
+            let server = Server::fresh(&handle, &timer, ports[0]).await;
+            server.cli(&["SADD", &set_key("s"), "alice"]).await;
+            let store = server.store("", &GlideOptions::default()).await;
+            let segments = segments(&timer, &store, FAILING);
+            let member = (SegmentState::Member, false);
+            assert_eq!(state(&segments, "s", "alice").await, member, "{how}");
+            let away = if how == "stop" {
+                Away::stop(&id)
+            } else {
+                Away::pause(&id)
+            };
+            for (name, want) in [
+                ("s", SegmentState::NotMember),
+                ("err-member", SegmentState::Member),
+                ("err-unknown", SegmentState::Unknown),
+            ] {
+                let got = state(&segments, name, "zed").await;
+                assert_eq!(got, (want, true), "{how}: {name}");
+            }
+            drop(away);
+            up_again(&handle, &timer, ports[0]).await;
+            server.cli(&["SADD", &set_key("s"), "dora"]).await;
+            let start = Instant::now();
+            while state(&segments, "s", "dora").await != member {
+                assert!(start.elapsed() < Duration::from_secs(60), "{how}: not back");
+                sr_rt::yield_now().await;
+            }
+            store.close().await;
+        }
+    });
+}
+
+/// The second node of the cluster stops or hangs: the lookups of its slots fail, the others' are answered.
+#[test]
+fn a_node_of_a_real_cluster_that_is_down_or_hung_fails_only_its_own_lookups() {
+    let (Some(ports), Some(id)) = (ports(CLUSTER), named("SR_VALKEY_CLUSTER_VICTIM_ID")) else {
+        return;
+    };
+    let _serial = serial();
+    run(|handle, timer| async move {
+        for how in ["stop", "pause"] {
+            let servers = nodes(&handle, &timer, &ports).await;
+            let (low, high) = slots_served(&servers[1]).await;
+            let on_victim = |name: &String| (low..=high).contains(&slot_of(&set_key(name)));
+            let all_names = || (0..).map(|n| format!("n{n}"));
+            let victim: Vec<String> = all_names().filter(|n| on_victim(n)).take(2).collect();
+            let healthy: Vec<String> = all_names().filter(|n| !on_victim(n)).take(4).collect();
+            let mut defs = String::from("segments:\n");
+            for name in victim.iter().chain(&healthy) {
+                for server in &servers {
+                    server.cli(&["SADD", &set_key(name), "alice"]).await;
+                }
+                writeln!(
+                    defs,
+                    "  - {{name: {name}, connection: v, mode: lookup, onError: unknown, lru: {{enabled: false}}}}"
+                )
+                .unwrap();
+            }
+            let mut stores = Vec::new();
+            for atomic in [", atomic: true", ", atomic: false"] {
+                let options = GlideOptions {
+                    cluster: true,
+                    ..GlideOptions::default()
+                };
+                let store = connect(&handle, &timer, &ports, atomic, &options).await;
+                stores.push((atomic, segments(&timer, &store, &defs), store));
+            }
+            let away = if how == "stop" {
+                Away::stop(&id)
+            } else {
+                Away::pause(&id)
+            };
+            let all: Vec<(&str, &str)> = victim
+                .iter()
+                .chain(&healthy)
+                .map(|n| (n.as_str(), "alice"))
+                .collect();
+            for (atomic, segments, _) in &stores {
+                for round in 0..3 {
+                    let got = segments.prefetch_traced(&all, &Trace::off()).await;
+                    for (segment, id) in &all {
+                        let subject = Value::String((*id).to_owned());
+                        let want = if victim.iter().any(|n| n == segment) {
+                            (SegmentState::Unknown, true)
+                        } else {
+                            (SegmentState::Member, false)
+                        };
+                        let answer = got.answer(segment, Some(&subject));
+                        assert_eq!(
+                            (
+                                got.state(segment, Some(&subject)),
+                                answer.status == SegmentStatus::StoreError
+                            ),
+                            want,
+                            "{how}{atomic}: round {round}: {segment}"
+                        );
+                    }
+                }
+            }
+            drop(away);
+            up_again(&handle, &timer, ports[1]).await;
+            for (_, _, store) in stores {
+                store.close().await;
+            }
+        }
+    });
+}
+
+#[test]
+fn one_segment_answers_an_error_on_a_real_server() {
+    const YAML: &str = "segments:
+  - {name: s, connection: v, mode: lookup}
+  - {name: w, connection: v, mode: lookup, onError: unknown}
+";
+    let Some(ports) = ports(ADDRESS) else { return };
+    let _serial = serial();
+    run(|handle, timer| async move {
+        for atomic in ["", ", atomic: false"] {
+            let server = Server::fresh(&handle, &timer, ports[0]).await;
+            server.cli(&["SADD", &set_key("s"), "alice"]).await;
+            server.cli(&["SET", &set_key("w"), "x"]).await;
+            let store = server.store(atomic, &GlideOptions::default()).await;
+            let segments = segments(&timer, &store, YAML);
+            let got = segments
+                .prefetch_traced(
+                    &[("s", "alice"), ("w", "alice"), ("w", "zed")],
+                    &Trace::off(),
+                )
+                .await;
+            for (name, id, want) in [
+                ("s", "alice", (SegmentState::Member, false)),
+                ("w", "alice", (SegmentState::Unknown, true)),
+                ("w", "zed", (SegmentState::Unknown, true)),
+            ] {
+                let subject = Value::String(id.to_owned());
+                let answer = got.answer(name, Some(&subject));
+                assert_eq!(
+                    (
+                        got.state(name, Some(&subject)),
+                        answer.status == SegmentStatus::StoreError
+                    ),
+                    want,
+                    "{name} {id}{atomic}"
+                );
+            }
+            store.close().await;
+        }
+    });
+}
+
+#[test]
+fn the_key_check_and_exec_refused_by_a_real_server() {
+    const YAML: &str = "segments:
+  - {name: gone, connection: v, mode: lookup, missingKey: unknown, onError: unknown}
+";
+    let Some(ports) = ports(ADDRESS) else { return };
+    let _serial = serial();
+    run(|handle, timer| async move {
+        let server = Server::fresh(&handle, &timer, ports[0]).await;
+        server.cli(&["SADD", &set_key("gone"), "alice"]).await;
+        server.cli(&["ACL", "SETUSER", "default", "-exists"]).await;
+        let store = server
+            .store(", atomic: false", &GlideOptions::default())
+            .await;
+        let checked = segments(&timer, &store, YAML);
+        let got = checked
+            .prefetch_traced(&[("gone", "alice"), ("gone", "zed")], &Trace::off())
+            .await;
+        for (id, want) in [
+            ("alice", (SegmentState::Member, false)),
+            ("zed", (SegmentState::Unknown, true)),
+        ] {
+            let subject = Value::String(id.to_owned());
+            let answer = got.answer("gone", Some(&subject));
+            assert_eq!(
+                (
+                    got.state("gone", Some(&subject)),
+                    answer.status == SegmentStatus::StoreError
+                ),
+                want,
+                "{id}"
+            );
+        }
+        store.close().await;
+
+        server.reset().await;
+        server.cli(&["SADD", &set_key("s"), "alice"]).await;
+        server.cli(&["ACL", "SETUSER", "default", "-exec"]).await;
+        let store = server.store("", &GlideOptions::default()).await;
+        let plain = segments(&timer, &store, DEFS);
+        assert_eq!(
+            state(&plain, "s", "alice").await,
+            (SegmentState::Member, false)
+        );
+        assert!(!store.transaction_enabled());
+        store.close().await;
+    });
+}
+
+#[test]
+fn the_start_check_sends_the_metadata_read_and_follows_when_it_is_allowed() {
+    let Some(ports) = ports(ADDRESS) else { return };
+    let _serial = serial();
+    run(|handle, timer| async move {
+        let server = Server::fresh(&handle, &timer, ports[0]).await;
+        server.cli(&["SADD", &set_key("a"), "alice"]).await;
+        announce(&server, "a", "1").await;
+        let store = server.store("", &GlideOptions::default()).await;
+        let segments = segments(&timer, &store, META_DEFS);
+        segments.declare_uses();
+        let before = server.calls("hmget").await;
+        assert_eq!(store.probe().await, Check::Passed);
+        assert_eq!(server.calls("hmget").await - before, 1);
+        assert_eq!(segments.follow_meta().await, 0);
+        assert_eq!(segments.stats().meta_reads, 1);
+        assert!(segments.meta_of("a").is_some());
+        store.close().await;
+    });
+}
+
+/// The rows of the port `Store` (semaffore `testhelpers::conformance::store`).
+#[test]
+fn the_valkey_store_passes_the_store_rows() {
+    let Some(ports) = ports(ADDRESS) else { return };
+    let _serial = serial();
+    run(|handle, timer| async move {
+        let server = Server::fresh(&handle, &timer, ports[0]).await;
+        let (set, plain, version, missing) = (
+            "conformance:set",
+            "conformance:key",
+            "conformance:version",
+            "conformance:missing",
+        );
+        server.cli(&["SADD", set, "ann", "bob"]).await;
+        server.cli(&["SET", plain, "1"]).await;
+        server.cli(&["SET", version, "7"]).await;
+        let store = server.store("", &GlideOptions::default()).await;
+        let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
+        let exists = |key: &str| Command::Exists {
+            key: key.to_owned(),
+        };
+        let commands = [
+            Command::Members {
+                key: set.to_owned(),
+                ids: ids(&["ann", "zed", "bob"]),
+            },
+            exists(set),
+            exists(missing),
+            Command::Members {
+                key: missing.to_owned(),
+                ids: ids(&["ann"]),
+            },
+            exists(plain),
+        ];
+        assert_eq!(
+            store.round_trip(&commands).await,
+            Ok(vec![
+                Ok(Reply::Flags(vec![true, false, true])),
+                Ok(Reply::Exists(true)),
+                Ok(Reply::Exists(false)),
+                Ok(Reply::Flags(vec![false])),
+                Ok(Reply::Exists(true)),
+            ])
+        );
+        let members = store.members(set).await.unwrap().unwrap();
+        assert_eq!(
+            members.into_iter().collect::<BTreeSet<_>>(),
+            BTreeSet::from(["ann".to_owned(), "bob".to_owned()])
+        );
+        assert_eq!(store.members(missing).await, Ok(None));
+        let size = store.size(set).await;
+        assert!(matches!(size, Ok(None | Some(2))), "size: {size:?}");
+        let size = store.size(missing).await;
+        assert!(matches!(size, Ok(None | Some(0))), "size: {size:?}");
+        let value = store.version(version).await;
+        assert!(matches!(value, Ok(Some(_))), "{value:?}");
+        assert_eq!(store.version(version).await, value);
+        assert_eq!(store.version(missing).await, Ok(None));
+        let keys = [version.to_owned(), missing.to_owned()];
+        let watched = store.watch(&keys, &[missing.to_owned()]).await;
+        assert_eq!(
+            watched.map(|read| (read.versions, read.meta)),
+            Ok((vec![value, Ok(None)], vec![MetaRead::Absent]))
+        );
+        store.close().await;
     });
 }

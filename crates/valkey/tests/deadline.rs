@@ -37,8 +37,9 @@ async fn takes_exactly(handle: &Handle, clock: &ManualTimer, store: &Arc<ValkeyS
     let before = clock.sleepers();
     let asked = Arc::clone(store);
     let task = handle.spawn(async move { asked.round_trip(&members("k")).await });
+    // the call arms two timers; the dial behind it may arm one of its own at any time
     until("the call waits", || {
-        clock.sleepers() > before || task.is_finished()
+        clock.sleepers() >= before + 2 || task.is_finished()
     })
     .await;
     clock.advance(LIMIT - Duration::from_millis(1));

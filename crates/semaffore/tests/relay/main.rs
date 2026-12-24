@@ -15,3 +15,4 @@ mod reload;
 mod rig;
 #[path = "../common/seg_store.rs"]
 mod seg_store;
+mod segments;

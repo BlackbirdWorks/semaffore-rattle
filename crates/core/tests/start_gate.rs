@@ -73,8 +73,9 @@ struct Case {
     then: Then,
     /// The start fails with this class.
     fails: Option<Class>,
-    /// The probes still say that the relay waits for its connections once the gate has ended.
-    waiting: bool,
+    /// The probes still say that the relay waits for its connections once the gate has ended; unsaid after a stop,
+    /// where the passes and the wait end in either order.
+    waiting: Option<bool>,
     waits: &'static [Duration],
     lines: &'static [&'static str],
 }
@@ -87,7 +88,7 @@ fn the_start_waits_for_each_connection_and_fails_at_the_first_that_does_not_pass
             tries: &[Check::Passed],
             then: Then::Nothing,
             fails: None,
-            waiting: false,
+            waiting: Some(false),
             waits: &[LIMIT],
             lines: &["connection check passed", "connections checked"],
         },
@@ -96,7 +97,7 @@ fn the_start_waits_for_each_connection_and_fails_at_the_first_that_does_not_pass
             tries: &[Check::Failed(Class::Refused, ""), Check::Passed],
             then: Then::Tick,
             fails: None,
-            waiting: false,
+            waiting: Some(false),
             waits: &[LIMIT, CHECK_RETRY_EVERY],
             lines: &["connection check passed", "connections checked"],
         },
@@ -105,7 +106,7 @@ fn the_start_waits_for_each_connection_and_fails_at_the_first_that_does_not_pass
             tries: &[Check::Failed(Class::Auth, "")],
             then: Then::Nothing,
             fails: Some(Class::Auth),
-            waiting: true,
+            waiting: Some(true),
             waits: &[LIMIT],
             lines: &[
                 "connection check failed",
@@ -118,7 +119,7 @@ fn the_start_waits_for_each_connection_and_fails_at_the_first_that_does_not_pass
             tries: &[],
             then: Then::Tick,
             fails: Some(Class::Timeout),
-            waiting: true,
+            waiting: Some(true),
             waits: &[LIMIT],
             lines: &["connection check failed", "error=timeout"],
         },
@@ -127,7 +128,7 @@ fn the_start_waits_for_each_connection_and_fails_at_the_first_that_does_not_pass
             tries: &[],
             then: Then::Stop,
             fails: None,
-            waiting: true,
+            waiting: None,
             waits: &[LIMIT],
             lines: &[],
         },
@@ -204,8 +205,10 @@ fn the_start_waits_for_each_connection_and_fails_at_the_first_that_does_not_pass
                 })
             });
             assert_eq!(answer, want, "{}", case.name);
-            assert_eq!(status.is_waiting(), case.waiting, "{}", case.name);
-            if !case.waiting {
+            if let Some(waiting) = case.waiting {
+                assert_eq!(status.is_waiting(), waiting, "{}", case.name);
+            }
+            if case.waiting == Some(false) {
                 assert_eq!(
                     status.readiness(),
                     Readiness::Ready("empty"),

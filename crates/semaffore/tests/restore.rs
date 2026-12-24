@@ -16,6 +16,8 @@
 mod common;
 #[path = "common/seg_store.rs"]
 mod seg_store;
+#[path = "common/waiter.rs"]
+mod waiter;
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -35,7 +37,8 @@ use sr_core::state::{Readiness, Registry, SegmentsHandle, Status};
 use sr_core::supervisor::{run_lanes, Schedule};
 use sr_file::StateDir;
 use sr_log::Logger;
-use sr_rt::{watch, Handle, JoinHandle, ManualTimer, Semaphore, ThreadTimer};
+use sr_rt::{watch, Handle, JoinHandle, ManualTimer};
+use waiter::{within_bound, ManualWaiter};
 
 const FLAG: &str = "f:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
 
@@ -43,33 +46,9 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Wait for `future`, at most [`BOUND`]: a guard against a hang, never a pause.
+/// Wait for `future`, at most [`BOUND`].
 async fn within<F: Future>(future: F) -> Option<F::Output> {
-    let timer = ThreadTimer::new().unwrap();
-    sr_rt::timeout(&timer, BOUND, future).await.ok()
-}
-
-/// A waiter that resolves only when the test lets it.
-struct ManualWaiter(Semaphore);
-
-impl ManualWaiter {
-    fn new() -> Self {
-        Self(Semaphore::new(0))
-    }
-
-    fn tick(&self) {
-        self.0.add_permits(1);
-    }
-}
-
-impl Waiter for ManualWaiter {
-    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            if let Ok(permit) = self.0.acquire().await {
-                permit.forget();
-            }
-        })
-    }
+    within_bound(BOUND, future).await
 }
 
 struct StillTicker;

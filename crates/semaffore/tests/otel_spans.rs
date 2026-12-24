@@ -11,6 +11,8 @@
 
 #[path = "common/mod.rs"]
 mod common;
+#[path = "common/manual.rs"]
+mod manual;
 #[allow(dead_code)]
 #[path = "relay/rig.rs"]
 mod rig;
@@ -19,22 +21,29 @@ mod seg_store;
 
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sr_config::SegmentsDocument;
 use sr_core::loader::Loader;
-use sr_core::poll::{TimerWaiter, Waiter};
+use sr_core::poll::{
+    run_meta_watch, run_refreshable, MetaWatch, PollSettings, Polling, Spread, TimerWaiter, Waiter,
+};
+use sr_core::ratelimit::{self, Monotonic};
+use sr_core::refresh::{BoundedCheck, ConfigCheck, Places};
 use sr_core::segments::{
-    meta_key, CallBound, Command, ConnStates, Due, MetaRead, PassLines, Reply, SegmentSetup,
-    Segments, Store, StoreError, Ticker,
+    meta_key, CallBound, Command, ConnStates, Due, InitError, MetaRead, PassLines, Reply,
+    SegmentSetup, Segments, Store, StoreError, Ticker,
 };
 use sr_core::source::{Object, ObjectInfo, Source, SourceError};
-use sr_core::state::{Registry, Status as Readiness};
+use sr_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status as Readiness};
+use sr_core::supervisor::{run_lanes, Schedule};
 
 use sr_config::Sampler;
 use sr_core::source::BoxFuture;
-use sr_core::trace::{Component, SharedTracer, SpanEnd};
+use sr_core::trace::{Component, SharedTracer, SpanEnd, SpanLink};
+use sr_eval::Queries;
 use sr_http::server::router;
 use sr_http::service::{Body, BodyError, Head, Request, Service as _, Version};
 use sr_http::traced::Traced;
@@ -42,9 +51,10 @@ use sr_log::Logger;
 use sr_otel::{Env, InMemorySpanExporter, OtelTracer, Settings, SpanData, Variables};
 use sr_otlp::common::Value;
 use sr_otlp::trace::{SpanKind, Status};
-use sr_rt::{oneshot, race2, Handle, ManualTimer};
+use sr_rt::{join2, oneshot, race2, watch, Handle, JoinHandle, ManualTimer};
 
 use common::{exchange, free_port, parts, run, tracer_env, wiring, TempDir};
+use manual::{asked_places, became, pass_place, ManualTicker, ManualWaiter};
 use rig::{decode, prepare, standard_files, Served, TENANT};
 use seg_store::MemoryStore;
 
@@ -659,7 +669,7 @@ fn all_attributes(span: &SpanData) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn assert_segment_span(span: &SpanData, want_name: &str) {
+fn assert_segment_span(span: &SpanData, want_name: &str, want_error: bool) {
     let want: BTreeMap<String, String> = [
         ("semaphore.work", "background"),
         ("semaphore.component", "segments"),
@@ -673,9 +683,15 @@ fn assert_segment_span(span: &SpanData, want_name: &str) {
     assert!(span.parent.is_none());
     assert_eq!(span.scope, "semaphore");
     assert_eq!(all_attributes(span), want, "{want_name}");
-    assert_eq!(span.status, Status::Unset, "{want_name}");
+    let status = if want_error {
+        Status::Error("segment store refresh failed".to_owned())
+    } else {
+        Status::Unset
+    };
+    assert_eq!(span.status, status, "{want_name}");
     let rendered = format!("{span:?}");
     assert!(!rendered.contains("secret-seg"), "{want_name}");
+    assert!(!rendered.contains("alice-member-id"), "{want_name}");
 }
 
 /// Port of Go `TestRunVersions_BackgroundSpans_CutIsNoError`: dropping an in-flight segment refresh ends without error.
@@ -692,7 +708,7 @@ fn segment_background_span_cut_by_shutdown_is_no_error() {
         assert_eq!(cut, None);
         let spans = exporter.finished_spans();
         assert_eq!(spans.len(), 1);
-        assert_segment_span(&spans[0], "segments snapshot refresh");
+        assert_segment_span(&spans[0], "segments snapshot refresh", false);
     });
 }
 
@@ -713,7 +729,7 @@ fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off() {
         assert_eq!(watch_pass(&segments, &tracer).await, 0);
         let spans = exporter.finished_spans();
         assert_eq!(spans.len(), 1);
-        assert_segment_span(&spans[0], "segments version check");
+        assert_segment_span(&spans[0], "segments version check", false);
     });
 }
 
@@ -842,5 +858,433 @@ fn a_pass_that_is_cut_has_the_cancelled_result() {
             all_attributes(&spans[0])["semaphore.flagsource.result"],
             "cancelled"
         );
+    });
+}
+
+/// One tick of the watcher of `audiences` over `registry`, and the pass it starts.
+async fn run_one_meta_pass(handle: &Handle, registry: Arc<Registry>, tracer: SharedTracer) {
+    let waiter = ManualWaiter::new();
+    let ended = Arc::new(AtomicUsize::new(0));
+    let hook = {
+        let ended = Arc::clone(&ended);
+        Arc::new(move |begins: bool| {
+            if !begins {
+                ended.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+    };
+    let (stop, stopped) = watch::channel(false);
+    let task = handle.spawn({
+        let waiter = Arc::clone(&waiter);
+        async move {
+            run_meta_watch(
+                MetaWatch {
+                    connection: "audiences".to_owned(),
+                    registry,
+                    on_pass: hook,
+                    tracer: Some(tracer),
+                },
+                waiter.as_ref(),
+                |_| Duration::ZERO,
+                stopped,
+            )
+            .await;
+        }
+    });
+    assert!(became(|| waiter.waits() >= 1).await);
+    waiter.tick();
+    // the next wait is asked before the pass of this tick starts, so wait for the end of the pass itself
+    assert!(became(|| ended.load(Ordering::SeqCst) >= 1).await);
+    let _ = stop.send(true);
+    assert!(task.await.is_ok());
+}
+
+async fn refresh_held(segments: &Segments, tracer: &SharedTracer) -> usize {
+    let failed = segments.refresh_held_by_connection(Some(tracer)).await;
+    failed.into_iter().map(|(_, failed)| failed).sum()
+}
+
+/// Port of Go `TestRunVersions_BackgroundSpans`: snapshot refresh, lookup version check, and held-set refresh each emit
+/// a root span with exact attributes, no segment name or member ID, and error status only on store failure.
+#[test]
+fn segment_background_spans_are_roots_with_connection_attribute() {
+    run(|handle| async move {
+        let (tracer, exporter) = recording(&handle);
+        let store = Arc::new(MemoryStore::default());
+        store.put_version("ver-snap", "1");
+        store.put_version("ver-look", "1");
+        store.put_set("semaphore:segment:{secret-seg}", &["alice-member-id"]);
+        let clock = Arc::new(ManualTicker::default());
+        let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
+        let setup = SegmentSetup {
+            states: ConnStates::default(),
+            call: CallBound::new(None, never()),
+            stores: BTreeMap::from([("audiences".to_owned(), shared)]),
+            prefixes: BTreeMap::new(),
+            clock: Arc::<ManualTicker>::clone(&clock),
+            lru: None,
+            max_id: 0,
+        };
+        let text = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  \
+            - {name: secret-seg, connection: audiences, mode: snapshot, version: {key: ver-snap, interval: 1s}}\n  \
+            - {name: secret-look, connection: audiences, mode: lookup, lru: {hold: true, maxEntries: 100, ttl: 10s, negativeTtl: 10s}, version: {key: ver-look, interval: 1s}}\n";
+        let segments = Arc::new(setup.build(&SegmentsDocument::from_yaml(text).unwrap().segments));
+        let set = FlagSetState::new(
+            "set0".to_owned(),
+            Vec::new(),
+            (BTreeMap::new(), Queries::default()),
+            "v".to_owned(),
+            Arc::new(AtomicU64::new(0)),
+        )
+        .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(&segments))));
+        let registry = Arc::new(Registry::new());
+        registry.store(Snapshot::new(vec![set]));
+
+        run_one_meta_pass(&handle, registry, Arc::clone(&tracer)).await;
+        assert_eq!(refresh_held(&segments, &tracer).await, 0);
+
+        store.set_down(true);
+        assert!(watch_pass(&segments, &tracer).await > 0);
+        clock.advance(Duration::from_secs(20));
+        assert!(refresh_held(&segments, &tracer).await > 0);
+
+        let spans = exporter.finished_spans();
+        for name in [
+            "segments snapshot refresh",
+            "segments version check",
+            "segments hold refresh",
+        ] {
+            let named: Vec<&SpanData> = spans.iter().filter(|span| span.name == name).collect();
+            assert_eq!(named.len(), 2, "{name}");
+            assert_segment_span(named[0], name, false);
+            assert_segment_span(named[1], name, true);
+        }
+    });
+}
+
+/// A source whose listing never answers, under the loader of one flag set.
+async fn hanging_loader(
+    handle: &Handle,
+    dir: &TempDir,
+) -> (Loader, Arc<InMemorySpanExporter>, oneshot::Receiver<()>) {
+    let (asked, told) = oneshot::channel();
+    let source: Arc<dyn Source> = Arc::new(Hanging(Mutex::new(Some(asked))));
+    let (loader, exporter) = one_set_loader(handle, dir, Some(source)).await;
+    (loader, exporter, told)
+}
+
+/// Semaphore `lane.endPass` of a pass abandoned at its bound (`lane.readPass`): the result is `failed`, an error.
+#[test]
+fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
+    run(|handle| async move {
+        let dir = TempDir::new();
+        let (loader, exporter, told) = hanging_loader(&handle, &dir).await;
+        let (schedule, bound) = (ManualWaiter::new(), ManualWaiter::new());
+        let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) =
+            (schedule, Arc::<ManualWaiter>::clone(&bound));
+        let (stop, stopped) = watch::channel(false);
+        let lanes = handle.spawn(run_lanes(
+            loader,
+            Schedule {
+                settings: PollSettings::default(),
+                waits,
+                spread: Spread::new(1),
+                timer: wiring(&handle).timer,
+            },
+            stopped,
+            None,
+            None,
+        ));
+        assert!(told.await.is_ok());
+        bound.tick();
+        assert!(became(|| !polls(&exporter).is_empty()).await);
+        let poll = &polls(&exporter)[0];
+        assert_eq!(poll.status, Status::Error("failed".to_owned()));
+        assert_eq!(
+            all_attributes(poll)["semaphore.flagsource.result"],
+            "failed"
+        );
+        let _ = stop.send(true);
+        bound.tick();
+        assert!(lanes.await.is_ok());
+    });
+}
+
+fn check_statuses(exporter: &InMemorySpanExporter) -> Vec<Status> {
+    spans_named(exporter, "configsync check")
+        .into_iter()
+        .map(|span| span.status)
+        .collect()
+}
+
+fn spans_named(exporter: &InMemorySpanExporter, name: &str) -> Vec<SpanData> {
+    let mut spans = exporter.finished_spans();
+    spans.retain(|span| span.name == name);
+    spans
+}
+
+/// A request that goes away (its client closed the connection) is not the bound of the check: semaphore runs the check
+/// apart from its requests, so their leaving is no failure of it.
+#[test]
+fn a_check_whose_request_goes_away_is_not_a_failed_span() {
+    run(|handle| async move {
+        let (tracer, exporter) = recording(&handle);
+        let clock: Arc<dyn ratelimit::Elapsed> = Arc::new(Monotonic::start());
+        let waiter: Arc<dyn Waiter> = ManualWaiter::new();
+        let places = Arc::new(Places::new(&handle, 1, Duration::ZERO, &clock, &waiter));
+        let check = Arc::new(
+            BoundedCheck::new(
+                Arc::clone(&places),
+                Duration::from_secs(2),
+                (Arc::clone(&waiter), waiter),
+                clock,
+                Duration::from_secs(3600),
+            )
+            .with_tracer(Some(tracer)),
+        );
+        let request = handle.spawn({
+            let check = Arc::clone(&check);
+            async move { check.check_now("a", &["a".to_owned()]).await }
+        });
+        // the pass is asked after the span of the check started
+        assert!(became(|| asked_places(&places).contains(&0)).await);
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+
+        assert_eq!(check_statuses(&exporter), [], "the check goes on");
+        pass_place(&places, 0);
+        assert!(became(|| !check_statuses(&exporter).is_empty()).await);
+        assert_eq!(check_statuses(&exporter), [Status::Unset]);
+        check.stop().await;
+    });
+}
+
+/// Semaphore `segBinding.probe`: the check of the store is background work of its own, until it passes.
+#[test]
+fn the_store_check_has_a_root_span_until_it_passes() {
+    run(|handle| async move {
+        let (tracer, exporter) = recording(&handle);
+        let store = Arc::new(MemoryStore::default());
+        // not connected, then refused, then passed
+        store.script_init([
+            None,
+            Some(Err(InitError::Transaction("refused"))),
+            Some(Ok(())),
+        ]);
+        let segments = segments_of(
+            "{name: secret-seg, connection: audiences, mode: lookup}",
+            store,
+            never(),
+        );
+        for _ in 0..4 {
+            let checks = segments.checks_of("audiences");
+            let _ = segments.ask_store("audiences", checks, Some(&tracer)).await;
+        }
+        let spans = exporter.finished_spans();
+        assert_eq!(spans.len(), 3, "a check that passed is not run again");
+        // semaphore `lazyBinding.Init`: a store that is not connected is a failed check
+        assert_segment_span(&spans[0], "segments store check", true);
+        assert_segment_span(&spans[1], "segments store check", true);
+        assert_segment_span(&spans[2], "segments store check", false);
+    });
+}
+
+/// Semaphore `Gate.check`: one span for each round, failed when the check reaches its own bound, whether or not a
+/// request still waits for it.
+#[test]
+fn a_check_that_is_cut_is_one_failed_span() {
+    run(|handle| async move {
+        let (tracer, exporter) = recording(&handle);
+        let clock: Arc<dyn ratelimit::Elapsed> = Arc::new(Monotonic::start());
+        let places_wait: Arc<dyn Waiter> = ManualWaiter::new();
+        // no lane runs the place, so a check never ends by itself
+        let places = Arc::new(Places::new(
+            &handle,
+            1,
+            Duration::ZERO,
+            &clock,
+            &places_wait,
+        ));
+        let bound = ManualWaiter::new();
+        let slot: Arc<dyn Waiter> = ManualWaiter::new();
+        let check = BoundedCheck::new(
+            places,
+            Duration::from_secs(2),
+            (Arc::<ManualWaiter>::clone(&bound), slot),
+            clock,
+            Duration::from_secs(3600),
+        )
+        .with_tracer(Some(tracer));
+        let names = ["a".to_owned()];
+        let (ok, ()) = join2(check.check_now("a", &names), async {
+            // the bound of the request and the one of the check
+            assert!(became(|| bound.waits() >= 2).await);
+            bound.tick();
+            bound.tick();
+        })
+        .await;
+        assert!(!ok);
+        assert!(became(|| !check_statuses(&exporter).is_empty()).await);
+        assert_eq!(
+            check_statuses(&exporter),
+            [Status::Error("check failed".to_owned())]
+        );
+        check.stop().await;
+    });
+}
+
+/// The passes of one flag set, with the places a check asks through, until the stop.
+struct Refreshable {
+    places: Arc<Places>,
+    waiter: Arc<ManualWaiter>,
+    exporter: Arc<InMemorySpanExporter>,
+    tracer: SharedTracer,
+    clock: Arc<dyn ratelimit::Elapsed>,
+    stop: watch::Sender<bool>,
+    task: JoinHandle<()>,
+}
+
+impl Refreshable {
+    async fn start(
+        handle: &Handle,
+        dir: &TempDir,
+        interval: Duration,
+        turns: Arc<dyn Waiter>,
+    ) -> Self {
+        let (loader, exporter) = one_set_loader(handle, dir, None).await;
+        let tracer: SharedTracer = Arc::new(OtelTracer::with_simple_exporter(
+            &settings(false, &[]),
+            &tracer_env(handle),
+            Arc::<InMemorySpanExporter>::clone(&exporter),
+        ));
+        let loader = loader.with_tracer(Arc::clone(&tracer));
+        let clock: Arc<dyn ratelimit::Elapsed> = Arc::new(Monotonic::start());
+        let places = Arc::new(Places::new(
+            handle,
+            loader.places(),
+            interval,
+            &clock,
+            &turns,
+        ));
+        let loader = loader.with_place_map(places.map());
+        let waiter = ManualWaiter::new();
+        let (stop, stopped) = watch::channel(false);
+        let task = handle.spawn(run_refreshable(
+            Polling {
+                loader,
+                settings: PollSettings::default(),
+                waiter: Arc::<ManualWaiter>::clone(&waiter),
+                spread: Spread::new(1),
+                stop: stopped,
+                timer: wiring(handle).timer,
+            },
+            Some(Arc::clone(&places)),
+        ));
+        Self {
+            places,
+            waiter,
+            exporter,
+            tracer,
+            clock,
+            stop,
+            task,
+        }
+    }
+
+    fn check(&self) -> Arc<BoundedCheck> {
+        let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (ManualWaiter::new(), ManualWaiter::new());
+        Arc::new(
+            BoundedCheck::new(
+                Arc::clone(&self.places),
+                common::BOUND,
+                waits,
+                Arc::clone(&self.clock),
+                Duration::ZERO,
+            )
+            .with_tracer(Some(Arc::clone(&self.tracer))),
+        )
+    }
+
+    async fn polled(&self, count: usize) -> bool {
+        became(|| polls(&self.exporter).len() >= count).await
+    }
+
+    async fn stop(self) {
+        let _ = self.stop.send(true);
+        assert!(self.task.await.is_ok());
+    }
+}
+
+/// The span ids each span links to.
+fn linked(span: &SpanData) -> Vec<[u8; 8]> {
+    span.links
+        .iter()
+        .map(|link| link.span_id().bytes())
+        .collect()
+}
+
+/// Semaphore `configsync.Gate.check` and `lane.wakeFor`: the check that a request asks for is a root span linked to the
+/// request, and the pass it asks for is a root span linked to the check.
+#[test]
+fn a_check_links_its_request_and_the_pass_links_the_check() {
+    run(|handle| async move {
+        let dir = TempDir::new();
+        let turns: Arc<dyn Waiter> = ManualWaiter::new();
+        let relay = Refreshable::start(&handle, &dir, Duration::ZERO, turns).await;
+        // the first pass ran and its lane waits for the next one
+        assert!(became(|| relay.waiter.waits() >= 1).await);
+        assert!(relay.polled(1).await);
+        let check = relay.check();
+        let request = SpanLink::new([1; 16], [2; 8], 1).unwrap();
+        let before = polls(&relay.exporter).len();
+        assert!(check.check_for("a", &["a".to_owned()], Some(request)).await);
+        assert!(relay.polled(before + 1).await);
+        check.stop().await;
+        let checks = spans_named(&relay.exporter, "configsync check");
+        let polls = polls(&relay.exporter);
+        relay.stop().await;
+
+        assert_eq!(checks.len(), 1);
+        assert!(checks[0].parent.is_none());
+        assert_eq!(checks[0].status, Status::Unset);
+        assert_eq!(linked(&checks[0]), [[2; 8]]);
+        assert_eq!(
+            linked(polls.last().unwrap()),
+            [checks[0].context.span_id().bytes()]
+        );
+    });
+}
+
+/// Semaphore `source.askPlace`: the check is kept with the ask, so a scheduled pass that begins while the check waits
+/// for the end of the place's interval links nothing, and the pass the check asks for links it.
+#[test]
+fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_turn() {
+    run(|handle| async move {
+        let dir = TempDir::new();
+        let turns = ManualWaiter::new();
+        let places_wait: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&turns);
+        let hour = Duration::from_secs(3600);
+        let relay = Refreshable::start(&handle, &dir, hour, places_wait).await;
+        assert!(relay.polled(1).await);
+        let check = relay.check();
+        let request = SpanLink::new([1; 16], [2; 8], 1).unwrap();
+        // the first check finds the place free and starts its interval
+        assert!(check.check_for("a", &["a".to_owned()], Some(request)).await);
+        assert!(relay.polled(2).await);
+        let second = handle.spawn({
+            let check = Arc::clone(&check);
+            async move { check.check_for("a", &["a".to_owned()], Some(request)).await }
+        });
+        assert!(became(|| turns.waits() >= 1).await);
+        relay.waiter.tick();
+        assert!(relay.polled(3).await);
+        turns.tick();
+        assert_eq!(second.await, Ok(true));
+        assert!(relay.polled(4).await);
+        check.stop().await;
+        let checks = spans_named(&relay.exporter, "configsync check");
+        let got: Vec<Vec<[u8; 8]>> = polls(&relay.exporter).iter().skip(2).map(linked).collect();
+        relay.stop().await;
+        assert_eq!(got, [vec![], vec![checks[1].context.span_id().bytes()]]);
     });
 }

@@ -32,3 +32,4 @@ sr-crypto = { path = "../../lib/crypto" }
 sr-http1 = { path = "../../lib/http1" }
 sr-resp = { path = "../../lib/resp" }
 sr-sigv4 = { path = "../../lib/sigv4" }
+sr-tls-ffi = { path = "../../ffi/tls", features = ["test-support"] }

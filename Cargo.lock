@@ -487,6 +487,7 @@ dependencies = [
  "sr-sys",
  "sr-time",
  "sr-tls",
+ "sr-tls-ffi",
  "sr-valkey",
 ]
 

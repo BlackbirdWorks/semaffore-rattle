@@ -23,6 +23,11 @@ Semaphore is a derivative work of GO Feature Flag.
 Modifications made in this repository are Copyright (c) 2026 BlackbirdWorks and are
 released under the MIT License.
 
+The Valkey client's connection liveness, deadline and redial behaviour, in crates/valkey/src/client/connection.rs,
+crates/valkey/src/client/redial.rs and crates/valkey/src/store/mod.rs, follows valkey-go
+(github.com/valkey-io/valkey-go, v1.0.80, Apache License 2.0). The behaviour is re-implemented; no source is copied
+verbatim.
+
 Licence texts
 -------------
 

@@ -510,21 +510,24 @@ impl ValkeyStore {
     }
 
     /// Watches the lookup calls for a lost connection (semaphore `reviveAfter`): after two in a row that the store
-    /// did not answer, one task gives up the connection and sends the commands of the last one until the store answers
-    /// or the connect timeout ends, and counts the reconnect.
+    /// did not answer, one task gives up the connections of the unanswered commands of the last one and sends them
+    /// until the store answers or the connect timeout ends, and counts the reconnect.
     fn revive_after(
         &self,
         commands: &[Command],
         values: &Result<Vec<Result<Value, StoreError>>, StoreError>,
     ) {
-        let lost = match values {
-            Ok(replies) => replies
+        let silent: Vec<&Command> = match values {
+            Ok(replies) => commands
                 .iter()
-                .any(|reply| reply.as_ref().is_err_and(unanswered)),
-            Err(err) if unanswered(err) => true,
+                .zip(replies)
+                .filter(|(_, reply)| reply.as_ref().is_err_and(unanswered))
+                .map(|(command, _)| command)
+                .collect(),
+            Err(err) if unanswered(err) => commands.iter().collect(),
             Err(_) => return,
         };
-        if !lost {
+        if silent.is_empty() {
             self.revival.streak.store(0, Ordering::Relaxed);
             return;
         }
@@ -536,7 +539,8 @@ impl ValkeyStore {
             return;
         }
         let claim = Reviving(Arc::clone(&self.revival));
-        let batch = batch(&commands.iter().collect::<Vec<_>>(), false);
+        // only what went unanswered: the connections of the healthy nodes of a cluster are serving others
+        let batch = batch(&silent, false);
         let endpoint = Arc::clone(&self.endpoint);
         let waiter = Arc::clone(&self.waiter);
         let timer = Arc::clone(&self.timer);

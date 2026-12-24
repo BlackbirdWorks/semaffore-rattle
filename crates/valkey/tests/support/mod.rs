@@ -112,6 +112,15 @@ impl Fake {
         script: impl Fn(usize, &[String]) -> Act + Send + Sync + 'static,
     ) -> Self {
         let listener = TcpListener::bind(handle, "127.0.0.1:0".parse().unwrap(), 1024).unwrap();
+        Self::serve_on(handle, listener, tls, script)
+    }
+
+    fn serve_on(
+        handle: &Handle,
+        listener: TcpListener,
+        tls: Option<Arc<RustlsServer>>,
+        script: impl Fn(usize, &[String]) -> Act + Send + Sync + 'static,
+    ) -> Self {
         let address = listener.local_addr().unwrap();
         let log = Arc::new(Log::default());
         let script: Arc<Script> = Arc::new(script);
@@ -123,6 +132,21 @@ impl Fake {
             script,
         ));
         Self { address, log, task }
+    }
+
+    /// The same on a port the row chose, for a server that comes up later.
+    pub fn start_at(
+        handle: &Handle,
+        port: u16,
+        script: impl Fn(usize, &[String]) -> Act + Send + Sync + 'static,
+    ) -> Self {
+        let address = SocketAddr::from(([127, 0, 0, 1], port));
+        Self::serve_on(
+            handle,
+            TcpListener::bind(handle, address, 1024).unwrap(),
+            None,
+            script,
+        )
     }
 
     /// Closes the listener and every connection.
@@ -276,4 +300,73 @@ async fn serve(stream: Wire, number: usize, log: Arc<Log>, script: Arc<Script>) 
         }
     }
     *log.closed.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+}
+
+/// A TCP proxy that holds each connection it takes until the row lets one through, so that a slow server is the
+/// row's to time.
+pub struct Held {
+    pub address: SocketAddr,
+    gate: Arc<Semaphore>,
+    taken: Arc<Mutex<usize>>,
+    task: JoinHandle<()>,
+}
+
+impl Held {
+    pub fn start(handle: &Handle, target: SocketAddr) -> Self {
+        let listener = TcpListener::bind(handle, "127.0.0.1:0".parse().unwrap(), 1024).unwrap();
+        let address = listener.local_addr().unwrap();
+        let gate = Arc::new(Semaphore::new(0));
+        let taken = Arc::new(Mutex::new(0));
+        let (held, count, runtime) = (Arc::clone(&gate), Arc::clone(&taken), handle.clone());
+        let task = handle.spawn(async move {
+            let mut connections = JoinSet::new(&runtime);
+            while let Ok((client, _)) = listener.accept().await {
+                *count.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+                connections.spawn(forward(runtime.clone(), client, target, Arc::clone(&held)));
+            }
+        });
+        Self {
+            address,
+            gate,
+            taken,
+            task,
+        }
+    }
+
+    /// Lets the next held connection (or the one to come) through.
+    pub fn release(&self) {
+        self.gate.add_permits(1);
+    }
+
+    pub fn taken(&self) -> usize {
+        *self.taken.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub async fn stop(self) {
+        self.task.abort();
+        let _ = self.task.await;
+    }
+}
+
+async fn forward(handle: Handle, client: TcpStream, target: SocketAddr, gate: Arc<Semaphore>) {
+    let Ok(permit) = gate.acquire().await else {
+        return;
+    };
+    permit.forget();
+    let Ok(server) = TcpStream::connect(&handle, target).await else {
+        return;
+    };
+    sr_rt::race2(copy(&client, &server), copy(&server, &client)).await;
+}
+
+async fn copy(from: &TcpStream, to: &TcpStream) {
+    let mut buffer = vec![0_u8; 4096];
+    loop {
+        let Ok(length) = from.read(&mut buffer).await else {
+            return;
+        };
+        if length == 0 || to.write_all(&buffer[..length]).await.is_err() {
+            return;
+        }
+    }
 }

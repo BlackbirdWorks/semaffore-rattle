@@ -3,14 +3,17 @@
 
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
+mod seg_support;
 mod support;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use seg_support::MemoryStore;
 use sr_config::{ApiKey, Flags};
 use sr_core::ratelimit::{Limit, Monotonic};
 use sr_core::report::{LoadReport, RequestLimit, Tally};
+use sr_core::segments::{Store, Stores};
 use sr_core::state::{
     CacheState, FlagSetState, IgnoredReloads, Readiness, Registry, RejectedReloads, Snapshot,
     Status,
@@ -231,4 +234,19 @@ fn an_admin_key_wins_over_a_flag_set_key_and_is_told_once() {
     registry.set_admin_keys(Vec::new());
     assert!(registry.load().resolve("set-a").is_some());
     assert_eq!(status.collisions().disabled_admin_keys, 0);
+}
+
+#[test]
+fn the_segment_stores_that_info_asks_are_set_once() {
+    let status = Status::new();
+    assert!(status.segment_stores().is_none());
+    status.set_adapters(Stores::default(), None);
+    let named = Stores(BTreeMap::from([(
+        "later".to_owned(),
+        Arc::new(MemoryStore::new()) as Arc<dyn Store>,
+    )]));
+    status.set_adapters(named, None);
+    let held: Vec<&String> = status.segment_stores().unwrap().0.keys().collect();
+    assert!(held.is_empty(), "{held:?}");
+    assert!(status.exporter().is_none());
 }

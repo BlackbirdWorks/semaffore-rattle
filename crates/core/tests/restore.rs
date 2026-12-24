@@ -605,7 +605,7 @@ fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothing() {
         let waiter = Arc::new(ManualWaiter::new());
         let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
             Arc::<ManualWaiter>::clone(&waiter),
-            Arc::<ManualWaiter>::clone(&waiter),
+            Arc::new(ManualWaiter::new()),
         );
         let task = handle.spawn(run_lanes(
             loader,
@@ -657,6 +657,9 @@ fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothing() {
         for (number, step) in steps.iter().enumerate() {
             (step.change)(&files);
             if number > 0 {
+                // both lanes queue, else one of them takes both ticks
+                let queued = within(GUARD, waiter.parked(passes)).await;
+                assert!(queued.is_ok(), "{}: a lane does not wait", step.name);
                 waiter.tick();
                 waiter.tick();
             }
@@ -1442,7 +1445,7 @@ fn info_lists_the_files_of_what_is_served() {
             let waiter = Arc::new(ManualWaiter::new());
             let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
                 Arc::<ManualWaiter>::clone(&waiter),
-                Arc::<ManualWaiter>::clone(&waiter),
+                Arc::new(ManualWaiter::new()),
             );
             let task = handle.spawn(run_lanes(
                 loader,
@@ -1461,6 +1464,9 @@ fn info_lists_the_files_of_what_is_served() {
             for (passes, change) in [(2, false), (4, true)] {
                 if change {
                     (case.change)(&files);
+                    // both lanes queue, else one of them takes both ticks
+                    let queued = within(GUARD, waiter.parked(2)).await;
+                    assert!(queued.is_ok(), "{}: a lane does not wait", case.name);
                     waiter.tick();
                     waiter.tick();
                 }
@@ -1763,6 +1769,8 @@ fn a_restored_stand_in_does_not_make_an_unlistable_place_read_its_files() {
         let two = format!("{}{}", FLAG.replace("f:", "g:"), FLAG.replace("f:", "h:"));
         lock(&files.files).insert("g.yaml".to_owned(), two);
         // two ticks for each place: a tick may release a place that already passed in this round
+        let queued = within(GUARD, schedule.parked(2)).await;
+        assert!(queued.is_ok(), "a lane does not wait");
         for next in 3..=6 {
             schedule.tick();
             passed(&mut seen, next).await;
@@ -1887,6 +1895,8 @@ fn a_build_that_is_not_served_keeps_the_saved_copy_of_a_restored_flag_set() {
 
         lock(&files.down).push("p/");
         // a tick lets the lane of one place pass, the one that has waited longest: two rounds reach both
+        let queued = within(GUARD, schedule.parked(places)).await;
+        assert!(queued.is_ok(), "a lane does not wait");
         for _ in 0..places.saturating_mul(2) {
             let next = status.passes().saturating_add(1);
             schedule.tick();

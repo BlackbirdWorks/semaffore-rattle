@@ -2,8 +2,9 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
 use std::collections::{BTreeMap, VecDeque};
-use std::future::Future;
+use std::future::{poll_fn, Future};
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -187,6 +188,7 @@ impl UsageSink for MemoryUsageSink {
 pub struct ManualWaiter {
     permits: Semaphore,
     waits: AtomicU64,
+    parked: AtomicU64,
     delays: Mutex<Vec<Duration>>,
 }
 
@@ -195,6 +197,7 @@ impl ManualWaiter {
         Self {
             permits: Semaphore::new(0),
             waits: AtomicU64::new(0),
+            parked: AtomicU64::new(0),
             delays: Mutex::new(Vec::new()),
         }
     }
@@ -213,6 +216,14 @@ impl ManualWaiter {
     pub fn waits(&self) -> u64 {
         self.waits.load(Ordering::SeqCst)
     }
+
+    /// Until `count` waits have queued for a tick. Ticks are handed out in the order of the queue, so a tick that
+    /// follows goes to a task that is in it, never back to the one an earlier tick has just released.
+    pub async fn parked(&self, count: u64) {
+        while self.parked.load(Ordering::SeqCst) < count {
+            sr_rt::yield_now().await;
+        }
+    }
 }
 
 impl Waiter for ManualWaiter {
@@ -220,7 +231,18 @@ impl Waiter for ManualWaiter {
         lock(&self.delays).push(delay);
         self.waits.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
-            if let Ok(permit) = self.permits.acquire().await {
+            let mut acquire = pin!(self.permits.acquire());
+            let mut queued = false;
+            let acquired = poll_fn(|cx| {
+                let polled = acquire.as_mut().poll(cx);
+                if polled.is_pending() && !queued {
+                    queued = true;
+                    self.parked.fetch_add(1, Ordering::SeqCst);
+                }
+                polled
+            })
+            .await;
+            if let Ok(permit) = acquired {
                 permit.forget();
             }
         })

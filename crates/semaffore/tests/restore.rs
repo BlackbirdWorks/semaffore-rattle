@@ -1,0 +1,1910 @@
+//! What a restart does with the flag sets of the cache directory (semaphore `Consumer.Seed` and `Consumer.ghosts`),
+//! over a source double and a cache double. A run is one poll loop: it looks at every place once and stops.
+//!
+//! Not ported: the rows whose double panics to be caught (a panic aborts the process here):
+//! `a_first_pass_that_panics_keeps_the_restored_default_flag_set_in_the_copy`, `a_copy_that_panics_does_not_end_the_lanes`
+//! and `a_restore_that_panics_leaves_the_copy_as_it_is`. Where the original panics only so that no pass ends, a listing
+//! here never returns, and the row waits only until a listing was asked for.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+mod common;
+#[path = "common/seg_store.rs"]
+mod seg_store;
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use common::{run, TempDir, BOUND};
+use seg_store::MemoryStore;
+use sr_config::{ApiKey, Entry};
+use sr_core::cache::{Clock, SetRecord, SnapshotCache};
+use sr_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
+use sr_core::poll::{PollSettings, Spread, TimerWaiter, Waiter};
+use sr_core::segments::{CallBound, ConnStates, SegmentSetup, Store, Ticker};
+use sr_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
+use sr_core::state::{Readiness, Registry, SegmentsHandle, Status};
+use sr_core::supervisor::{run_lanes, Schedule};
+use sr_file::StateDir;
+use sr_log::Logger;
+use sr_rt::{watch, Handle, JoinHandle, ManualTimer, Semaphore, ThreadTimer};
+
+const FLAG: &str = "f:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Wait for `future`, at most [`BOUND`]: a guard against a hang, never a pause.
+async fn within<F: Future>(future: F) -> Option<F::Output> {
+    let timer = ThreadTimer::new().unwrap();
+    sr_rt::timeout(&timer, BOUND, future).await.ok()
+}
+
+/// A waiter that resolves only when the test lets it.
+struct ManualWaiter(Semaphore);
+
+impl ManualWaiter {
+    fn new() -> Self {
+        Self(Semaphore::new(0))
+    }
+
+    fn tick(&self) {
+        self.0.add_permits(1);
+    }
+}
+
+impl Waiter for ManualWaiter {
+    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if let Ok(permit) = self.0.acquire().await {
+                permit.forget();
+            }
+        })
+    }
+}
+
+struct StillTicker;
+
+impl Ticker for StillTicker {
+    fn elapsed(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+/// In `down`: the root itself is gone.
+const ROOT: &str = "/";
+
+/// In `down`: a listing never returns.
+const PANICS: &str = "panics";
+
+/// Makes the error of a read that fails.
+type Failure = fn() -> SourceError;
+
+/// Files by key; a prefix in `down` cannot be listed, a key in `fails` cannot be read.
+struct Bucket {
+    files: Mutex<BTreeMap<String, String>>,
+    down: Mutex<Vec<&'static str>>,
+    fails: Mutex<BTreeMap<&'static str, Failure>>,
+    /// The second set source is on a connection of its own that can never be listed and has nothing saved.
+    apart: AtomicBool,
+    /// The API keys that the bootstrap file gives the flag set `default`.
+    default_keys: Mutex<Vec<String>>,
+    /// Connections of a type that the loader cannot use, by name, with the type.
+    unusable: Mutex<BTreeMap<String, String>>,
+    /// The segments store of connection `v`; it counts its round trips.
+    store: Arc<MemoryStore>,
+    /// Files are given as UTF-16 behind their byte order mark.
+    utf16: AtomicBool,
+    /// The operator's `refusedHeaders` for span attributes.
+    refused: Mutex<Vec<String>>,
+    /// Listings wait while this is true.
+    held: watch::Sender<bool>,
+    /// The number of listings that were asked for.
+    listed: watch::Sender<usize>,
+    /// Where the registry of a run logs, when a row reads the lines.
+    log: Mutex<Option<Logger>>,
+}
+
+impl Default for Bucket {
+    fn default() -> Self {
+        Self {
+            files: Mutex::default(),
+            down: Mutex::default(),
+            fails: Mutex::default(),
+            apart: AtomicBool::default(),
+            default_keys: Mutex::default(),
+            unusable: Mutex::default(),
+            store: Arc::default(),
+            utf16: AtomicBool::default(),
+            refused: Mutex::default(),
+            held: watch::channel(false).0,
+            listed: watch::channel(0).0,
+            log: Mutex::default(),
+        }
+    }
+}
+
+impl Source for Bucket {
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        Box::pin(async move {
+            self.listed.send_modify(|listed| listed.saturating_add(1));
+            assert!(self.held.subscribe().wait_for(|held| !held).await.is_ok());
+            let stuck = lock(&self.down).contains(&PANICS);
+            if stuck {
+                std::future::pending::<()>().await;
+            }
+            if lock(&self.down).contains(&ROOT) {
+                return Err(SourceError::RootUnavailable);
+            }
+            if lock(&self.down).iter().any(|down| prefix.starts_with(down)) {
+                return Err(SourceError::failed("down"));
+            }
+            Ok(lock(&self.files)
+                .iter()
+                .filter(|(key, _)| key.starts_with(prefix))
+                .map(|(key, text)| ObjectInfo {
+                    key: key.clone(),
+                    version: Version::new(text.clone()),
+                    size: u64::try_from(text.len()).ok(),
+                    modified: None,
+                })
+                .collect())
+        })
+    }
+
+    fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        Box::pin(async move {
+            if let Some(failure) = lock(&self.fails).get(key) {
+                return Err(failure());
+            }
+            let text = lock(&self.files)
+                .get(key)
+                .cloned()
+                .ok_or(SourceError::NotFound)?;
+            Ok(Object {
+                key: key.to_owned(),
+                version: Version::new(text.clone()),
+                body: if self.utf16.load(Ordering::Relaxed) {
+                    "\u{feff}"
+                        .encode_utf16()
+                        .chain(text.encode_utf16())
+                        .flat_map(u16::to_le_bytes)
+                        .collect()
+                } else {
+                    text.into_bytes()
+                },
+            })
+        })
+    }
+}
+
+/// The saved flag sets, the number of saves that fail from now on and the number that worked.
+#[derive(Clone)]
+struct Cache(
+    Arc<Mutex<Vec<Arc<SetRecord>>>>,
+    Arc<watch::Sender<usize>>,
+    Arc<AtomicUsize>,
+);
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self(
+            Arc::default(),
+            Arc::new(watch::channel(0).0),
+            Arc::default(),
+        )
+    }
+}
+
+impl SnapshotCache for Cache {
+    fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
+        Box::pin(async move { lock(&self.0).clone() })
+    }
+
+    fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            if *self.1.borrow() > 0 {
+                self.1.send_modify(|left| left.saturating_sub(1));
+                return false;
+            }
+            *lock(&self.0) = sets.to_vec();
+            self.2.fetch_add(1, Ordering::Relaxed);
+            true
+        })
+    }
+}
+
+/// Run a poll loop until every place was looked at once; the names of the served flag sets and of the saved ones.
+async fn run_once(
+    handle: &Handle,
+    files: &Arc<Bucket>,
+    cache: &Cache,
+    default_key: &str,
+) -> (Vec<String>, Vec<String>) {
+    let seen = look(handle, files, cache, default_key).await;
+    (seen.served, seen.saved)
+}
+
+struct Looked {
+    served: Vec<String>,
+    saved: Vec<String>,
+    generation: u64,
+    checksum: String,
+    registry: Arc<Registry>,
+    objects: Vec<String>,
+    readiness: Readiness,
+    invalid: Vec<String>,
+}
+
+/// The loader of one run and the number of its places.
+fn loader(
+    handle: &Handle,
+    files: &Arc<Bucket>,
+    cache: &Cache,
+    default_key: &str,
+    registry: &Arc<Registry>,
+    status: &Arc<Status>,
+) -> (Loader, usize) {
+    let source: Arc<dyn Source> = Arc::<Bucket>::clone(files);
+    let default_set = (!default_key.is_empty()).then(|| {
+        let (key, prefix) = if default_key.ends_with('/') {
+            (None, Some(default_key.to_owned()))
+        } else {
+            (Some(default_key.to_owned()), None)
+        };
+        DefaultSet {
+            connection: "c".to_owned(),
+            api_keys: lock(&files.default_keys)
+                .iter()
+                .cloned()
+                .map(ApiKey::from)
+                .collect(),
+            segments: Vec::new(),
+            sources: vec![Entry {
+                connection: None,
+                key,
+                prefix,
+            }],
+        }
+    });
+    let store: Arc<dyn Store> = Arc::<MemoryStore>::clone(&files.store);
+    let apart = files.apart.load(Ordering::Relaxed);
+    let unreachable = Arc::new(Bucket::default());
+    lock(&unreachable.down).push("two/");
+    let unreachable: Arc<dyn Source> = unreachable;
+    let places = 2_usize.saturating_add(usize::from(default_set.is_some()));
+    let cfg = LoaderConfig {
+        unusable: lock(&files.unusable).clone(),
+        set_sources: ["one/", "two/"]
+            .into_iter()
+            .map(|prefix| SetSource {
+                connection: if apart && prefix == "two/" { "d" } else { "c" }.to_owned(),
+                prefix: Some(prefix.to_owned()),
+                key: None,
+            })
+            .collect(),
+        default_set,
+    };
+    let loader = Loader::new(
+        handle,
+        cfg,
+        BTreeMap::from([("c".to_owned(), source), ("d".to_owned(), unreachable)]),
+        Arc::clone(registry),
+        Arc::clone(status),
+    )
+    .with_cache(Box::new(cache.clone()))
+    .with_refused_span_headers(&lock(&files.refused))
+    .with_segments(SegmentSetup {
+        states: ConnStates::default(),
+        call: CallBound::new(
+            None,
+            Arc::new(TimerWaiter::new(Arc::new(ManualTimer::new()))),
+        ),
+        stores: BTreeMap::from([("v".to_owned(), store)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(StillTicker),
+        lru: None,
+        max_id: 0,
+    });
+    (loader, places)
+}
+
+/// A registry and a status of one run.
+fn state(files: &Bucket) -> (Arc<Registry>, Arc<Status>) {
+    let log = lock(&files.log).clone().unwrap_or_else(Logger::disabled);
+    (
+        Arc::new(Registry::new().with_logger(log)),
+        Arc::new(Status::new()),
+    )
+}
+
+/// A poll loop with the waiter of its schedule and that of its bound.
+fn lanes(
+    handle: &Handle,
+    loader: Loader,
+    stopped: watch::Receiver<bool>,
+    (schedule, bound): (&Arc<ManualWaiter>, &Arc<ManualWaiter>),
+) -> JoinHandle<()> {
+    let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+        Arc::<ManualWaiter>::clone(schedule),
+        Arc::<ManualWaiter>::clone(bound),
+    );
+    let schedule = Schedule {
+        settings: PollSettings::default(),
+        waits,
+        spread: Spread::new(7),
+        timer: Arc::new(ManualTimer::new()),
+    };
+    handle.spawn(run_lanes(loader, schedule, stopped, None, None))
+}
+
+/// Stop the loop and join it.
+async fn stop_and_join(stop: watch::Sender<bool>, task: JoinHandle<()>) -> bool {
+    stop.send_replace(true);
+    matches!(within(task).await, Some(Ok(())))
+}
+
+fn served(registry: &Registry) -> Vec<String> {
+    let mut served: Vec<String> = registry
+        .load()
+        .sets()
+        .map(|set| format!("{}:{}", set.name, set.flags.len()))
+        .collect();
+    served.sort();
+    served
+}
+
+fn names(cache: &Cache) -> Vec<String> {
+    lock(&cache.0).iter().map(|set| set.name.clone()).collect()
+}
+
+/// As [`run_once`], with the generation the loader reports and what it serves.
+async fn look(handle: &Handle, files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
+    let (registry, status) = state(files);
+    let (loader, places) = loader(handle, files, cache, default_key, &registry, &status);
+    let (stop, stopped) = watch::channel(false);
+    let (waiter, bound) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
+    let mut listed = files.listed.subscribe();
+    listed.mark_unchanged();
+    let task = lanes(handle, loader, stopped, (&waiter, &bound));
+    let mut seen = status.subscribe();
+    let want = u64::try_from(places).unwrap_or_default();
+    // a place whose source is down may never be read; else wait until each place has answered
+    let source_down = lock(&files.down)
+        .iter()
+        .any(|down| [ROOT, "one/", "two/"].contains(down))
+        || files.apart.load(Ordering::Relaxed);
+    if lock(&files.down).contains(&PANICS) {
+        // no pass ends; the lanes list only after every place was restored
+        assert!(
+            matches!(within(listed.changed()).await, Some(Ok(()))),
+            "no place was listed"
+        );
+    } else {
+        let looked = matches!(
+            within(seen.wait_for(|passes| {
+                *passes >= want && (source_down || status.flag_sources_read())
+            }))
+            .await,
+            Some(Ok(_))
+        );
+        assert!(looked, "not every place was looked at");
+    }
+    // a save that is to fail has failed before the stop, so that only a later one can write
+    let mut failing = cache.1.subscribe();
+    let failed = matches!(
+        within(failing.wait_for(|left| *left == 0)).await,
+        Some(Ok(_))
+    );
+    assert!(failed, "nothing was saved");
+    let served = served(&registry);
+    assert!(stop_and_join(stop, task).await, "the loop is joined");
+    let mut saved = names(cache);
+    saved.sort();
+    Looked {
+        readiness: status.readiness(),
+        invalid: status
+            .report()
+            .place
+            .invalid
+            .iter()
+            .map(|file| file.file.clone())
+            .collect(),
+        served,
+        saved,
+        generation: status.report().tally.generation,
+        checksum: status.report().content_checksum.clone(),
+        objects: status
+            .report()
+            .place
+            .objects
+            .iter()
+            .map(|object| object.key.clone())
+            .collect(),
+        registry,
+    }
+}
+
+fn source(both: bool) -> (Arc<Bucket>, Cache) {
+    let files = Arc::new(Bucket::default());
+    let mut all = lock(&files.files);
+    all.insert("f.yaml".to_owned(), FLAG.to_owned());
+    all.insert(
+        "one/a.yaml".to_owned(),
+        // public flag sets may not share a flag key: each gets a key of its own
+        "apiKeys: [set-a]\nflags:\n  - key: f.yaml\n".to_owned(),
+    );
+    if both {
+        all.insert(
+            "two/b.yaml".to_owned(),
+            "apiKeys: [set-b]\nflags:\n  - key: f.yaml\n".to_owned(),
+        );
+    }
+    drop(all);
+    (files, Cache::default())
+}
+
+#[test]
+fn a_restored_flag_set_stays_only_while_its_connection_cannot_say_it_is_gone() {
+    run(|handle| async move {
+        let handle = &handle;
+        struct Case {
+            name: &'static str,
+            both: bool,
+            remove: &'static str,
+            down: &'static [&'static str],
+            want: &'static [&'static str],
+            saved: &'static [&'static str],
+        }
+        let cases = [
+            Case {
+                name: "the last flag set is removed: gone, also from the copy",
+                both: false,
+                remove: "one/a.yaml",
+                down: &[],
+                want: &[],
+                saved: &[],
+            },
+            Case {
+                name: "the second source of the connection is down",
+                both: true,
+                remove: "",
+                down: &["two/"],
+                want: &["a:1", "b:1"],
+                saved: &["a", "b"],
+            },
+            Case {
+                name: "removed while another source of the connection is down",
+                both: true,
+                remove: "one/a.yaml",
+                down: &["two/"],
+                want: &["a:1", "b:1"],
+                saved: &["a", "b"],
+            },
+            Case {
+                name: "removed with every source listed",
+                both: true,
+                remove: "one/a.yaml",
+                down: &[],
+                want: &["b:1"],
+                saved: &["b"],
+            },
+        ];
+        for case in cases {
+            let (files, cache) = source(case.both);
+            run_once(handle, &files, &cache, "").await;
+            lock(&files.files).remove(case.remove);
+            lock(&files.down).extend_from_slice(case.down);
+            let (served, saved) = run_once(handle, &files, &cache, "").await;
+            assert_eq!(served, case.want, "{}: served", case.name);
+            assert_eq!(saved, case.saved, "{}: saved", case.name);
+            let (served, _) = run_once(handle, &files, &cache, "").await;
+            assert_eq!(served, case.want, "{}: after one more restart", case.name);
+        }
+    });
+}
+
+#[test]
+fn a_root_that_is_gone_empties_neither_the_relay_nor_the_copy() {
+    run(|handle| async move {
+        let handle = &handle;
+        let (files, cache) = source(true);
+        run_once(handle, &files, &cache, "").await;
+        lock(&files.down).push(ROOT);
+        for restart in ["first", "second"] {
+            let (served, saved) = run_once(handle, &files, &cache, "").await;
+            assert_eq!(served, ["a:1", "b:1"], "{restart}: served");
+            assert_eq!(saved, ["a", "b"], "{restart}: saved");
+        }
+        lock(&files.down).clear();
+        let (served, _) = run_once(handle, &files, &cache, "").await;
+        assert_eq!(served, ["a:1", "b:1"], "the root is back");
+    });
+}
+
+#[test]
+fn an_empty_copy_counts_no_generation() {
+    run(|handle| async move {
+        let handle = &handle;
+        let (files, cache) = source(true);
+        let generation = look(handle, &files, &cache, "").await.generation;
+        // the two places answer in turn, as they do without a copy
+        let again = look(handle, &files, &Cache::default(), "").await.generation;
+        assert_eq!((generation, again), (2, 2));
+    });
+}
+
+#[test]
+fn the_restored_files_of_the_default_flag_set_serve_while_the_source_cannot_give_them() {
+    run(|handle| async move {
+        let handle = &handle;
+        struct Case {
+            name: &'static str,
+            entry: &'static str,
+            break_it: fn(&Bucket),
+        }
+        let cases = [
+            Case {
+                name: "the file does not parse",
+                entry: "d/g.yaml",
+                break_it: |files| {
+                    lock(&files.files).insert("d/g.yaml".to_owned(), "f: [".to_owned());
+                },
+            },
+            Case {
+                name: "the file is removed",
+                entry: "d/g.yaml",
+                break_it: |files| {
+                    lock(&files.files).remove("d/g.yaml");
+                },
+            },
+            Case {
+                name: "the file cannot be listed",
+                entry: "d/g.yaml",
+                break_it: |files| lock(&files.down).push("d/"),
+            },
+            Case {
+                name: "the prefix cannot be listed",
+                entry: "d/",
+                break_it: |files| lock(&files.down).push("d/"),
+            },
+        ];
+        for case in cases {
+            let (files, cache) = source(false);
+            lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+            run_once(handle, &files, &cache, case.entry).await;
+            (case.break_it)(&files);
+            for restart in ["first", "second"] {
+                let (served, saved) = run_once(handle, &files, &cache, case.entry).await;
+                assert_eq!(served, ["a:1", "default:1"], "{}: {restart}", case.name);
+                assert_eq!(saved, ["a", "default"], "{}: {restart}", case.name);
+            }
+        }
+    });
+}
+
+/// A sender that is dropped without sending `true` is a stop too (semaphore: a context that ends).
+#[test]
+fn the_run_ends_and_writes_the_copy_however_the_stop_arrives() {
+    run(|handle| async move {
+        let handle = &handle;
+        struct Case {
+            name: &'static str,
+            stop: fn(watch::Sender<bool>),
+        }
+        let cases = [
+            Case {
+                name: "true is sent",
+                stop: |stop| {
+                    stop.send_replace(true);
+                },
+            },
+            Case {
+                name: "the sender is dropped",
+                stop: drop,
+            },
+        ];
+        for case in cases {
+            let (files, cache) = source(false);
+            // the first save fails, so a later one has to write the copy
+            cache.1.send_replace(1);
+            let (registry, status) = state(&files);
+            let (loader, _) = loader(handle, &files, &cache, "", &registry, &status);
+            let (stop, stopped) = watch::channel(false);
+            let (waiter, bound) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
+            let task = lanes(handle, loader, stopped, (&waiter, &bound));
+            let mut failing = cache.1.subscribe();
+            let failed = matches!(
+                within(failing.wait_for(|left| *left == 0)).await,
+                Some(Ok(_))
+            );
+            assert!(failed, "{}: nothing was saved", case.name);
+
+            (case.stop)(stop);
+            let joined = within(task).await;
+            assert!(
+                matches!(joined, Some(Ok(()))),
+                "{}: the run ends",
+                case.name
+            );
+            let saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
+            assert_eq!(saved, ["a"], "{}", case.name);
+        }
+    });
+}
+
+struct Step {
+    name: &'static str,
+    change: fn(&Bucket),
+    want: &'static [&'static str],
+    readiness: Readiness,
+}
+
+#[test]
+fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothing() {
+    run(|handle| async move {
+        let handle = &handle;
+        let (files, _) = source(true);
+        let (registry, status) = state(&files);
+        let shared: Arc<dyn Source> = Arc::<Bucket>::clone(&files);
+        let cfg = LoaderConfig {
+            unusable: BTreeMap::new(),
+            set_sources: ["one/", "two/"]
+                .into_iter()
+                .map(|prefix| SetSource {
+                    connection: "c".to_owned(),
+                    prefix: Some(prefix.to_owned()),
+                    key: None,
+                })
+                .collect(),
+            default_set: None,
+        };
+        let loader = Loader::new(
+            handle,
+            cfg,
+            BTreeMap::from([("c".to_owned(), shared)]),
+            Arc::clone(&registry),
+            Arc::clone(&status),
+        );
+        let (stop, stopped) = watch::channel(false);
+        let (waiter, bound) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
+        let task = lanes(handle, loader, stopped, (&waiter, &bound));
+        let mut seen = status.subscribe();
+
+        let steps = [
+            Step {
+                name: "both listed",
+                change: |_| {},
+                want: &["a:1", "b:1"],
+                readiness: Readiness::Ready("serving"),
+            },
+            Step {
+                name: "one source down, the shared flag file changed",
+                change: |files| {
+                    lock(&files.down).push("one/");
+                    let two = FLAG.to_owned() + &FLAG.replace("f:", "g:");
+                    lock(&files.files).insert("f.yaml".to_owned(), two);
+                },
+                want: &["a:1", "b:2"],
+                readiness: Readiness::Ready("degraded"),
+            },
+            Step {
+                name: "its flag set file removed while it is down",
+                change: |files| {
+                    lock(&files.files).remove("one/a.yaml");
+                },
+                want: &["a:1", "b:2"],
+                readiness: Readiness::Ready("degraded"),
+            },
+            Step {
+                name: "listed again",
+                change: |files| lock(&files.down).clear(),
+                want: &["b:2"],
+                readiness: Readiness::Ready("serving"),
+            },
+        ];
+        let mut passes = 0_u64;
+        for (number, step) in steps.iter().enumerate() {
+            (step.change)(&files);
+            if number > 0 {
+                waiter.tick();
+                waiter.tick();
+            }
+            passes = passes.saturating_add(2);
+            let looked = matches!(within(seen.wait_for(|n| *n >= passes)).await, Some(Ok(_)));
+            assert!(looked, "{}: no pass", step.name);
+            let mut served: Vec<String> = registry
+                .load()
+                .sets()
+                .map(|set| format!("{}:{}", set.name, set.flags.len()))
+                .collect();
+            served.sort();
+            assert_eq!(served, step.want, "{}", step.name);
+            assert_eq!(status.readiness(), step.readiness, "{}", step.name);
+        }
+        stop.send_replace(true);
+        let joined = within(task).await;
+        assert!(matches!(joined, Some(Ok(()))), "the loop is joined");
+    });
+}
+
+/// Change what the source gives for the file of the flag set `a`.
+type Break = fn(&Bucket);
+
+fn unparsable(files: &Bucket) {
+    lock(&files.files).insert("one/a.yaml".to_owned(), "name: [".to_owned());
+}
+
+fn empty(files: &Bucket) {
+    lock(&files.files).insert("one/a.yaml".to_owned(), String::new());
+}
+
+fn refused(files: &Bucket) {
+    lock(&files.fails).insert("one/a.yaml", || SourceError::Denied);
+}
+
+fn over_the_request_limit(files: &Bucket) {
+    lock(&files.fails).insert("one/a.yaml", || SourceError::Throttled);
+}
+
+fn not_listed(files: &Bucket) {
+    lock(&files.down).push("one/");
+}
+
+/// Who the flag set `a` shares its claim with.
+#[derive(Clone, Copy)]
+enum Claim {
+    ApiKey,
+    PublicFlagKey,
+    Alone,
+}
+
+/// One restart: what is served and whose the shared key is.
+async fn check(
+    handle: &Handle,
+    files: &Arc<Bucket>,
+    cache: &Cache,
+    claim: Claim,
+    want: &str,
+    at: &[&str],
+) {
+    let seen = look(handle, files, cache, "").await;
+    assert_eq!(seen.served, [format!("{want}:1")], "{at:?}: served");
+    if !matches!(claim, Claim::PublicFlagKey) {
+        let answers = seen
+            .registry
+            .load()
+            .resolve("shared")
+            .map(|s| s.name.clone());
+        assert_eq!(answers.as_deref(), Some(want), "{at:?}: the key");
+    }
+}
+
+#[test]
+fn a_restored_flag_set_that_the_source_cannot_give_yields_to_a_live_one() {
+    run(|handle| async move {
+        let handle = &handle;
+        struct Case {
+            name: &'static str,
+            claim: Claim,
+            break_it: Break,
+        }
+        let case = |name, claim, break_it: Break| Case {
+            name,
+            claim,
+            break_it,
+        };
+        let cases = [
+            case("does not parse, shared API key", Claim::ApiKey, unparsable),
+            case("is refused, shared API key", Claim::ApiKey, refused),
+            case("is empty, shared API key", Claim::ApiKey, empty),
+            case(
+                "waits for the request limit, shared API key",
+                Claim::ApiKey,
+                over_the_request_limit,
+            ),
+            case("is not listed, shared API key", Claim::ApiKey, not_listed),
+            case(
+                "does not parse, shared public flag key",
+                Claim::PublicFlagKey,
+                unparsable,
+            ),
+            case(
+                "is refused, shared public flag key",
+                Claim::PublicFlagKey,
+                refused,
+            ),
+            case(
+                "is empty, shared public flag key",
+                Claim::PublicFlagKey,
+                empty,
+            ),
+            case(
+                "is not listed, shared public flag key",
+                Claim::PublicFlagKey,
+                not_listed,
+            ),
+            case("does not parse, alone", Claim::Alone, unparsable),
+            case("is refused, alone", Claim::Alone, refused),
+            case("is empty, alone", Claim::Alone, empty),
+        ];
+        for case in cases {
+            let keys = match case.claim {
+                Claim::PublicFlagKey => "",
+                Claim::ApiKey | Claim::Alone => "apiKeys: [shared]\n",
+            };
+            let set = format!("{keys}flags:\n  - key: f.yaml\n");
+            let files = Arc::new(Bucket::default());
+            lock(&files.files).insert("f.yaml".to_owned(), FLAG.to_owned());
+            lock(&files.files).insert("one/a.yaml".to_owned(), set.clone());
+            let cache = Cache::default();
+            run_once(handle, &files, &cache, "").await;
+
+            (case.break_it)(&files);
+            let alone = matches!(case.claim, Claim::Alone);
+            if !alone {
+                lock(&files.files).insert("two/b.yaml".to_owned(), set.clone());
+            }
+            let want = if alone { "a" } else { "b" };
+            for restart in ["first", "second"] {
+                check(
+                    handle,
+                    &files,
+                    &cache,
+                    case.claim,
+                    want,
+                    &[case.name, restart],
+                )
+                .await;
+            }
+
+            // the source gives the file again: the earlier source has the claim
+            lock(&files.fails).clear();
+            lock(&files.down).clear();
+            lock(&files.files).insert("one/a.yaml".to_owned(), set);
+            check(
+                handle,
+                &files,
+                &cache,
+                case.claim,
+                "a",
+                &[case.name, "given again"],
+            )
+            .await;
+        }
+    });
+}
+
+/// The flag sets with a segment `s`, the API keys of every flag set and the files `/info` lists.
+fn seen(looked: &Looked) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let snapshot = looked.registry.load();
+    let mut segmented: Vec<String> = snapshot
+        .sets()
+        .filter(|set| set.segments.as_ref().is_some_and(|h| h.0.defines("s")))
+        .map(|set| set.name.clone())
+        .collect();
+    segmented.sort();
+    let mut keys: Vec<String> = snapshot
+        .sets()
+        .flat_map(|set| set.api_keys.iter().map(|key| key.expose().to_owned()))
+        .collect();
+    keys.sort();
+    let mut files: Vec<String> = looked.objects.clone();
+    files.sort();
+    (segmented, keys, files)
+}
+
+fn saved_keys(cache: &Cache) -> Vec<String> {
+    let mut keys: Vec<String> = lock(&cache.0)
+        .iter()
+        .flat_map(|set| set.api_keys.iter().map(|key| key.expose().to_owned()))
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// The provider of the flag set `a`.
+fn provider(registry: &Registry) -> Option<SegmentsHandle> {
+    let snapshot = registry.load();
+    let mut sets = snapshot.sets();
+    sets.find(|set| set.name == "a")
+        .and_then(|set| set.segments.clone())
+}
+
+/// The provider that the restart restores, and the one that serves once every place was looked at.
+async fn restart_providers(
+    handle: &Handle,
+    files: &Arc<Bucket>,
+    cache: &Cache,
+) -> (Option<SegmentsHandle>, Option<SegmentsHandle>) {
+    let (registry, status) = state(files);
+    let (loader, places) = loader(handle, files, cache, "", &registry, &status);
+    files.held.send_replace(true);
+    let mut listed = files.listed.subscribe();
+    listed.mark_unchanged();
+    let (stop, stopped) = watch::channel(false);
+    let (waiter, bound) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
+    let task = lanes(handle, loader, stopped, (&waiter, &bound));
+    // the lanes list only after every place was restored
+    let asked = within(listed.changed()).await;
+    assert!(matches!(asked, Some(Ok(()))), "no place was listed");
+    let restored = provider(&registry);
+    files.held.send_replace(false);
+    let want = u64::try_from(places).unwrap_or_default();
+    let mut seen = status.subscribe();
+    let looked = matches!(
+        within(seen.wait_for(|passes| *passes >= want)).await,
+        Some(Ok(_))
+    );
+    assert!(looked, "not every place was looked at");
+    let serving = provider(&registry);
+    stop.send_replace(true);
+    let joined = within(task).await;
+    assert!(matches!(joined, Some(Ok(()))), "the loop is joined");
+    (restored, serving)
+}
+
+#[test]
+fn a_restored_segment_provider_is_kept_while_its_file_cannot_be_used() {
+    run(|handle| async move {
+        let handle = &handle;
+        struct Case {
+            name: &'static str,
+            break_it: fn(&Bucket),
+        }
+        let cases = [
+            Case {
+                name: "the read is denied",
+                break_it: |files| {
+                    lock(&files.fails).insert("seg/s.yaml", || SourceError::Denied);
+                },
+            },
+            Case {
+                name: "the content is not valid",
+                break_it: |files| {
+                    lock(&files.files).insert("seg/s.yaml".to_owned(), "segments: [".to_owned());
+                },
+            },
+            Case {
+                name: "the file that the key names is not there",
+                break_it: |files| {
+                    lock(&files.files).remove("seg/s.yaml");
+                },
+            },
+        ];
+        for case in cases {
+            let (files, cache) = source(false);
+            lock(&files.files).insert(
+            "seg/s.yaml".to_owned(),
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, members: [u1]}\n"
+                .to_owned(),
+        );
+            lock(&files.files).insert(
+                "one/a.yaml".to_owned(),
+                "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n"
+                    .to_owned(),
+            );
+            run_once(handle, &files, &cache, "").await;
+            (case.break_it)(&files);
+            let (restored, serving) = restart_providers(handle, &files, &cache).await;
+            let same = restored
+                .zip(serving)
+                .is_some_and(|(restored, serving)| Arc::ptr_eq(&restored.0, &serving.0));
+            assert!(same, "{}: a new provider was made", case.name);
+        }
+    });
+}
+
+#[test]
+fn a_save_that_failed_is_tried_again() {
+    run(|handle| async move {
+        let handle = &handle;
+        let (files, cache) = source(true);
+        cache.1.send_replace(1);
+        let (_, saved) = run_once(handle, &files, &cache, "").await;
+        assert_eq!(saved, ["a", "b"]);
+    });
+}
+
+#[test]
+fn the_segments_of_a_restored_flag_set_stay_while_their_file_cannot_be_given() {
+    run(|handle| async move {
+        let handle = &handle;
+        struct Case {
+            name: &'static str,
+            break_it: fn(&Bucket),
+        }
+        let cases = [
+            Case {
+                name: "the file cannot be listed",
+                break_it: |files| lock(&files.down).push("seg/"),
+            },
+            Case {
+                name: "the file cannot be read",
+                break_it: |files| {
+                    lock(&files.fails).insert("seg/s.yaml", || SourceError::Denied);
+                },
+            },
+            Case {
+                name: "the file does not parse",
+                break_it: |files| {
+                    lock(&files.files).insert("seg/s.yaml".to_owned(), "segments: [".to_owned());
+                },
+            },
+            Case {
+                name: "the file is removed",
+                break_it: |files| {
+                    lock(&files.files).remove("seg/s.yaml");
+                },
+            },
+        ];
+        for case in cases {
+            let (files, cache) = source(false);
+            lock(&files.files).insert(
+            "seg/s.yaml".to_owned(),
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, members: [u]}\n"
+                .to_owned(),
+        );
+            lock(&files.files).insert(
+                "one/a.yaml".to_owned(),
+                "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n"
+                    .to_owned(),
+            );
+            run_once(handle, &files, &cache, "").await;
+            (case.break_it)(&files);
+            for restart in ["first", "second"] {
+                let looked = look(handle, &files, &cache, "").await;
+                assert_eq!(seen(&looked).0, ["a"], "{}: {restart}", case.name);
+            }
+        }
+    });
+}
+
+#[test]
+fn a_rotated_key_does_not_come_back_from_the_copy() {
+    run(|handle| async move {
+        let handle = &handle;
+        struct Case {
+            name: &'static str,
+            /// What goes wrong in the run that reads the new key.
+            break_it: fn(&Bucket),
+        }
+        let cases = [
+            Case {
+                name: "the flag file does not parse",
+                break_it: |files| {
+                    lock(&files.files).insert("f.yaml".to_owned(), "f: [".to_owned());
+                },
+            },
+            Case {
+                name: "the request limit cuts the flag file",
+                break_it: |files| {
+                    lock(&files.fails).insert("f.yaml", || SourceError::Throttled);
+                },
+            },
+            Case {
+                name: "a second connection has nothing saved and is never read",
+                break_it: |files| files.apart.store(true, Ordering::Relaxed),
+            },
+        ];
+        for case in cases {
+            let (files, cache) = source(false);
+            run_once(handle, &files, &cache, "").await;
+            lock(&files.files).insert(
+                "one/a.yaml".to_owned(),
+                "apiKeys: [set-new]\nflags:\n  - key: f.yaml\n".to_owned(),
+            );
+            (case.break_it)(&files);
+            let looked = look(handle, &files, &cache, "").await;
+            assert_eq!(seen(&looked).1, ["set-new"], "{}: live", case.name);
+            assert_eq!(saved_keys(&cache), ["set-new"], "{}: saved", case.name);
+            lock(&files.down).push("one/");
+            let looked = look(handle, &files, &cache, "").await;
+            assert_eq!(seen(&looked).1, ["set-new"], "{}: restored", case.name);
+        }
+    });
+}
+
+#[test]
+fn a_rotated_key_of_the_bootstrap_file_does_not_come_back_before_the_first_pass() {
+    run(|handle| async move {
+        let handle = &handle;
+        let [old, new] = ["a2V5LWFhYQ==", "a2V5LWJiYg=="].map(|key| {
+            String::from_utf8(sr_crypto::base64::Encoding::Standard.decode(key).unwrap()).unwrap()
+        });
+        let (files, cache) = source(false);
+        lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+        lock(&files.default_keys).clone_from(&vec![old]);
+        run_once(handle, &files, &cache, "d/g.yaml").await;
+
+        lock(&files.default_keys).clone_from(&vec![new.clone()]);
+        // no pass of any place ends, so what answers is what was restored
+        lock(&files.down).push(PANICS);
+        let mut want = vec![new, "set-a".to_owned()];
+        want.sort();
+        for restart in ["first", "second"] {
+            let looked = look(handle, &files, &cache, "d/g.yaml").await;
+            assert_eq!(seen(&looked).1, want, "{restart}: served");
+            assert_eq!(saved_keys(&cache), want, "{restart}: saved");
+        }
+    });
+}
+
+#[test]
+fn the_content_checksum_takes_nothing_from_the_api_keys() {
+    run(|handle| async move {
+        let handle = &handle;
+        let [old, new] = ["a2V5LWFhYQ==", "a2V5LWJiYg=="].map(|key| {
+            String::from_utf8(sr_crypto::base64::Encoding::Standard.decode(key).unwrap()).unwrap()
+        });
+        let mut checksums = Vec::new();
+        for keys in [vec![old.clone()], vec![old, new]] {
+            let (files, cache) = source(false);
+            lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+            lock(&files.default_keys).clone_from(&keys);
+            checksums.push(look(handle, &files, &cache, "d/g.yaml").await.checksum);
+        }
+        assert_eq!(checksums.first(), checksums.last());
+    });
+}
+
+#[test]
+fn info_lists_no_restored_file_that_the_flag_set_no_longer_names() {
+    run(|handle| async move {
+        let handle = &handle;
+        struct Case {
+            name: &'static str,
+            /// The entry of the `flags` block before and after the restart.
+            entry: (&'static str, &'static str),
+            /// The flag file of the flag set file after the restart.
+            named: &'static str,
+            want: &'static [&'static str],
+        }
+        let cases = [
+            Case {
+                name: "the source of the flags block changes",
+                entry: ("d/a.yaml", "d/b.yaml"),
+                named: "f.yaml",
+                want: &["d/b.yaml", "f.yaml"],
+            },
+            Case {
+                name: "the flag set file names another flag file",
+                entry: ("d/a.yaml", "d/a.yaml"),
+                named: "h.yaml",
+                want: &["d/a.yaml", "h.yaml"],
+            },
+        ];
+        for case in cases {
+            let (files, cache) = source(false);
+            lock(&files.files).insert("d/a.yaml".to_owned(), FLAG.replace("f:", "a:"));
+            lock(&files.files).insert("d/b.yaml".to_owned(), FLAG.replace("f:", "b:"));
+            lock(&files.files).insert("h.yaml".to_owned(), FLAG.to_owned());
+            run_once(handle, &files, &cache, case.entry.0).await;
+            lock(&files.files).insert(
+                "one/a.yaml".to_owned(),
+                format!("apiKeys: [set-a]\nflags:\n  - key: {}\n", case.named),
+            );
+            let looked = look(handle, &files, &cache, case.entry.1).await;
+            let flags: Vec<String> = seen(&looked)
+                .2
+                .into_iter()
+                .filter(|key| !key.starts_with("flagsets/"))
+                .collect();
+            assert_eq!(flags, case.want, "{}", case.name);
+        }
+    });
+}
+
+/// Every place of a connection knows the saved flag sets of it, and the segments of each are built, and read from
+/// their store, once.
+#[test]
+fn a_saved_flag_set_is_restored_once_however_many_places_share_its_connection() {
+    run(|handle| async move {
+        let handle = &handle;
+        let (files, cache) = source(false);
+        lock(&files.files).insert(
+        "seg/s.yaml".to_owned(),
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, connection: v, mode: snapshot}\n".to_owned(),
+    );
+        lock(&files.files).insert(
+            "one/a.yaml".to_owned(),
+            "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n"
+                .to_owned(),
+        );
+        run_once(handle, &files, &cache, "").await;
+        let before = files.store.set_reads();
+        // no pass of any place ends, so only the restore reads the store
+        lock(&files.down).push(PANICS);
+        let looked = look(handle, &files, &cache, "").await;
+        assert_eq!(looked.served, ["a:1"]);
+        assert_eq!(files.store.set_reads().saturating_sub(before), 1);
+    });
+}
+
+#[test]
+fn info_lists_no_file_of_a_flag_set_that_lost_its_key() {
+    run(|handle| async move {
+        let handle = &handle;
+        let (files, cache) = source(true);
+        lock(&files.files).insert("g.yaml".to_owned(), FLAG.replace("f:", "g:"));
+        lock(&files.files).insert(
+            "two/b.yaml".to_owned(),
+            "apiKeys: [set-a]\nflags:\n  - key: g.yaml\n".to_owned(),
+        );
+        let looked = look(handle, &files, &cache, "").await;
+        assert_eq!(looked.served, ["a:1"]);
+        assert_eq!(seen(&looked).2, ["f.yaml", "flagsets/25fcc77dbf8b.yaml"]);
+    });
+}
+
+/// The files of every saved flag set, one line each.
+fn saved_files(cache: &Cache) -> Vec<String> {
+    lock(&cache.0)
+        .iter()
+        .flat_map(|set| {
+            set.objects
+                .iter()
+                .map(|object| format!("{}:{}", set.name, object.key))
+        })
+        .collect()
+}
+
+#[test]
+fn a_failed_segments_listing_does_not_grow_the_copy() {
+    run(|handle| async move {
+        let handle = &handle;
+        let (files, cache) = source(false);
+        let segments =
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, members: [u]}\n";
+        lock(&files.files).insert("seg/s.yaml".to_owned(), segments.to_owned());
+        lock(&files.files).insert("more/t.yaml".to_owned(), segments.replace("s,", "t,"));
+        lock(&files.files).insert(
+        "one/a.yaml".to_owned(),
+        "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n  - key: more/t.yaml\n"
+            .to_owned(),
+    );
+        run_once(handle, &files, &cache, "").await;
+        let want = ["a:f.yaml", "a:seg/s.yaml", "a:more/t.yaml"];
+        assert_eq!(saved_files(&cache), want);
+        let saves = cache.2.load(Ordering::Relaxed);
+        lock(&files.down).push("more/");
+        for restart in ["first", "second", "third"] {
+            run_once(handle, &files, &cache, "").await;
+            assert_eq!(saved_files(&cache), want, "{restart}");
+            assert_eq!(cache.2.load(Ordering::Relaxed), saves, "{restart}: saves");
+        }
+    });
+}
+
+#[test]
+fn a_flag_set_refused_for_an_empty_api_key_entry_leaves_the_relay_and_the_copy() {
+    run(|handle| async move {
+        let handle = &handle;
+        struct Case {
+            name: &'static str,
+            /// The `apiKeys` line of the file when it is saved, and after.
+            saved: &'static str,
+            now: &'static str,
+        }
+        let case = |name, saved, now| Case { name, saved, now };
+        let cases = [
+            case("a null entry", "apiKeys: [set-a]\n", "apiKeys: [null]\n"),
+            case("an empty entry", "apiKeys: [set-a]\n", "apiKeys: [\"\"]\n"),
+            case(
+                "a null entry beside a key",
+                "apiKeys: [set-a]\n",
+                "apiKeys: [set-a, null]\n",
+            ),
+            case("a public set gets a null entry", "", "apiKeys: [null]\n"),
+        ];
+        for case in cases {
+            let (files, cache) = source(false);
+            let set = |keys: &str| format!("{keys}flags:\n  - key: f.yaml\n");
+            lock(&files.files).insert("one/a.yaml".to_owned(), set(case.saved));
+            let (served, saved) = run_once(handle, &files, &cache, "").await;
+            assert_eq!(
+                (served, saved),
+                (vec!["a:1".to_owned()], vec!["a".to_owned()])
+            );
+
+            lock(&files.files).insert("one/a.yaml".to_owned(), set(case.now));
+            for restart in ["first", "second"] {
+                let looked = look(handle, &files, &cache, "").await;
+                let none = Vec::<String>::new();
+                assert_eq!(looked.served, none, "{}: {restart}: served", case.name);
+                assert_eq!(looked.saved, none, "{}: {restart}: saved", case.name);
+                assert_eq!(answers(&looked, "set-a"), none, "{}: {restart}", case.name);
+            }
+        }
+    });
+}
+
+/// The flag keys that answer under an API key.
+fn answers(looked: &Looked, key: &str) -> Vec<String> {
+    looked
+        .registry
+        .load()
+        .resolve(key)
+        .map_or_else(Vec::new, |set| set.flags.keys().cloned().collect())
+}
+
+#[test]
+fn a_flag_set_never_serves_what_was_saved_for_its_name_in_another_place() {
+    run(|handle| async move {
+        let handle = &handle;
+        struct Case {
+            name: &'static str,
+            /// Where the saved flag set file was, and whether it is still there after the restart.
+            saved: (&'static str, bool),
+        }
+        let cases = [
+            Case {
+                name: "the saved file of another place is gone",
+                saved: ("two/a.yaml", false),
+            },
+            Case {
+                name: "the saved file of another place is still there",
+                saved: ("two/a.yaml", true),
+            },
+            Case {
+                name: "the saved file of the same place is gone",
+                saved: ("one/old/a.yaml", false),
+            },
+        ];
+        for case in cases {
+            let (files, cache) = source(false);
+            lock(&files.files).remove("one/a.yaml");
+            lock(&files.files).insert("g.yaml".to_owned(), FLAG.replace("f:", "g:"));
+            let (saved, stays) = case.saved;
+            lock(&files.files).insert(
+                saved.to_owned(),
+                "apiKeys: [set-b]\nflags:\n  - key: g.yaml\n".to_owned(),
+            );
+            run_once(handle, &files, &cache, "").await;
+            if !stays {
+                lock(&files.files).remove(saved);
+            }
+            lock(&files.files).insert(
+                "one/a.yaml".to_owned(),
+                "apiKeys: [set-a]\nflags:\n  - key: f.yaml\n".to_owned(),
+            );
+            lock(&files.fails).insert("f.yaml", || SourceError::Denied);
+            for restart in ["first", "second"] {
+                let looked = look(handle, &files, &cache, "").await;
+                let got = (answers(&looked, "set-a"), answers(&looked, "set-b"));
+                // the new file claims the name and has nothing of its own to serve
+                let none = (Vec::<String>::new(), Vec::<String>::new());
+                assert_eq!(got, none, "{}: {restart}", case.name);
+            }
+        }
+    });
+}
+
+#[test]
+fn a_segments_file_the_store_refuses_leaves_the_relay_serving() {
+    run(|handle| async move {
+        let handle = &handle;
+        struct Case {
+            name: &'static str,
+            failure: Failure,
+            want: &'static str,
+        }
+        let cases = [
+            Case {
+                name: "denied",
+                failure: || SourceError::Denied,
+                want: "serving",
+            },
+            Case {
+                name: "too large",
+                failure: || SourceError::TooLarge,
+                want: "serving",
+            },
+            Case {
+                name: "the store fails",
+                failure: || SourceError::failed("down"),
+                want: "degraded",
+            },
+        ];
+        for case in cases {
+            let (files, cache) = source(true);
+            lock(&files.files).insert("seg/s.yaml".to_owned(), "segments: []".to_owned());
+            lock(&files.files).insert(
+                "one/a.yaml".to_owned(),
+                "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n"
+                    .to_owned(),
+            );
+            lock(&files.fails).insert("seg/s.yaml", case.failure);
+            let looked = look(handle, &files, &cache, "").await;
+            assert_eq!(looked.served, ["b:1"], "{}", case.name);
+            assert_eq!(
+                looked.readiness,
+                Readiness::Ready(case.want),
+                "{}",
+                case.name
+            );
+        }
+    });
+}
+
+/// semaphore `Consumer.apply`: the status lists the first 20 unusable flag set files.
+#[test]
+fn info_lists_the_first_twenty_unusable_flag_set_files() {
+    run(|handle| async move {
+        let handle = &handle;
+        let (files, cache) = source(false);
+        for number in 10..25 {
+            for place in ["one", "two"] {
+                lock(&files.files).insert(format!("{place}/b{number}.yaml"), "flags: [".to_owned());
+            }
+        }
+        let looked = look(handle, &files, &cache, "").await;
+        let want: Vec<String> = (10..25)
+            .map(|number| format!("c/one/b{number}.yaml"))
+            .chain((10..15).map(|number| format!("c/two/b{number}.yaml")))
+            .collect();
+        assert_eq!(looked.invalid, want);
+    });
+}
+
+/// `/info` lists the files of what is served: not those of a flag set that lost its claim, nor those of a
+/// definition that is not served yet.
+#[test]
+fn info_lists_the_files_of_what_is_served() {
+    run(|handle| async move {
+        let handle = &handle;
+        struct Case {
+            name: &'static str,
+            start: fn(&Bucket),
+            change: fn(&Bucket),
+        }
+        let cases = [
+            Case {
+                name: "the set that lost its claim reads a file of the one whose source is down",
+                start: |files| {
+                    for set in ["one/a.yaml", "two/b.yaml"] {
+                        lock(&files.files).insert(
+                            set.to_owned(),
+                            "apiKeys: [shared]\nflags:\n  - key: f.yaml\n".to_owned(),
+                        );
+                    }
+                },
+                change: |files| {
+                    lock(&files.down).push("one/");
+                    lock(&files.files).insert(
+                        "f.yaml".to_owned(),
+                        FLAG.to_owned() + &FLAG.replace("f:", "g:"),
+                    );
+                },
+            },
+            Case {
+                name: "the new definition names a segments file that never loaded",
+                start: |_| {},
+                change: |files| {
+                    lock(&files.files).insert("g.yaml".to_owned(), FLAG.replace("f:", "g:"));
+                    lock(&files.files).insert(
+                    "one/a.yaml".to_owned(),
+                    "apiKeys: [set-a]\nflags:\n  - key: g.yaml\nsegments:\n  - key: missing.yaml\n"
+                        .to_owned(),
+                );
+                },
+            },
+        ];
+        for case in cases {
+            let (files, cache) = source(false);
+            (case.start)(&files);
+            let (registry, status) = state(&files);
+            let (loader, _) = loader(handle, &files, &cache, "", &registry, &status);
+            let (stop, stopped) = watch::channel(false);
+            let (waiter, bound) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
+            let task = lanes(handle, loader, stopped, (&waiter, &bound));
+            let mut seen = status.subscribe();
+            let mut listed = Vec::new();
+            for (passes, change) in [(2, false), (4, true)] {
+                if change {
+                    (case.change)(&files);
+                    waiter.tick();
+                    waiter.tick();
+                }
+                let looked = matches!(within(seen.wait_for(|n| *n >= passes)).await, Some(Ok(_)));
+                assert!(looked, "{}: no pass", case.name);
+                let objects: Vec<String> = status
+                    .report()
+                    .place
+                    .objects
+                    .iter()
+                    .map(|object| object.name.clone())
+                    .collect();
+                listed.push(objects);
+            }
+            assert_eq!(listed.first(), listed.get(1), "{}", case.name);
+            assert_eq!(listed.first().map(Vec::len), Some(2), "{}", case.name);
+            stop.send_replace(true);
+            let joined = within(task).await;
+            assert!(
+                matches!(joined, Some(Ok(()))),
+                "{}: the loop is joined",
+                case.name
+            );
+        }
+    });
+}
+
+/// Semaphore `assignClaims`: a saved set that stands in for a file that does not parse yields its name to a file that
+/// is readable, also in the same prefix.
+#[test]
+fn a_readable_file_takes_the_name_of_a_stand_in_beside_it() {
+    run(|handle| async move {
+        let handle = &handle;
+        let files = Arc::new(Bucket::default());
+        let cache = Cache::default();
+        lock(&files.files).insert("f.yaml".to_owned(), FLAG.to_owned());
+        lock(&files.files).insert(
+            "one/a.yaml".to_owned(),
+            "name: x\nflags:\n  - key: f.yaml\n".to_owned(),
+        );
+        run_once(handle, &files, &cache, "").await;
+        unparsable(&files);
+        lock(&files.files).insert(
+            "g.yaml".to_owned(),
+            FLAG.to_owned() + &FLAG.replace("f:", "g:"),
+        );
+        lock(&files.files).insert(
+            "one/z.yaml".to_owned(),
+            "name: x\nflags:\n  - key: g.yaml\n".to_owned(),
+        );
+        assert_eq!(look(handle, &files, &cache, "").await.served, ["x:2"]);
+    });
+}
+
+/// The restore runs before the lanes: a segment store that never answers holds it only until the stop or the bound.
+#[test]
+fn a_restore_does_not_wait_for_a_silent_segment_store() {
+    run(|handle| async move {
+        let handle = &handle;
+        struct Case {
+            name: &'static str,
+            stop_first: bool,
+        }
+        let cases = [
+            Case {
+                name: "the stop comes",
+                stop_first: true,
+            },
+            Case {
+                name: "the bound runs out",
+                stop_first: false,
+            },
+        ];
+        for case in cases {
+            let (files, cache) = source(false);
+            lock(&files.files).insert(
+            "seg/s.yaml".to_owned(),
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, connection: v, mode: snapshot}\n"
+                .to_owned(),
+        );
+            lock(&files.files).insert(
+                "one/a.yaml".to_owned(),
+                "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n"
+                    .to_owned(),
+            );
+            run_once(handle, &files, &cache, "").await;
+            files.store.hang();
+            lock(&files.down).push("one/");
+            let reads = files.store.set_reads();
+            let (registry, status) = state(&files);
+            let (loader, _) = loader(handle, &files, &cache, "", &registry, &status);
+            let (stop, stopped) = watch::channel(false);
+            let (waiter, bound) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
+            let task = lanes(handle, loader, stopped, (&waiter, &bound));
+            let stuck = within(async {
+                while files.store.set_reads() == reads {
+                    sr_rt::yield_now().await;
+                }
+            })
+            .await;
+            assert!(
+                stuck.is_some(),
+                "{}: the restore reads the store",
+                case.name
+            );
+            if !case.stop_first {
+                bound.tick();
+                let served = within(async {
+                    while registry.load().sets().count() == 0 {
+                        sr_rt::yield_now().await;
+                    }
+                })
+                .await;
+                assert!(
+                    served.is_some(),
+                    "{}: the restored set is served",
+                    case.name
+                );
+            }
+            stop.send_replace(true);
+            let joined = within(task).await;
+            assert!(
+                matches!(joined, Some(Ok(()))),
+                "{}: the run ends",
+                case.name
+            );
+            let saved: Vec<String> = lock(&cache.0).iter().map(|set| set.name.clone()).collect();
+            assert_eq!(saved, ["a"], "{}: the copy is kept", case.name);
+        }
+    });
+}
+
+/// A clock that stands still.
+struct Epoch;
+
+impl Clock for Epoch {
+    fn now(&self) -> sr_time::Timestamp {
+        sr_time::Timestamp::UNIX_EPOCH
+    }
+}
+
+/// A cache directory that is refused is not in use: `/info` does not show it, and nothing is counted as a failed save.
+#[test]
+fn a_refused_cache_directory_is_not_shown_as_in_use() {
+    run(|handle| async move {
+        let handle = &handle;
+        let base = TempDir::new();
+        let file = base.path().join("cache");
+        std::fs::write(&file, "not a directory").unwrap();
+        let (files, cache) = source(false);
+        let (registry, status) = state(&files);
+        let (loader, places) = loader(handle, &files, &cache, "", &registry, &status);
+        let loader = loader.with_cache(Box::new(StateDir::new(handle, &file, Arc::new(Epoch))));
+        let (stop, stopped) = watch::channel(false);
+        let (waiter, bound) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
+        let task = lanes(handle, loader, stopped, (&waiter, &bound));
+        let want = u64::try_from(places).unwrap_or_default();
+        let looked = matches!(
+            within(status.subscribe().wait_for(|n| *n >= want)).await,
+            Some(Ok(_))
+        );
+        assert!(looked, "no pass");
+        stop.send_replace(true);
+        let joined = within(task).await;
+        assert!(matches!(joined, Some(Ok(()))), "the run ends");
+        let state = status.cache_state();
+        assert_eq!((state.enabled, state.save_errors), (false, 0));
+    });
+}
+
+/// As a first pass refuses it: a restored flag set with a segment connection that has no adapter is not served.
+#[test]
+fn a_restored_flag_set_with_a_connection_without_adapter_is_not_served() {
+    run(|handle| async move {
+        let handle = &handle;
+        struct Case {
+            name: &'static str,
+            /// The type that connection `v` has at the restart, none when it can be used.
+            kind: Option<&'static str>,
+            /// The flag sets served after the restart, and the lines that refuse one.
+            want: (&'static [&'static str], usize),
+        }
+        let cases = [
+            Case {
+                name: "the connection can be used",
+                kind: None,
+                want: (&["a:1"], 0),
+            },
+            Case {
+                name: "the connection has no adapter",
+                kind: Some("redis"),
+                want: (&[], 1),
+            },
+        ];
+        for case in cases {
+            let (files, cache) = source(false);
+            lock(&files.files).insert(
+            "seg/s.yaml".to_owned(),
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, connection: v}\n"
+                .to_owned(),
+        );
+            lock(&files.files).insert(
+                "one/a.yaml".to_owned(),
+                "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n"
+                    .to_owned(),
+            );
+            run_once(handle, &files, &cache, "").await;
+            if let Some(kind) = case.kind {
+                lock(&files.unusable).insert("v".to_owned(), kind.to_owned());
+            }
+            // only the copy can give the flag set
+            lock(&files.down).push("one/");
+            let logs = capture(&files);
+            let (served, _) = run_once(handle, &files, &cache, "").await;
+            assert_eq!(served, case.want.0, "{}: served", case.name);
+            let told = logs.lines_with("of a type this relay cannot use");
+            assert_eq!(told, case.want.1, "{}: told", case.name);
+        }
+    });
+}
+
+/// Go keeps everything that a place published while the place cannot be listed, also when one of its flag sets is the
+/// restored one of a flag set file that is not usable.
+#[test]
+fn a_restored_stand_in_does_not_make_an_unlistable_place_read_its_files() {
+    run(|handle| async move {
+        let handle = &handle;
+        let (files, cache) = source(false);
+        lock(&files.files).insert("g.yaml".to_owned(), FLAG.replace("f:", "g:"));
+        lock(&files.files).insert(
+            "one/c.yaml".to_owned(),
+            "apiKeys: [set-c]\nflags:\n  - key: g.yaml\n".to_owned(),
+        );
+        run_once(handle, &files, &cache, "").await;
+        lock(&files.files).insert("one/a.yaml".to_owned(), "apiKeys: [".to_owned());
+        let (registry, status) = state(&files);
+        let (loader, _) = loader(handle, &files, &cache, "", &registry, &status);
+        let (stop, stopped) = watch::channel(false);
+        let (schedule, bound) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
+        let task = lanes(handle, loader, stopped, (&schedule, &bound));
+        let served = || {
+            let mut served: Vec<String> = registry
+                .load()
+                .sets()
+                .map(|set| format!("{}:{}", set.name, set.flags.len()))
+                .collect();
+            served.sort();
+            served
+        };
+        let mut seen = status.subscribe();
+        let mut passed = async |count: u64| {
+            let reached = matches!(within(seen.wait_for(|n| *n >= count)).await, Some(Ok(_)));
+            assert!(reached, "pass {count} did not end");
+        };
+        // one pass of each of the two places
+        passed(2).await;
+        assert_eq!(served(), ["a:1", "c:1"], "restored and read");
+        lock(&files.down).push("one/");
+        let two = format!("{}{}", FLAG.replace("f:", "g:"), FLAG.replace("f:", "h:"));
+        lock(&files.files).insert("g.yaml".to_owned(), two);
+        // two ticks for each place: a tick may release a place that already passed in this round
+        for next in 3..=6 {
+            schedule.tick();
+            passed(next).await;
+        }
+        assert_eq!(served(), ["a:1", "c:1"], "unlistable");
+        lock(&files.down).clear();
+        for next in 7..=10 {
+            schedule.tick();
+            passed(next).await;
+        }
+        assert_eq!(served(), ["a:1", "c:2"], "listed again");
+        stop.send_replace(true);
+        let joined = within(task).await;
+        assert!(matches!(joined, Some(Ok(()))), "the loop is joined");
+    });
+}
+
+/// The copy is read as the source is (semaphore `Consumer.Seed` loads it through the same engine).
+#[test]
+fn a_restart_serves_from_the_copy_what_was_served_live() {
+    run(|handle| async move {
+        let handle = &handle;
+        struct Case {
+            name: &'static str,
+            utf16: bool,
+            refused: &'static [&'static str],
+            want: &'static [&'static str],
+        }
+        let cases = [
+            Case {
+                name: "UTF-16 flag set, flag and segments files",
+                utf16: true,
+                refused: &[],
+                want: &["a:2", "default:2"],
+            },
+            Case {
+                name: "a flag the operator refuses stays out",
+                utf16: false,
+                refused: &["x-tenant"],
+                want: &["a:1", "default:1"],
+            },
+        ];
+        for case in cases {
+            let (files, cache) = source(false);
+            files.utf16.store(case.utf16, Ordering::Relaxed);
+            {
+                let mut all = lock(&files.files);
+                all.insert(
+                "f.yaml".to_owned(),
+                format!(
+                    "{FLAG}g:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n  spanAttributes:\n    requestHeaders: [x-tenant]\n"
+                ),
+            );
+                all.insert(
+                    "one/a.yaml".to_owned(),
+                    "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: s.yaml\n"
+                        .to_owned(),
+                );
+                all.insert(
+                "s.yaml".to_owned(),
+                "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - name: beta\n    connection: v\n".to_owned(),
+            );
+            }
+            let live = look(handle, &files, &cache, "f.yaml").await;
+            assert_eq!(live.served, ["a:2", "default:2"], "{}: live", case.name);
+            lock(&files.down).extend([ROOT]);
+            *lock(&files.refused) = case.refused.iter().map(|&name| name.to_owned()).collect();
+            let restored = look(handle, &files, &cache, "f.yaml").await;
+            assert_eq!(restored.served, case.want, "{}", case.name);
+        }
+    });
+}
+
+/// A build that is not served drops nothing of the saved copy of a restored flag set: when the listing fails later,
+/// the restored flags still stand in.
+#[test]
+fn a_build_that_is_not_served_keeps_the_saved_copy_of_a_restored_flag_set() {
+    run(|handle| async move {
+        let handle = &handle;
+        let (files, cache) = source(false);
+        {
+            let mut all = lock(&files.files);
+            let set = "apiKeys: [set-a]\nflags:\n  - prefix: p/\n";
+            all.insert("one/a.yaml".to_owned(), set.to_owned());
+            all.insert("p/f.yaml".to_owned(), FLAG.to_owned());
+        }
+        run_once(handle, &files, &cache, "").await;
+        lock(&files.files).remove("p/f.yaml");
+
+        let (registry, status) = state(&files);
+        let (loader, places) = loader(handle, &files, &cache, "", &registry, &status);
+        let places = u64::try_from(places).unwrap_or_default();
+        let (stop, stopped) = watch::channel(false);
+        let (schedule, bound) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
+        let task = lanes(handle, loader, stopped, (&schedule, &bound));
+        let mut seen = status.subscribe();
+        let looked = matches!(
+            within(seen.wait_for(|passes| *passes >= places && status.flag_sources_read())).await,
+            Some(Ok(_))
+        );
+        assert!(looked, "not every place was looked at");
+        let flags = || {
+            let sets = registry.load();
+            sets.sets().map(|set| set.flags.len()).collect::<Vec<_>>()
+        };
+        assert_eq!(flags(), [1], "the emptied prefix is refused");
+
+        lock(&files.down).push("p/");
+        // a tick lets the lane of one place pass, the one that has waited longest: two rounds reach both
+        for _ in 0..places.saturating_mul(2) {
+            let next = status.passes().saturating_add(1);
+            schedule.tick();
+            let looked = matches!(
+                within(seen.wait_for(|passes| *passes >= next)).await,
+                Some(Ok(_))
+            );
+            assert!(looked, "no further pass");
+        }
+        assert_eq!(flags(), [1], "the listing fails");
+        stop.send_replace(true);
+        let joined = within(task).await;
+        assert!(matches!(joined, Some(Ok(()))), "the loop is joined");
+    });
+}
+
+/// The lines the registry of the next runs writes.
+fn capture(files: &Bucket) -> sr_log::Capture {
+    let capture = sr_log::Capture::default();
+    *lock(&files.log) = Some(Logger::new(
+        sr_log::Format::Text,
+        sr_log::Level::Debug,
+        Arc::new(capture.clone()),
+    ));
+    capture
+}

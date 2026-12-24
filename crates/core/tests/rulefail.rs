@@ -21,7 +21,7 @@ use sr_core::ratelimit::Elapsed;
 use sr_core::rulefail::RuleFailureLog;
 use sr_core::state::FlagSetState;
 use sr_core::trace::Child;
-use sr_eval::{Clock, Context, PreparedFlag, Queries};
+use sr_eval::{Clock, Context, PreparedFlag, Queries, RuleFailure};
 use sr_log::{Capture, Format, Level, Logger};
 use sr_time::Timestamp;
 use support::run;
@@ -301,4 +301,35 @@ fn a_flag_list_answers_the_named_flags_that_exist_in_key_order() {
             assert_eq!(got, want, "{name}");
         }
     });
+}
+
+#[test]
+fn a_rule_over_the_limit_is_told_apart_from_one_that_fails() {
+    let cases = [
+        (
+            "over the limit",
+            true,
+            "the jsonlogic query needs more work or memory than the limit allows: it does not match",
+        ),
+        (
+            "failing",
+            false,
+            "error while evaluating the jsonlogic query: it does not match",
+        ),
+    ];
+    for (name, limit, want) in cases {
+        let log = Capture::default();
+        let failures = relay_log(&Arc::new(Millis::default()), &log);
+        failures.note(
+            "a",
+            "f",
+            &[RuleFailure {
+                rule_index: 2,
+                limit,
+            }],
+        );
+        let text = log.text();
+        assert!(text.contains(want), "{name}: {text}");
+        assert!(text.contains("rule_index=2"), "{name}: {text}");
+    }
 }

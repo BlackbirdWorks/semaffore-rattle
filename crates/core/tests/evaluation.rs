@@ -14,7 +14,7 @@ use seg_support::{ManualTicker, MemoryStore};
 use sr_config::{Flags, Layout, MissingKey, SegmentOnError};
 use sr_core::evaluation::{evaluate_many_in, evaluate_one_in};
 use sr_core::segments::{default_key, LookupSpec, Normalize, Segments};
-use sr_core::state::{FlagSetState, SegmentsHandle};
+use sr_core::state::{FlagSetState, SegmentsHandle, Snapshot};
 use sr_core::trace::{Attr, Child, Parent, Span, SpanEnd, SpanKind, Trace};
 use sr_eval::{Clock, Context, Queries};
 use sr_rules::SegmentStatus;
@@ -273,5 +273,35 @@ fn the_span_says_whether_the_store_was_asked() {
             }
             assert_eq!(lines(&seen), case.want, "{}", case.name);
         }
+    });
+}
+
+#[test]
+fn the_public_flag_set_asks_the_segments_of_the_set_a_flag_came_from() {
+    run(|_| async move {
+        let store = Arc::new(MemoryStore::new());
+        let with = flag_set(Some(looked_up(&store)));
+        let flags =
+            Flags::from_yaml("other:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n")
+                .unwrap()
+                .0;
+        let queries = Queries::for_flags(flags.values());
+        let without = FlagSetState::new(
+            "b".to_owned(),
+            Vec::new(),
+            (flags.into_iter().collect(), queries),
+            "1".to_owned(),
+            Arc::default(),
+        );
+        let public = Snapshot::new(vec![with, without]).public().unwrap();
+        let (mut span, seen) = span();
+        let wanted = BTreeSet::new();
+        let got = evaluate_many_in(&public, &wanted, &context("alice"), &Fixed, &mut span).await;
+        let got: Vec<(&str, &str)> = got
+            .iter()
+            .map(|(key, outcome)| (*key, outcome.variation.as_ref()))
+            .collect();
+        assert_eq!(got, [("asks", "on"), ("other", "a"), ("plain", "off")]);
+        assert!(lines(&seen).contains(&"store_calls=1".to_owned()));
     });
 }

@@ -373,3 +373,13 @@ fn serve(mut stream: TcpStream, (status, body): (&str, &str), seen: &Mutex<Vec<V
         body.len()
     );
 }
+
+/// Whether `mkfifo` made a named pipe in the place of what was at `path`; false when the machine has no such command.
+#[must_use]
+pub fn make_fifo(path: &Path) -> bool {
+    std::fs::remove_file(path).unwrap();
+    Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .is_ok_and(|status| status.success())
+}

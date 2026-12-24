@@ -14,8 +14,23 @@ mod common;
 #[allow(dead_code)]
 #[path = "relay/rig.rs"]
 mod rig;
+#[path = "common/seg_store.rs"]
+mod seg_store;
 
-use std::sync::Arc;
+use std::collections::hash_map::RandomState;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use sr_config::SegmentsDocument;
+use sr_core::loader::Loader;
+use sr_core::poll::{TimerWaiter, Waiter};
+use sr_core::segments::{
+    meta_key, CallBound, Command, ConnStates, Due, MetaRead, PassLines, Reply, SegmentSetup,
+    Segments, Store, StoreError, Ticker,
+};
+use sr_core::source::{Object, ObjectInfo, Source, SourceError};
+use sr_core::state::{Registry, Status as Readiness};
 
 use sr_config::Sampler;
 use sr_core::source::BoxFuture;
@@ -27,10 +42,11 @@ use sr_log::Logger;
 use sr_otel::{Env, InMemorySpanExporter, OtelTracer, Settings, SpanData, Variables};
 use sr_otlp::common::Value;
 use sr_otlp::trace::{SpanKind, Status};
-use sr_rt::Handle;
+use sr_rt::{oneshot, race2, Handle, ManualTimer};
 
-use common::{exchange, run, wiring};
+use common::{exchange, free_port, parts, run, tracer_env, wiring, TempDir};
 use rig::{decode, prepare, standard_files, Served, TENANT};
+use seg_store::MemoryStore;
 
 const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const PARENT: &str = "00f067aa0ba902b7";
@@ -539,5 +555,292 @@ fn the_host_header_is_split_without_brackets() {
             );
             app.served.stop().await;
         }
+    });
+}
+
+/// A tracer that keeps its spans.
+fn recording(handle: &Handle) -> (SharedTracer, Arc<InMemorySpanExporter>) {
+    let exporter = Arc::new(InMemorySpanExporter::default());
+    let tracer = OtelTracer::with_simple_exporter(
+        &settings(false, &[]),
+        &tracer_env(handle),
+        Arc::<InMemorySpanExporter>::clone(&exporter),
+    );
+    (Arc::new(tracer), exporter)
+}
+
+/// A segment store whose calls never answer.
+struct SilentStore;
+
+impl Store for SilentStore {
+    fn round_trip<'a>(
+        &'a self,
+        _: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn members<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String, RandomState>>, StoreError>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn size<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn metadata<'a>(&'a self, _: &'a [String]) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// A clock of the segment caches that never moves.
+struct Still;
+
+impl Ticker for Still {
+    fn elapsed(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+/// A waiter whose every wait is over at once.
+struct Elapsed;
+
+impl Waiter for Elapsed {
+    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// The segments of `entries` over `store` on the connection `audiences`.
+fn segments_of(entries: &str, store: Arc<dyn Store>, waiter: Arc<dyn Waiter>) -> Segments {
+    let setup = SegmentSetup {
+        states: ConnStates::default(),
+        call: CallBound::new(None, waiter),
+        stores: BTreeMap::from([("audiences".to_owned(), store)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(Still),
+        lru: None,
+        max_id: 0,
+    };
+    let text = format!("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {entries}\n");
+    setup.build(&SegmentsDocument::from_yaml(&text).unwrap().segments)
+}
+
+/// A wait that no row lets end.
+fn never() -> Arc<dyn Waiter> {
+    Arc::new(TimerWaiter::new(Arc::new(ManualTimer::new())))
+}
+
+async fn watch_pass(segments: &Segments, tracer: &SharedTracer) -> usize {
+    let mut lines = PassLines::default();
+    segments
+        .watch_pass_lines("audiences", Due::ALL, Some(tracer), &mut lines)
+        .await
+}
+
+fn all_attributes(span: &SpanData) -> BTreeMap<String, String> {
+    span.attributes
+        .iter()
+        .map(|pair| {
+            let value = match pair.value() {
+                Value::String(text) => text.clone(),
+                Value::Int(number) => number.to_string(),
+                other => format!("{other:?}"),
+            };
+            (pair.key().to_owned(), value)
+        })
+        .collect()
+}
+
+fn assert_segment_span(span: &SpanData, want_name: &str) {
+    let want: BTreeMap<String, String> = [
+        ("semaphore.work", "background"),
+        ("semaphore.component", "segments"),
+        ("semaphore.segment.connection", "audiences"),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    .collect();
+    assert_eq!(span.name, want_name);
+    assert!(matches!(span.kind, SpanKind::Internal));
+    assert!(span.parent.is_none());
+    assert_eq!(span.scope, "semaphore");
+    assert_eq!(all_attributes(span), want, "{want_name}");
+    assert_eq!(span.status, Status::Unset, "{want_name}");
+    let rendered = format!("{span:?}");
+    assert!(!rendered.contains("secret-seg"), "{want_name}");
+}
+
+/// Port of Go `TestRunVersions_BackgroundSpans_CutIsNoError`: dropping an in-flight segment refresh ends without error.
+#[test]
+fn segment_background_span_cut_by_shutdown_is_no_error() {
+    run(|handle| async move {
+        let (tracer, exporter) = recording(&handle);
+        let segments = segments_of(
+            "{name: secret-seg, connection: audiences, mode: snapshot, version: {key: ver, interval: 1s}}",
+            Arc::new(SilentStore),
+            never(),
+        );
+        let cut = sr_rt::now_or_never(watch_pass(&segments, &tracer));
+        assert_eq!(cut, None);
+        let spans = exporter.finished_spans();
+        assert_eq!(spans.len(), 1);
+        assert_segment_span(&spans[0], "segments snapshot refresh");
+    });
+}
+
+/// A lookup segment whose convention metadata read is denied emits one span for the pass that discovered the denial,
+/// and no phantom `segments version check` span while backed off.
+#[test]
+fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off() {
+    run(|handle| async move {
+        let (tracer, exporter) = recording(&handle);
+        let store = Arc::new(MemoryStore::default());
+        store.put_meta(&meta_key("", "secret-look"), MetaRead::Denied);
+        let segments = segments_of(
+            "{name: secret-look, connection: audiences, mode: lookup, lru: {hold: false}}",
+            store,
+            never(),
+        );
+        assert_eq!(watch_pass(&segments, &tracer).await, 0);
+        assert_eq!(watch_pass(&segments, &tracer).await, 0);
+        let spans = exporter.finished_spans();
+        assert_eq!(spans.len(), 1);
+        assert_segment_span(&spans[0], "segments version check");
+    });
+}
+
+#[test]
+fn the_lookup_span_of_a_call_over_its_bound_says_timeout_as_in_semaphore() {
+    run(|handle| async move {
+        let (tracer, exporter) = recording(&handle);
+        let segments = segments_of(
+            "{name: s, connection: audiences, mode: lookup, lru: {hold: false}}",
+            Arc::new(SilentStore),
+            Arc::new(Elapsed),
+        );
+        let mut request = tracer.background(Component::Segments, "test");
+        let _ = segments
+            .prefetch_traced(&[("s", "u")], &request.trace())
+            .await;
+        request.finish(SpanEnd::default());
+        let spans = exporter.finished_spans();
+        let span = spans.iter().find(|s| s.name == "segmentLookups").unwrap();
+        assert_eq!(
+            attr(span, "semaphore.segment.result").as_deref(),
+            Some("timeout")
+        );
+        assert_eq!(span.status, Status::Error("timeout".to_owned()));
+    });
+}
+
+/// A loader of one flag set of one flag over files in `dir`, traced.
+async fn one_set_loader(
+    handle: &Handle,
+    dir: &TempDir,
+    listing: Option<Arc<dyn Source>>,
+) -> (Loader, Arc<InMemorySpanExporter>) {
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("sets")).unwrap();
+    std::fs::write(
+        root.join("sets/a.yaml"),
+        "name: a\nflags:\n  - key: f.yaml\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("f.yaml"),
+        "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+    )
+    .unwrap();
+    let yaml = format!(
+        "version: 2\nconnections:\n  one: {{type: file, path: {}}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: sets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{}\"}}\n",
+        root.display(),
+        free_port()
+    );
+    let mut parts = parts(handle, &yaml).await;
+    if let Some(source) = listing {
+        parts.sources.insert("one".to_owned(), source);
+    }
+    let (tracer, exporter) = recording(handle);
+    let loader = Loader::new(
+        handle,
+        parts.loader,
+        parts.sources,
+        Arc::new(Registry::new()),
+        Arc::new(Readiness::new()),
+    )
+    .with_tracer(tracer);
+    (loader, exporter)
+}
+
+fn polls(exporter: &InMemorySpanExporter) -> Vec<SpanData> {
+    let mut spans = exporter.finished_spans();
+    spans.retain(|span| span.name == "flagsource poll");
+    spans
+}
+
+/// Semaphore `lane.endPass`: the span of a pass says how many keys the listings held and how many flag sets changed.
+#[test]
+fn the_poll_span_counts_what_was_listed_and_what_changed() {
+    run(|handle| async move {
+        let dir = TempDir::new();
+        let (mut loader, exporter) = one_set_loader(&handle, &dir, None).await;
+        loader.pass().await;
+        loader.pass().await;
+        let got: Vec<[String; 2]> = polls(&exporter)
+            .iter()
+            .map(|span| {
+                let attrs = all_attributes(span);
+                [
+                    "semaphore.flagsource.listed",
+                    "semaphore.flagsource.changed",
+                ]
+                .map(|key| attrs[key].clone())
+            })
+            .collect();
+        assert_eq!(got, [["1", "1"], ["1", "0"]]);
+    });
+}
+
+/// A source whose listing never answers; it says when it was asked.
+struct Hanging(Mutex<Option<oneshot::Sender<()>>>);
+
+impl Source for Hanging {
+    fn list<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+        if let Some(asked) = self.0.lock().unwrap().take() {
+            let _ = asked.send(());
+        }
+        Box::pin(std::future::pending())
+    }
+
+    fn read<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// Semaphore `lane.endPass`: a pass that the stop of the relay cuts is `cancelled`, which is not an error.
+#[test]
+fn a_pass_that_is_cut_has_the_cancelled_result() {
+    run(|handle| async move {
+        let dir = TempDir::new();
+        let (asked, told) = oneshot::channel();
+        let source: Arc<dyn Source> = Arc::new(Hanging(Mutex::new(Some(asked))));
+        let (mut loader, exporter) = one_set_loader(&handle, &dir, Some(source)).await;
+        // the pass is polled first and dropped with the race once its listing was asked
+        let _ = race2(loader.pass(), told).await;
+        let spans = polls(&exporter);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].status, Status::Unset);
+        assert_eq!(
+            all_attributes(&spans[0])["semaphore.flagsource.result"],
+            "cancelled"
+        );
     });
 }

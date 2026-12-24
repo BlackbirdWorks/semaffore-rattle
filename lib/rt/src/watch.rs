@@ -300,6 +300,23 @@ impl<T> Receiver<T> {
     }
 }
 
+impl Receiver<bool> {
+    /// Waits until the value is `true`, the current one included. It is marked seen.
+    ///
+    /// Apart from [`Receiver::wait_for`], whose future holds its predicate: Rattle refuses another crate that awaits
+    /// such a future (a compiler bug).
+    ///
+    /// # Errors
+    ///
+    /// [`RecvError`] if every sender is gone and the last value is `false`.
+    pub async fn wait_true(&mut self) -> Result<(), RecvError> {
+        while !*self.borrow_and_update() {
+            self.changed().await?;
+        }
+        Ok(())
+    }
+}
+
 impl<T> Clone for Receiver<T> {
     fn clone(&self) -> Self {
         {

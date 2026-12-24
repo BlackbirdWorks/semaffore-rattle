@@ -1,5 +1,6 @@
 //! The ports of the core that the store serves.
 
+use std::collections::hash_map::RandomState;
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -55,7 +56,10 @@ impl ValkeyStore {
     }
 
     /// The members of a set, read with `SSCAN` pages; `None` when the key does not exist.
-    async fn scan_all(&self, key: &str) -> Result<Option<HashSet<String>>, StoreError> {
+    async fn scan_all(
+        &self,
+        key: &str,
+    ) -> Result<Option<HashSet<String, RandomState>>, StoreError> {
         // the core's port names the hasher of the default set
         let mut members = HashSet::with_hasher(sr_hashseed::state());
         let mut cursor = String::from("0");
@@ -168,7 +172,7 @@ impl Store for ValkeyStore {
     fn members<'a>(
         &'a self,
         key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+    ) -> BoxFuture<'a, Result<Option<HashSet<String, RandomState>>, StoreError>> {
         Box::pin(self.scan_all(key))
     }
 

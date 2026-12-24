@@ -1,0 +1,21 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "sr_valkey",
+    const_eval = True,
+    crate_edition = "2021",
+    visibility = [
+        "//crates/semaffore:__pkg__",
+    ],
+    deps = [
+        "//crates/config:sr_config",
+        "//crates/core:sr_core",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/log:sr_log",
+        "//lib/resp:sr_resp",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "//lib/tls:sr_tls",
+        "@rattle//library/std",
+    ],
+)

@@ -1,5 +1,6 @@
 //! Flush and stop both signals within one bound.
 
+use sr_core::source::BoxFuture;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,6 +57,20 @@ where
 
 /// Flush and stop the tracer and the metrics, abandoned once `waiter` reaches `bound`.
 pub async fn shutdown_bounded(
+    traces: Option<Arc<OtelTracer>>,
+    metrics: Option<RuntimeMetrics>,
+    bound: Duration,
+    clock: &dyn Elapsed,
+    waiter: &dyn Waiter,
+) -> ShutdownOutcome {
+    // TODO(rattle-route): boxed to get past compiler proof bug, remove
+    let run: BoxFuture<'_, ShutdownOutcome> = Box::pin(shutdown_bounded_unboxed(
+        traces, metrics, bound, clock, waiter,
+    ));
+    run.await
+}
+
+async fn shutdown_bounded_unboxed(
     traces: Option<Arc<OtelTracer>>,
     metrics: Option<RuntimeMetrics>,
     bound: Duration,

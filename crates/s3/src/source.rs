@@ -146,6 +146,23 @@ struct Retry {
     load_limit: Duration,
 }
 
+// Functions, not closures: Rattle refuses another crate that awaits a future which holds a closure (a compiler bug).
+
+/// The default chain, cached.
+fn chain(context: &Context, retry: Retry) -> Arc<Cached> {
+    Arc::new(
+        Cached::new(Arc::new(default_chain(context)), context.clone())
+            .with_load_timeout(retry.load_limit),
+    )
+}
+
+/// The setting of a block that its kind needs, or the error of an incomplete block.
+fn needed(value: Option<&String>, connection: &str) -> Result<String, S3BuildError> {
+    value
+        .cloned()
+        .ok_or_else(|| S3BuildError::Credentials(connection.to_owned()))
+}
+
 /// The source of credentials the block names; no block is the default chain.
 async fn provider(
     secrets: &Secrets<'_>,
@@ -153,12 +170,6 @@ async fn provider(
     context: &Context,
     retry: Retry,
 ) -> Result<Arc<dyn Provide>, S3BuildError> {
-    let chain = || {
-        Arc::new(
-            Cached::new(Arc::new(default_chain(context)), context.clone())
-                .with_load_timeout(retry.load_limit),
-        )
-    };
     // said at start: the chain would fail every request at a profile it cannot use
     let kind = connection.credentials.as_ref().and_then(|block| block.kind);
     if matches!(
@@ -173,12 +184,10 @@ async fn provider(
         }
     }
     let Some(block) = connection.credentials.as_ref() else {
-        return Ok(chain());
+        return Ok(chain(context, retry));
     };
-    let incomplete = || S3BuildError::Credentials(secrets.name.to_owned());
-    let unusable = || S3BuildError::Secret(secrets.name.to_owned());
     let source: Arc<dyn Provide> = match block.kind.unwrap_or(CredentialsKind::Chain) {
-        CredentialsKind::Chain => return Ok(chain()),
+        CredentialsKind::Chain => return Ok(chain(context, retry)),
         CredentialsKind::Static => {
             let key = secrets
                 .get("accessKeyId", block.access_key_id.as_ref())
@@ -187,32 +196,33 @@ async fn provider(
                 .get("secretAccessKey", block.secret_access_key.as_ref())
                 .await?;
             let (Some(key), Some(secret)) = (key, secret) else {
-                return Err(unusable());
+                return Err(S3BuildError::Secret(secrets.name.to_owned()));
             };
             let token = secrets
                 .get("sessionToken", block.session_token.as_ref())
                 .await?;
-            let fixed =
-                Credentials::new(&key, &secret, token.as_deref(), None).map_err(|_| unusable())?;
+            let Ok(fixed) = Credentials::new(&key, &secret, token.as_deref(), None) else {
+                return Err(S3BuildError::Secret(secrets.name.to_owned()));
+            };
             return Ok(Arc::new(Static(fixed)));
         }
         CredentialsKind::WebIdentity => Arc::new(
             WebIdentity::new(
                 context.clone(),
-                block.role_arn.clone().ok_or_else(incomplete)?,
-                block.token_file.clone().ok_or_else(incomplete)?,
+                needed(block.role_arn.as_ref(), secrets.name)?,
+                needed(block.token_file.as_ref(), secrets.name)?,
                 block.session_name.clone(),
                 block.sts_endpoint.clone(),
             )
             .with_retry(retry.attempts, retry.max_backoff),
         ),
         CredentialsKind::AssumeRole => {
-            let role = block.role_arn.clone().ok_or_else(incomplete)?;
+            let role = needed(block.role_arn.as_ref(), secrets.name)?;
             let external = secrets
                 .get("externalId", block.external_id.as_ref())
                 .await?;
             Arc::new(
-                AssumeRole::new(context.clone(), chain(), role)
+                AssumeRole::new(context.clone(), chain(context, retry), role)
                     .with(
                         block.session_name.clone(),
                         external,

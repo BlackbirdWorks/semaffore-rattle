@@ -1705,6 +1705,14 @@ fn a_restored_flag_set_with_a_connection_without_adapter_is_not_served() {
     });
 }
 
+/// Waits for the status to count `count` passes.
+async fn passed(seen: &mut watch::Receiver<u64>, count: u64) {
+    let reached = within(GUARD, seen.wait_for(|n| *n >= count))
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+    assert!(reached, "pass {count} did not end");
+}
+
 /// Go keeps everything that a place published while the place cannot be listed, also when one of its flag sets is the
 /// restored one of a flag set file that is not usable.
 #[test]
@@ -1748,14 +1756,8 @@ fn a_restored_stand_in_does_not_make_an_unlistable_place_read_its_files() {
             served
         };
         let mut seen = status.subscribe();
-        let mut passed = async |count: u64| {
-            let reached = within(GUARD, seen.wait_for(|n| *n >= count))
-                .await
-                .is_ok_and(|waited| waited.is_ok());
-            assert!(reached, "pass {count} did not end");
-        };
         // one pass of each of the two places
-        passed(2).await;
+        passed(&mut seen, 2).await;
         assert_eq!(served(), ["a:1", "c:1"], "restored and read");
         lock(&files.down).push("one/");
         let two = format!("{}{}", FLAG.replace("f:", "g:"), FLAG.replace("f:", "h:"));
@@ -1763,13 +1765,13 @@ fn a_restored_stand_in_does_not_make_an_unlistable_place_read_its_files() {
         // two ticks for each place: a tick may release a place that already passed in this round
         for next in 3..=6 {
             schedule.tick();
-            passed(next).await;
+            passed(&mut seen, next).await;
         }
         assert_eq!(served(), ["a:1", "c:1"], "unlistable");
         lock(&files.down).clear();
         for next in 7..=10 {
             schedule.tick();
-            passed(next).await;
+            passed(&mut seen, next).await;
         }
         assert_eq!(served(), ["a:1", "c:2"], "listed again");
         stop.send_replace(true);

@@ -98,7 +98,10 @@ export SR_VALKEY_TLS_DIR=$work
 
 # --nocapture, so that a row that skipped itself is seen: here every server is up, and a skip is a failure
 log=$work/rows.log
-cargo test --locked -p sr-s3 -p sr-valkey -- --nocapture 2>&1 | tee "$log"
+{
+  cargo test --locked -p sr-s3 -p sr-valkey -- --nocapture
+  cargo test --locked -p semaffore --test emulator -- --nocapture
+} 2>&1 | tee "$log"
 if grep -q '^skipped:' "$log"; then
   echo "a gated row was skipped" >&2
   exit 1

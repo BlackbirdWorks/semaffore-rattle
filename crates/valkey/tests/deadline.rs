@@ -296,6 +296,10 @@ fn both_clients_carry_the_reconnect_wait() {
                 Client::Cluster(client) => client.send(0, &drop_me).await,
             };
             assert!(lost.is_err(), "{name}: {lost:?}");
+            // the keepalive of the lost connection sleeps until the task that dials has seen the loss
+            for _ in 0..1000 {
+                sr_rt::yield_now().await;
+            }
             // the periodic read of the slots of a cluster is a sleeper of its own
             let sleepers = if name == "cluster" { 2 } else { 1 };
             until("the dialler waits", || clock.sleepers() >= sleepers).await;

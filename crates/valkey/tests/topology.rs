@@ -108,6 +108,7 @@ fn link(handle: &Handle, fakes: &[&Fake], db: i64) -> Link {
         read_from: ReadFrom::Primary,
         io_timeout: Duration::from_secs(1),
         connect_timeout: Duration::from_secs(5),
+        write_timeout: std::time::Duration::from_secs(10),
         tls: None,
         credentials: None,
         db,

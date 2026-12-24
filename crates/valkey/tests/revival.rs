@@ -9,6 +9,7 @@
 mod store_support;
 mod support;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -27,6 +28,14 @@ fn reply(words: &[String]) -> Act {
         "SMISMEMBER" => send("*1\r\n:1\r\n"),
         _ => send("+OK\r\n"),
     }
+}
+
+/// Two lookups under way together: from then on a deadline fails only its caller, as in valkey-go.
+async fn share(store: &ValkeyStore) {
+    let commands = members("k");
+    let (one, two) = sr_rt::join2(store.round_trip(&commands), store.round_trip(&commands)).await;
+    one.unwrap();
+    two.unwrap();
 }
 
 struct Row {
@@ -75,6 +84,8 @@ impl Row {
 
     /// One lookup that the deadline of the call ends.
     async fn times_out(&self, handle: &Handle) {
+        // follows valkey-go (owner decision 2026-12-23): only a connection that two calls have shared outlives a
+        // deadline; `share` comes before this
         let before = self.clock.sleepers();
         let asked = Arc::clone(&self.store);
         let task = handle.spawn(async move { asked.round_trip(&members("k")).await });
@@ -97,6 +108,8 @@ fn a_connection_that_answers_late_is_not_given_up() {
             other => other,
         });
         let row = open(&handle, &fake, "connect: 120s, io: 60s").await;
+        held.add_permits(2);
+        share(&row.store).await;
         row.times_out(&handle).await;
         row.times_out(&handle).await;
         held.add_permits(8);
@@ -115,22 +128,30 @@ fn a_connection_that_answers_late_is_not_given_up() {
 #[test]
 fn a_silent_connection_is_given_up_when_the_try_has_waited_its_bound() {
     for (name, timeouts, bound) in [
-        ("the request timeout", "connect: 120s, io: 10s", 10),
+        // follows valkey-go (owner decision 2026-12-23); was `io: 10s`, 10: the keepalive's `PING` waits `timeouts.io`
+        // as well and is sent first, so the row takes the default request timeout, whose `PING` waits longer
+        ("the request timeout", "connect: 120s", 1),
         ("half the reconnect bound", "connect: 10s, io: 60s", 5),
     ] {
         run(|handle| async move {
             // the first connection that is asked a lookup never answers one
             let muted = OnceLock::new();
+            let shared = Arc::new(AtomicBool::new(false));
+            let after_share = Arc::clone(&shared);
             let fake = Fake::start(&handle, move |number, words| match reply(words) {
+                Act::Send(_) if muted.get() == Some(&number) => Act::Mute,
                 Act::Send(_)
-                    if words[0] == "SMISMEMBER" && *muted.get_or_init(|| number) == number =>
+                    if after_share.load(Ordering::SeqCst)
+                        && words[0] == "SMISMEMBER"
+                        && *muted.get_or_init(|| number) == number =>
                 {
                     Act::Mute
                 }
                 other => other,
             });
             let row = open(&handle, &fake, timeouts).await;
-            let idle = row.clock.sleepers();
+            share(&row.store).await;
+            shared.store(true, Ordering::SeqCst);
             row.times_out(&handle).await;
             row.times_out(&handle).await;
             let sent = || {
@@ -140,20 +161,23 @@ fn a_silent_connection_is_given_up_when_the_try_has_waited_its_bound() {
                     .filter(|c| c.starts_with("SMISMEMBER"))
                     .count()
             };
-            until("the try was sent", || sent() == 3).await;
+            until("the try was sent", || sent() == 5).await;
             row.clock
                 .advance(Duration::from_secs(bound) - Duration::from_millis(1));
             assert_eq!(row.since(&fake).1, 0, "{name}: before the bound");
             row.clock.advance(Duration::from_millis(1));
-            // the bound of the reconnect and the wait before the next dial
             until("given up", || {
-                row.since(&fake).1 == 1
-                    && row.revival.waits() == 1
-                    && row.clock.sleepers() >= idle + 2
+                row.since(&fake).1 == 1 && row.revival.waits() == 1
             })
             .await;
-            row.clock.advance(Duration::from_millis(50));
-            until("dialled again", || row.since(&fake).0 == 1).await;
+            // small steps over the wait before the next dial
+            until("dialled again", || {
+                if row.since(&fake).0 == 0 {
+                    row.clock.advance(Duration::from_millis(1));
+                }
+                row.since(&fake).0 == 1
+            })
+            .await;
             row.revival.tick();
             until("answered", || row.store.reconnects() == 1).await;
             assert_eq!(row.since(&fake), (1, 1), "{name}: after");

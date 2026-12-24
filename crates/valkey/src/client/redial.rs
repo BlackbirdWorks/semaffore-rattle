@@ -171,7 +171,7 @@ impl Dialler {
         let mut failures = 0_u32;
         loop {
             if let Some(lost) = connection.take() {
-                lost.broken().await;
+                sr_rt::race2(lost.broken(), lost.keep_alive()).await;
                 drop(self.shared.current.send_replace(None));
                 self.shared.redials.fetch_add(1, Ordering::Relaxed);
                 failures = 0;

@@ -217,6 +217,22 @@ fn io_timeout_of(set: Option<sr_config::Duration>, options: &GlideOptions) -> Du
     )
 }
 
+/// valkey-go's `ConnWriteTimeout` as semaphore sets it (`valkeydial.ClientOption`, Apache-2.0 library behaviour):
+/// `timeouts.io`, else ten lookup timeouts, at least a second and at most a minute.
+fn write_timeout_of(conn: &ValkeyConnection) -> Duration {
+    let lookup = conn
+        .lookup_timeout
+        .map_or(DEFAULT_LOOKUP_TIMEOUT, sr_config::Duration::get);
+    conn.timeouts.and_then(|t| t.io).map_or_else(
+        || {
+            lookup
+                .saturating_mul(10)
+                .clamp(Duration::from_secs(1), Duration::from_secs(60))
+        },
+        sr_config::Duration::get,
+    )
+}
+
 /// The name the certificate is checked against is the address host: another one is not served.
 fn refuse_server_name(name: &str, conn: &ValkeyConnection) -> Result<(), ValkeyBuildError> {
     if conn
@@ -312,6 +328,7 @@ async fn link(
         read_from: options.read_from.unwrap_or(ReadFrom::Primary),
         io_timeout: io_timeout_of(timeouts.and_then(|t| t.io), options),
         connect_timeout,
+        write_timeout: write_timeout_of(conn),
         tls,
         credentials,
         db: conn.db.unwrap_or(0),

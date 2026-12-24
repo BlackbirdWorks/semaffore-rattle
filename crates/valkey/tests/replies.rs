@@ -656,6 +656,12 @@ fn two_unanswered_lookups_replace_a_silent_connection() {
         let settings = ", atomic: false, lookupTimeout: 500ms, timeouts: {connect: 1m, io: 1m}";
         let store = store(&handle, &timer, &[fake.address.port()], settings, false).await;
         let commands = store_support::members("k");
+        // follows valkey-go (owner decision 2026-12-23); semaffore/GLIDE: no shared call before them. A connection
+        // that has never been shared is closed by the first deadline, with no reconnect to count
+        let (one, two) =
+            sr_rt::join2(store.round_trip(&commands), store.round_trip(&commands)).await;
+        one.unwrap();
+        two.unwrap();
         for lookup in ["first", "second"] {
             mute.store(lookup == "first", Ordering::SeqCst);
             let got = store.round_trip(&commands).await;

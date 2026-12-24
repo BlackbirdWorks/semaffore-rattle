@@ -26,6 +26,8 @@ pub struct Link {
     pub io_timeout: Duration,
     /// The bound of one connect.
     pub connect_timeout: Duration,
+    /// How long the keepalive's `PING` waits for its reply (valkey-go's `ConnWriteTimeout`).
+    pub write_timeout: Duration,
     /// Set when TLS is on.
     pub tls: Option<Arc<RustlsClient>>,
     /// The login, none without a password.
@@ -68,6 +70,7 @@ impl Link {
         settings.db = self.db;
         settings.connect_timeout = self.connect_timeout;
         settings.io_timeout = self.io_timeout;
+        settings.write_timeout = self.write_timeout;
         settings
     }
 

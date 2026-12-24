@@ -1,7 +1,10 @@
 //! One connection: a writer task and a reader task over a FIFO of requests in flight.
+//!
+//! What a deadline and silence do to it behaves as valkey-go v1.0.80, Apache-2.0 (`pipe.go`).
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -16,6 +19,10 @@ use super::{ClientError, Pipeline};
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(1);
+/// valkey-go's `ConnWriteTimeout` when none is set.
+const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// valkey-go's `DefaultTCPKeepAlive`, which is also the gap of its `PING`.
+const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(1);
 /// Most requests queued, and most written and not answered.
 const IN_FLIGHT: usize = 1024;
 const LIB_NAME: &str = "semaffore-rattle";
@@ -60,6 +67,10 @@ pub struct Settings {
     pub connect_timeout: Duration,
     /// The bound of one call; a later reply is read and discarded.
     pub io_timeout: Duration,
+    /// How long a keepalive `PING` waits for its reply before the connection is given up.
+    pub write_timeout: Duration,
+    /// How long nothing is received before a `PING` is sent.
+    pub keepalive: Duration,
 }
 
 impl Settings {
@@ -75,6 +86,8 @@ impl Settings {
             replica: false,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             io_timeout: DEFAULT_IO_TIMEOUT,
+            write_timeout: DEFAULT_WRITE_TIMEOUT,
+            keepalive: DEFAULT_KEEPALIVE,
         }
     }
 }
@@ -109,6 +122,43 @@ struct Shared {
     broken: watch::Sender<bool>,
     /// The TLS session owes bytes that only the writer may send.
     owes: Notify,
+    /// Calls that have begun and have not ended.
+    calls: AtomicUsize,
+    /// Set for good once two calls have been under way together: from then on a deadline fails only its caller.
+    pipelined: AtomicBool,
+    /// Reads from the socket, so that the keepalive knows whether the server has said anything.
+    received: AtomicU64,
+}
+
+/// One call. Given up while the connection has only ever served one call at a time, it takes the connection with it,
+/// as valkey-go's synchronous path does: nothing else reads the socket there, so the deadline is the socket's.
+struct Call<'a> {
+    shared: &'a Shared,
+    alone: bool,
+    answered: bool,
+}
+
+impl<'a> Call<'a> {
+    fn begin(shared: &'a Shared) -> Self {
+        let before = shared.calls.fetch_add(1, Ordering::AcqRel);
+        if before > 0 {
+            shared.pipelined.store(true, Ordering::Release);
+        }
+        Self {
+            shared,
+            alone: before == 0 && !shared.pipelined.load(Ordering::Acquire),
+            answered: false,
+        }
+    }
+}
+
+impl Drop for Call<'_> {
+    fn drop(&mut self) {
+        self.shared.calls.fetch_sub(1, Ordering::AcqRel);
+        if self.alone && !self.answered {
+            self.shared.fail(&ClientError::Timeout);
+        }
+    }
 }
 
 impl Shared {
@@ -159,6 +209,8 @@ pub struct Connection {
     queue: mpsc::Sender<Job>,
     timer: Arc<dyn Timer>,
     io_timeout: Duration,
+    write_timeout: Duration,
+    keepalive: Duration,
     writer: JoinHandle<()>,
     reader: JoinHandle<()>,
 }
@@ -185,6 +237,9 @@ impl Connection {
             in_flight: Mutex::new(InFlight::default()),
             broken: watch::channel(false).0,
             owes: Notify::new(),
+            calls: AtomicUsize::new(0),
+            pipelined: AtomicBool::new(false),
+            received: AtomicU64::new(0),
         });
         let (queue, jobs) = mpsc::channel(IN_FLIGHT);
         let writer = handle.spawn(write(Arc::clone(&shared), jobs));
@@ -194,18 +249,26 @@ impl Connection {
             queue,
             timer,
             io_timeout: settings.io_timeout,
+            write_timeout: settings.write_timeout,
+            keepalive: settings.keepalive,
             writer,
             reader,
         })
     }
 
     /// One round trip within the I/O timeout. The error reply of one command of a plain pipeline, and of one command of
-    /// an applied transaction, stays in the answer. A transaction is written whole and never sent again. A call that is
-    /// given up leaves its replies to be read and discarded.
+    /// an applied transaction, stays in the answer. A transaction is written whole and never sent again.
+    ///
+    /// A call that is given up, by the timeout or by its caller, ends the connection while no two calls have ever been
+    /// under way together; afterwards its replies are read and discarded and the connection stays.
     ///
     /// # Errors
     /// [`ClientError`].
     pub async fn send(&self, pipeline: &Pipeline) -> Result<Vec<Value>, ClientError> {
+        self.send_within(pipeline, self.io_timeout).await
+    }
+
+    async fn send_within(&self, pipeline: &Pipeline, limit: Duration) -> Answer {
         let (bytes, replies) = pipeline.encode()?;
         if replies == 0 {
             return Ok(Vec::new());
@@ -219,6 +282,7 @@ impl Connection {
             replies,
             answer,
         };
+        let mut call = Call::begin(&self.shared);
         let exchange = async {
             if self.queue.send(job).await.is_err() {
                 return Err(self.shared.failure());
@@ -228,10 +292,34 @@ impl Connection {
                 .await
                 .unwrap_or_else(|_| Err(self.shared.failure()))
         };
-        let replies = sr_rt::timeout(&*self.timer, self.io_timeout, exchange)
-            .await
-            .map_err(|_| ClientError::Timeout)??;
+        let outcome = sr_rt::timeout(&*self.timer, limit, exchange).await;
+        call.answered = outcome.is_ok();
+        // before the caller learns of it
+        drop(call);
+        let replies = outcome.map_err(|_| ClientError::Timeout)??;
         pipeline.answer(replies)
+    }
+
+    /// Asks `PING` when a whole keepalive gap has passed with nothing received, and gives the connection up when the
+    /// reply does not come within the write timeout. Never ends; drop it once the connection is broken.
+    pub(super) async fn keep_alive(&self) {
+        let mut ping = Pipeline::new();
+        ping.cmd("PING");
+        let mut seen = self.shared.received.load(Ordering::Acquire);
+        loop {
+            sr_rt::sleep(&*self.timer, self.keepalive).await;
+            let now = self.shared.received.load(Ordering::Acquire);
+            // a call alone on the connection has its own deadline, which ends it
+            let alone = !self.shared.pipelined.load(Ordering::Acquire)
+                && self.shared.calls.load(Ordering::Acquire) > 0;
+            if now == seen && !alone {
+                let answer = self.send_within(&ping, self.write_timeout).await;
+                if answer == Err(ClientError::Timeout) {
+                    self.shared.fail(&ClientError::Timeout);
+                }
+            }
+            seen = self.shared.received.load(Ordering::Acquire);
+        }
     }
 
     /// Ends the connection, so that its owner dials a new one.
@@ -453,7 +541,7 @@ fn deliver(shared: &Shared, decoder: &mut Decoder) -> Result<(), ClientError> {
 }
 
 /// The reader task. It reads also while nothing is in flight, so that a close is seen at once. A reply that is late
-/// fails nothing: as GLIDE, only its caller times out, and the adapter replaces a connection that stays silent.
+/// fails nothing here: what its caller's deadline does is [`Connection::send`]'s.
 async fn read(shared: Arc<Shared>, mut decoder: Decoder) {
     let mut buffer = vec![0_u8; 16 * 1024];
     let error = loop {
@@ -461,6 +549,7 @@ async fn read(shared: Arc<Shared>, mut decoder: Decoder) {
             Ok(length) => length,
             Err(error) => break error,
         };
+        shared.received.fetch_add(1, Ordering::Release);
         let wire = buffer.get(..length).unwrap_or_default();
         match shared.transport.open(wire, &mut decoder) {
             Ok(true) => shared.owes.notify_one(),

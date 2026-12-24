@@ -44,6 +44,15 @@ fn get(key: &str) -> Pipeline {
     pipeline
 }
 
+/// Two calls under way together: from then on a deadline fails only its caller, as in valkey-go.
+async fn share(connection: &Connection) {
+    let mut ping = Pipeline::new();
+    ping.cmd("PING");
+    let (one, two) = sr_rt::join2(connection.send(&ping), connection.send(&ping)).await;
+    one.unwrap();
+    two.unwrap();
+}
+
 /// A name, the login (`Some(None)`: a password alone), the database, replica, and the commands.
 type Handshake = (
     &'static str,
@@ -218,6 +227,8 @@ fn a_reply_that_arrives_byte_by_byte_is_one_reply() {
     });
 }
 
+// follows valkey-go (owner decision 2026-12-23); semaffore/GLIDE: the same with no second call before it. A
+// connection that has never been shared is closed by a deadline (`client_liveness.rs`).
 #[test]
 fn a_caller_that_gives_up_does_not_shift_the_replies() {
     run(|handle| async move {
@@ -230,6 +241,7 @@ fn a_caller_that_gives_up_does_not_shift_the_replies() {
             _ => usual(words),
         });
         let (connection, _) = open(&handle, &settings(&fake)).await;
+        share(&connection).await;
         let slow = get("slow");
         let gave_up = sr_rt::race2(connection.send(&slow), async {
             until("the slow get arrived", || {
@@ -297,6 +309,8 @@ fn a_reply_that_is_no_protocol_fails_the_connection_as_malformed() {
 }
 
 // GLIDE times out the one request: the connection stays, and the late reply is read and discarded.
+// follows valkey-go (owner decision 2026-12-23); semaffore/GLIDE: the same with no second call before it. A
+// connection that has never been shared is closed by a deadline (`client_liveness.rs`).
 #[test]
 fn a_stalled_reply_times_out_its_request_only() {
     run(|handle| async move {
@@ -309,6 +323,7 @@ fn a_stalled_reply_times_out_its_request_only() {
             _ => usual(words),
         });
         let (connection, timer) = open(&handle, &settings(&fake)).await;
+        share(&connection).await;
         let (slow, next) = (get("slow"), get("next"));
         let start_next = AtomicBool::new(false);
         let gave_up = AtomicBool::new(false);
@@ -353,6 +368,8 @@ fn a_stalled_reply_times_out_its_request_only() {
     });
 }
 
+// follows valkey-go (owner decision 2026-12-23); semaffore/GLIDE: the same with no second call before it. A
+// connection that has never been shared is closed by a deadline (`client_liveness.rs`).
 #[test]
 fn a_server_that_never_answers_times_every_call_out() {
     run(|handle| async move {
@@ -361,6 +378,7 @@ fn a_server_that_never_answers_times_every_call_out() {
             _ => usual(words),
         });
         let (connection, timer) = open(&handle, &settings(&fake)).await;
+        share(&connection).await;
         for turn in 1..=3 {
             let pipeline = get("k");
             let (result, ()) = sr_rt::join2(connection.send(&pipeline), async {

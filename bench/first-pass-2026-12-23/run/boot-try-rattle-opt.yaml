@@ -1,0 +1,11 @@
+version: 2
+connections:
+  control: {type: file, path: $BENCH_DIR/run/control}
+flagSets:
+  jitter: 0
+  sources:
+    - {connection: control, prefix: flagsets/}
+server:
+  listeners:
+    - {name: api, address: "127.0.0.1:53129"}
+    - {name: ops, role: ops, address: "127.0.0.1:49269"}

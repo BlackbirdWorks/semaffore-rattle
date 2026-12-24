@@ -1,0 +1,18 @@
+█▀ █▀▀ █▀▄▀█ ▄▀█ █▀█ █ █ █▀█ █▀█ █▀▀
+▄█ ██▄ █ ▀ █ █▀█ █▀▀ █▀█ █▄█ █▀▄ ██▄
+
+Semaphore Relay Proxy - Version localdev
+_____________________________________________
+{"level":"info","ts":1798080082.4624867,"caller":"relayapp/relay.go:331","msg":"crypto mode","fips140":false}
+{"level":"info","ts":1798080082.4625106,"caller":"relayapp/relay.go:641","msg":"change streams are off: server.streams.maxConnections, reconnectMin and reconnectMax have no effect","sse":false,"websocket":false}
+{"level":"info","ts":1798080082.464383,"caller":"opentelemetry/describe.go:318","msg":"OpenTelemetry","enabled":false,"reason":"no endpoint or exporter configured","trusted_caller":false}
+{"level":"info","ts":1798080082.464406,"caller":"api/server_lifecycle.go:235","msg":"Starting semaphore relay proxy ...","address":"127.0.0.1:40567","version":"localdev"}
+{"level":"info","ts":1798080082.464857,"caller":"connectcheck/run.go:159","msg":"connections checked","component":"connectioncheck","passed":0,"failed":0,"skipped":0}
+{"level":"info","ts":1798080082.4744833,"caller":"api/server_lifecycle.go:522","msg":"Starting monitoring","address":"127.0.0.1:50453"}
+{"level":"info","ts":1798080082.486602,"caller":"flagruntime/reloadlog.go:86","msg":"runtime reload","component":"engine","outcome":"applied","code":"applied","generation":1,"snapshot":1,"flagsets.created":100,"flagsets.updated":0,"flagsets.deleted":0,"flags.created":2000,"flags.updated":0,"flags.deleted":0,"objects.ok":200,"objects.stale":0,"objects.missing":0,"objects.pending":0,"objects.invalid":0,"rejected":0,"duration":0.002752863}
+{"level":"info","ts":1798080082.4866834,"caller":"relaycore/new.go:459","msg":"flag data: flag sets are ready","flagSets":100}
+{"level":"info","ts":1798080160.763852,"caller":"relayapp/relay.go:509","msg":"shutdown: readiness off, /readyz answers 503"}
+{"level":"info","ts":1798080160.7638788,"caller":"relayapp/relay.go:848","msg":"shutdown: change streams closed"}
+{"level":"info","ts":1798080160.7639332,"caller":"relayapp/relay.go:863","msg":"shutdown: API server stopped"}
+{"level":"info","ts":1798080160.7639732,"caller":"relayapp/relay.go:829","msg":"shutdown: exporters drained"}
+{"level":"info","ts":1798080160.7640126,"caller":"relayapp/relay.go:882","msg":"shutdown: core stopped, events flushed and state written"}

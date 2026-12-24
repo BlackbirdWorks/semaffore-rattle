@@ -1,0 +1,41 @@
+== semaffore-q  20:46:56 up 12:25,  3 users,  load average: 0.83, 3.46, 9.58
+semaffore-q single 223334 0.14 0.272 12.33 20492 kB {'200': 4466689} load 0.8291015625 2.83837890625
+semaffore-q bulk 224135 0.139 0.266 14.88 21376 kB {'200': 4482693} load 2.83837890625 4.533203125
+semaffore-q bulk304 232158 0.135 0.251 11.65 22992 kB {'304': 4643161} load 4.533203125 5.63720703125
+semaffore-q ready_s 0.0192 idle {'VmRSS': '17892 kB', 'VmHWM': '17892 kB', 'Threads': '6', 'Cpus_allowed_list': '0,2,4,6'} exit 0
+== done semaffore-q  20:48:14 up 12:26,  3 users,  load average: 5.64, 4.35, 9.41
+== rattle-lto-q  20:48:17 up 12:26,  3 users,  load average: 5.27, 4.30, 9.36
+rattle-lto-q single 210800 0.143 0.313 16.0 12348 kB {'200': 4215996} load 4.84375 6.20068359375
+rattle-lto-q bulk 163030 0.19 0.303 22.93 13080 kB {'200': 3260595} load 6.20068359375 6.7998046875
+rattle-lto-q bulk304 209833 0.143 0.306 16.19 14424 kB {'304': 4196664} load 6.7998046875 7.421875
+rattle-lto-q ready_s 0.0237 idle {'VmRSS': '10968 kB', 'VmHWM': '10968 kB', 'Threads': '23', 'Cpus_allowed_list': '0,2,4,6'} exit 0
+== done rattle-lto-q  20:49:35 up 12:27,  3 users,  load average: 7.42, 5.17, 9.24
+== try-rattle-opt-q  20:49:38 up 12:27,  3 users,  load average: 7.42, 5.17, 9.24
+try-rattle-opt-q single 201666 0.151 0.34 13.7 19452 kB {'200': 4033313} load 6.8271484375 7.1923828125
+try-rattle-opt-q bulk 199313 0.153 0.273 17.77 20060 kB {'200': 3986257} load 7.1923828125 7.72998046875
+try-rattle-opt-q bulk304 192942 0.159 0.345 14.07 21936 kB {'304': 3858842} load 7.72998046875 7.71923828125
+try-rattle-opt-q ready_s 0.0241 idle {'VmRSS': '17544 kB', 'VmHWM': '17544 kB', 'Threads': '23', 'Cpus_allowed_list': '0,2,4,6'} exit 0
+== done try-rattle-opt-q  20:50:56 up 12:29,  3 users,  load average: 7.72, 5.75, 9.10
+== try-cargo-q  20:50:59 up 12:29,  3 users,  load average: 7.10, 5.66, 9.06
+try-cargo-q single 201235 0.148 0.382 14.33 13456 kB {'200': 4024707} load 7.10107421875 7.37353515625
+try-cargo-q bulk 168197 0.185 0.301 21.89 14092 kB {'200': 3363935} load 7.37353515625 7.60595703125
+try-cargo-q bulk304 204974 0.147 0.307 16.69 14996 kB {'304': 4099476} load 7.60595703125 7.9287109375
+try-cargo-q ready_s 0.0238 idle {'VmRSS': '12200 kB', 'VmHWM': '12200 kB', 'Threads': '23', 'Cpus_allowed_list': '0,2,4,6'} exit 0
+== done try-cargo-q  20:52:18 up 12:30,  3 users,  load average: 7.93, 6.23, 8.99
+== go-q  20:52:21 up 12:30,  3 users,  load average: 7.29, 6.12, 8.94
+go-q single 214976 0.131 0.464 15.27 102996 kB {'200': 4299515} load 7.29345703125 7.142578125
+go-q bulk 172665 0.144 0.767 21.68 102996 kB {'200': 3453291} load 7.142578125 7.50390625
+go-q bulk304 232973 0.122 0.414 13.92 106696 kB {'304': 4659469} load 7.50390625 7.67431640625
+go-q ready_s 0.0308 idle {'VmRSS': '85504 kB', 'VmHWM': '85504 kB', 'Threads': '10', 'Cpus_allowed_list': '0,2,4,6'} exit 0
+== done go-q  20:53:39 up 12:31,  3 users,  load average: 7.67, 6.48, 8.84
+== rattle-asis-q  20:53:42 up 12:31,  3 users,  load average: 7.06, 6.37, 8.79
+rattle-asis-q single 203152 0.15 0.301 17.01 13472 kB {'200': 4063043} load 6.57421875 7.40869140625
+rattle-asis-q bulk 152224 0.204 0.319 24.69 14172 kB {'200': 3044479} load 7.40869140625 7.8046875
+rattle-asis-q bulk304 184341 0.168 0.306 18.63 15404 kB {'304': 3686826} load 7.8046875 8.2021484375
+rattle-asis-q ready_s 0.0234 idle {'VmRSS': '12336 kB', 'VmHWM': '12336 kB', 'Threads': '23', 'Cpus_allowed_list': '0,2,4,6'} exit 0
+== done rattle-asis-q  20:55:00 up 12:33,  3 users,  load average: 8.20, 6.86, 8.76
+Traceback (most recent call last):
+  File "$BENCH_DIR/why.py", line 3, in <module>
+    import harness as h
+ModuleNotFoundError: No module named 'harness'
+SEQ3-DONE

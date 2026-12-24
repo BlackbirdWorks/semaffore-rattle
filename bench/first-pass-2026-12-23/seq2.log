@@ -1,0 +1,43 @@
+== try-rattle-opt   20:37:12 up 12:15,  4 users,  load average: 20.40, 15.77, 16.34
+try-rattle-opt single 158474 0.188 0.44 17.08 19664 kB {'200': 3169487} load 18.84228515625 14.896484375
+try-rattle-opt bulk 166754 0.183 0.355 19.48 20524 kB {'200': 3335087} load 14.896484375 13.2734375
+try-rattle-opt bulk304 160426 0.185 0.444 17.13 22460 kB {'304': 3208521} load 13.2734375 11.35693359375
+try-rattle-opt ready_s 0.06 idle {'VmRSS': '17700 kB', 'VmHWM': '17700 kB', 'Threads': '23', 'Cpus_allowed_list': '0,2,4,6'} exit 0
+== done try-rattle-opt  20:38:30 up 12:16,  4 users,  load average: 11.36, 13.94, 15.64
+== semaffore-capped capped  20:38:35 up 12:16,  4 users,  load average: 10.45, 13.71, 15.56
+semaffore-capped single 76005 0.214 0.35 6.59 19172 kB {'200': 1520093} load 10.447265625 7.01708984375
+semaffore-capped bulk 40676 0.376 2.069 12.29 20124 kB {'200': 813527} load 7.01708984375 4.77587890625
+semaffore-capped bulk304 86623 0.187 0.326 5.78 21000 kB {'304': 1732463} load 4.77587890625 4.40234375
+semaffore-capped ready_s 0.081 idle {'VmRSS': '17892 kB', 'VmHWM': '17892 kB', 'Threads': '3', 'Cpus_allowed_list': '0,2,4,6'} exit 0
+== done semaffore-capped  20:39:54 up 12:18,  3 users,  load average: 4.40, 11.01, 14.46
+== rattle-lto-capped capped  20:39:59 up 12:18,  3 users,  load average: 4.05, 10.82, 14.38
+rattle-lto-capped single 40639 0.313 0.612 12.25 11328 kB {'200': 812776} load 3.80517578125 2.505859375
+rattle-lto-capped bulk 22307 0.625 54.689 22.35 11796 kB {'200': 446144} load 2.505859375 2.681640625
+rattle-lto-capped bulk304 43884 0.285 0.588 11.35 12416 kB {'304': 877673} load 2.681640625 3.4736328125
+rattle-lto-capped ready_s 0.0507 idle {'VmRSS': '10556 kB', 'VmHWM': '10556 kB', 'Threads': '20', 'Cpus_allowed_list': '0,2,4,6'} exit 0
+== done rattle-lto-capped  20:41:17 up 12:19,  3 users,  load average: 3.47, 8.91, 13.41
+== go-capped capped  20:41:22 up 12:19,  3 users,  load average: 3.20, 8.77, 13.34
+go-capped single 34287 0.189 14.807 14.55 94196 kB {'200': 685749} load 2.93896484375 2.669921875
+go-capped bulk 20908 0.315 73.74 23.89 94316 kB {'200': 418160} load 2.669921875 1.81591796875
+go-capped bulk304 37988 0.172 10.861 13.16 96364 kB {'304': 759770} load 1.81591796875 1.1953125
+go-capped ready_s 0.1169 idle {'VmRSS': '83636 kB', 'VmHWM': '83636 kB', 'Threads': '7', 'Cpus_allowed_list': '0,2,4,6'} exit 0
+== done go-capped  20:42:40 up 12:20,  3 users,  load average: 1.20, 6.88, 12.30
+== try-cargo-capped capped  20:42:45 up 12:20,  3 users,  load average: 1.10, 6.76, 12.23
+try-cargo-capped single 36527 0.354 0.676 13.66 12364 kB {'200': 730542} load 1.09912109375 1.19189453125
+try-cargo-capped bulk 21745 0.638 55.008 22.95 12876 kB {'200': 434908} load 1.19189453125 1.87744140625
+try-cargo-capped bulk304 39302 0.319 0.657 12.66 13544 kB {'304': 786034} load 1.87744140625 2.548828125
+try-cargo-capped ready_s 0.0486 idle {'VmRSS': '11812 kB', 'VmHWM': '11812 kB', 'Threads': '20', 'Cpus_allowed_list': '0,2,4,6'} exit 0
+== done try-cargo-capped  20:44:04 up 12:22,  3 users,  load average: 2.55, 5.90, 11.50
+== try-rattle-opt-capped capped  20:44:09 up 12:22,  3 users,  load average: 2.34, 5.80, 11.43
+try-rattle-opt-capped single 36606 0.156 0.432 13.67 19804 kB {'200': 732115} load 2.236328125 1.47216796875
+try-rattle-opt-capped bulk 26190 0.164 83.051 18.75 20980 kB {'200': 523800} load 1.47216796875 0.96875
+try-rattle-opt-capped bulk304 35750 0.163 0.448 14.0 22876 kB {'304': 715005} load 0.96875 0.7177734375
+try-rattle-opt-capped ready_s 0.0498 idle {'VmRSS': '17748 kB', 'VmHWM': '17748 kB', 'Threads': '23', 'Cpus_allowed_list': '0,2,4,6'} exit 0
+== done try-rattle-opt-capped  20:45:27 up 12:23,  4 users,  load average: 0.72, 4.46, 10.50
+== rattle-asis-capped capped  20:45:32 up 12:23,  4 users,  load average: 0.66, 4.39, 10.44
+rattle-asis-capped single 36714 0.356 0.668 13.55 12604 kB {'200': 734272} load 0.60693359375 0.46142578125
+rattle-asis-capped bulk 21596 0.645 55.089 23.13 12864 kB {'200': 431918} load 0.46142578125 0.30322265625
+rattle-asis-capped bulk304 41373 0.305 0.637 12.0 13636 kB {'304': 827460} load 0.30322265625 0.9013671875
+rattle-asis-capped ready_s 0.0583 idle {'VmRSS': '11976 kB', 'VmHWM': '11976 kB', 'Threads': '20', 'Cpus_allowed_list': '0,2,4,6'} exit 0
+== done rattle-asis-capped  20:46:50 up 12:24,  4 users,  load average: 0.90, 3.52, 9.63
+SEQ2-DONE

@@ -5,6 +5,8 @@ An OFREP feature-flag relay written in [Rattle](https://github.com/anthropics/ra
 
 **Status: work in progress. Nothing runs yet.**
 
+First speed measurements: [bench/first-pass-2026-12-23](bench/first-pass-2026-12-23/README.md).
+
 Lineage: GO Feature Flag -> semaphore (Go fork) -> semaffore (Rust port) -> semaffore-rattle (this port).
 
 ## Scope

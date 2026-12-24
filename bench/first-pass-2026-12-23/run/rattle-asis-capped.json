@@ -1,0 +1,130 @@
+{
+ "label": "rattle-asis-capped",
+ "binary": "$BENCH_DIR/bin/sr-asis",
+ "capped": true,
+ "cmd": [
+  "systemd-run",
+  "--user",
+  "--scope",
+  "-q",
+  "-p",
+  "CPUQuota=50%",
+  "-p",
+  "MemoryMax=250M",
+  "taskset",
+  "-c",
+  "0,2,4,6",
+  "$BENCH_DIR/bin/sr-asis"
+ ],
+ "cases": {
+  "single": {
+   "codes": {
+    "200": 734272
+   },
+   "p50_ms": 0.356,
+   "p99_ms": 0.668,
+   "requests": 734272,
+   "rps": 36713.6,
+   "cpu_s": 9.95,
+   "wall_s": 20.008709221998288,
+   "cpu_us_per_req": 13.550836747145471,
+   "status": {
+    "VmRSS": "12604 kB",
+    "VmHWM": "12604 kB",
+    "Threads": "20",
+    "Cpus_allowed_list": "0,2,4,6"
+   },
+   "load_before": [
+    0.60693359375,
+    4.31494140625,
+    10.384765625
+   ],
+   "load_after": [
+    0.46142578125,
+    3.98291015625,
+    10.11279296875
+   ],
+   "noisy": false,
+   "raw": "{\"codes\":{\"200\":734272},\"p50_ms\":0.356,\"p99_ms\":0.668,\"requests\":734272,\"rps\":36713.6}\n"
+  },
+  "bulk": {
+   "codes": {
+    "200": 431918
+   },
+   "p50_ms": 0.645,
+   "p99_ms": 55.089,
+   "requests": 431918,
+   "rps": 21595.9,
+   "cpu_s": 9.99,
+   "wall_s": 20.00704035999661,
+   "cpu_us_per_req": 23.129390300936752,
+   "status": {
+    "VmRSS": "12864 kB",
+    "VmHWM": "12864 kB",
+    "Threads": "20",
+    "Cpus_allowed_list": "0,2,4,6"
+   },
+   "load_before": [
+    0.46142578125,
+    3.98291015625,
+    10.11279296875
+   ],
+   "load_after": [
+    0.30322265625,
+    3.662109375,
+    9.8427734375
+   ],
+   "noisy": false,
+   "raw": "{\"codes\":{\"200\":431918},\"p50_ms\":0.645,\"p99_ms\":55.089,\"requests\":431918,\"rps\":21595.9}\n"
+  },
+  "bulk304": {
+   "codes": {
+    "304": 827460
+   },
+   "p50_ms": 0.305,
+   "p99_ms": 0.637,
+   "requests": 827460,
+   "rps": 41373.0,
+   "cpu_s": 9.93,
+   "wall_s": 20.008073596996837,
+   "cpu_us_per_req": 12.00058008846349,
+   "status": {
+    "VmRSS": "13636 kB",
+    "VmHWM": "13636 kB",
+    "Threads": "20",
+    "Cpus_allowed_list": "0,2,4,6"
+   },
+   "load_before": [
+    0.30322265625,
+    3.662109375,
+    9.8427734375
+   ],
+   "load_after": [
+    0.9013671875,
+    3.515625,
+    9.6279296875
+   ],
+   "noisy": false,
+   "raw": "{\"codes\":{\"304\":827460},\"p50_ms\":0.305,\"p99_ms\":0.637,\"requests\":827460,\"rps\":41373.0}\n"
+  }
+ },
+ "load_start": [
+  0.66015625,
+  4.38818359375,
+  10.44091796875
+ ],
+ "ready_s": 0.05830663900269428,
+ "idle": {
+  "VmRSS": "11976 kB",
+  "VmHWM": "11976 kB",
+  "Threads": "20",
+  "Cpus_allowed_list": "0,2,4,6"
+ },
+ "end": {
+  "VmRSS": "13636 kB",
+  "VmHWM": "13636 kB",
+  "Threads": "20",
+  "Cpus_allowed_list": "0,2,4,6"
+ },
+ "exit": 0
+}

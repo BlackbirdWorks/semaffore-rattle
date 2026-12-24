@@ -483,6 +483,7 @@ dependencies = [
  "sr-resp",
  "sr-rt",
  "sr-s3",
+ "sr-sigv4",
  "sr-sys",
  "sr-time",
  "sr-tls",

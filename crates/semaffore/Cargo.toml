@@ -31,3 +31,4 @@ sr-valkey = { path = "../valkey" }
 sr-crypto = { path = "../../lib/crypto" }
 sr-http1 = { path = "../../lib/http1" }
 sr-resp = { path = "../../lib/resp" }
+sr-sigv4 = { path = "../../lib/sigv4" }

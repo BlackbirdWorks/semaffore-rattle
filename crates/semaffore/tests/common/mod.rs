@@ -24,6 +24,8 @@ use sr_rt::{Handle, Runtime, ThreadTimer, Timer};
 /// The line of a relay whose main listener holds its port.
 pub const LISTENING: &str = "\"message\":\"listening\"";
 
+const OPS_LISTENING: &str = "\"message\":\"ops listening\"";
+
 /// The bound of every wait of a process row.
 pub const BOUND: Duration = Duration::from_secs(30);
 
@@ -239,13 +241,14 @@ impl Relay {
         }) && self.output().matches(text).count() >= times
     }
 
-    /// Wait until the relay says that it listens on `port`, at most [`BOUND`] or until it ends.
+    /// Wait until the relay says that its api or ops listener holds `port`, at most [`BOUND`] or until it ends.
     pub fn has_listened(&mut self, port: u16) -> bool {
         let address = format!(":{port}\"");
         let said = |output: String| {
-            output
-                .lines()
-                .any(|line| line.contains(LISTENING) && line.contains(&address))
+            output.lines().any(|line| {
+                let said = line.contains(LISTENING) || line.contains(OPS_LISTENING);
+                said && line.contains(&address)
+            })
         };
         until(|| said(self.output()) || self.child.try_wait().unwrap().is_some())
             && said(self.output())

@@ -100,6 +100,7 @@ fn printed(value: &sr_resp::Value) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         Resp::Null => String::new(),
+        Resp::Error(text) => String::from_utf8_lossy(text).into_owned(),
         other => format!("{other:?}"),
     }
 }
@@ -392,5 +393,14 @@ impl Relay {
     /// The listener, the loader and the stores are gone when this returns.
     pub async fn stop(self) {
         self.main.stop().await;
+    }
+}
+
+/// A waiter that never waits: the retry waits of the flusher are not what a row is about.
+pub struct NoWait;
+
+impl sr_core::poll::Waiter for NoWait {
+    fn wait(&self, _: std::time::Duration) -> sr_core::source::BoxFuture<'_, ()> {
+        Box::pin(async {})
     }
 }

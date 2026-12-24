@@ -64,8 +64,12 @@ impl Drop for TempDir {
 }
 
 /// A port that is free now, for a relay to bind later (the bootstrap file refuses port 0, as the original). It is below
-/// the ports the kernel hands out by itself (`ip_local_port_range`), so no socket of a parallel row can take it between
-/// here and the relay, and no two calls of a process give the same one.
+/// the ports the kernel hands out by itself (`ip_local_port_range`), so no outgoing or port-0 socket takes it, and no
+/// two calls of a process give the same one. A candidate that is bound already is passed over.
+///
+/// The window that stays: the probe lets the port go before the relay binds it, so another process that picks from the
+/// same range can take it in between. That row then fails with the relay's `Address already in use` for the port;
+/// nothing is started again, and no other socket's answer is read, as a row asks only after its own relay has listened.
 #[must_use]
 pub fn free_port() -> u16 {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -235,6 +239,18 @@ impl Relay {
         }) && self.output().matches(text).count() >= times
     }
 
+    /// Wait until the relay says that it listens on `port`, at most [`BOUND`] or until it ends.
+    pub fn has_listened(&mut self, port: u16) -> bool {
+        let address = format!(":{port}\"");
+        let said = |output: String| {
+            output
+                .lines()
+                .any(|line| line.contains(LISTENING) && line.contains(&address))
+        };
+        until(|| said(self.output()) || self.child.try_wait().unwrap().is_some())
+            && said(self.output())
+    }
+
     /// The exit code, when the process ends within [`BOUND`].
     pub fn code(&mut self) -> Option<i32> {
         let mut code = None;
@@ -392,9 +408,3 @@ pub fn make_fifo(path: &Path) -> bool {
         .status()
         .is_ok_and(|status| status.success())
 }
-
-/// What a relay says when another socket took its port first.
-pub const PORT_LOST: &str = "Address already in use";
-
-/// The starts a row tries before it gives up on a port.
-pub const PORT_TRIES: usize = 5;

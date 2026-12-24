@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use common::{free_port, until, Relay, TempDir, BOUND, LISTENING, PORT_LOST, PORT_TRIES};
+use common::{free_port, until, Relay, TempDir, BOUND};
 
 // base64 of probe words: decoded at run time, so no credential-shaped text sits in the source
 const KEY_ID: &str = "enFrZXlwcm9iZTA=";
@@ -139,15 +139,11 @@ fn start(dir: &Path, yaml: impl Fn(u16) -> String, env: &[(&str, &str)]) -> Rela
     let config = dir.join("bootstrap.yaml");
     let mut env = env.to_vec();
     env.push(("SEMAPHORE_CONFIG", config.to_str().unwrap()));
-    for _ in 0..PORT_TRIES {
-        std::fs::write(&config, yaml(free_port())).unwrap();
-        let mut relay = Relay::start(dir, &[], &env);
-        if relay.has_logged(LISTENING) {
-            return relay;
-        }
-        assert!(relay.output().contains(PORT_LOST), "{}", relay.output());
-    }
-    panic!("no port")
+    let port = free_port();
+    std::fs::write(&config, yaml(port)).unwrap();
+    let mut relay = Relay::start(dir, &[], &env);
+    assert!(relay.has_listened(port), "port {port}: {}", relay.output());
+    relay
 }
 
 /// Stop the relay, and scan everything it wrote for `words`.

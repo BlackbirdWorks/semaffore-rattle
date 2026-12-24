@@ -14,7 +14,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{exchange, free_port, until, Relay, TempDir, LISTENING, PORT_LOST, PORT_TRIES};
+use common::{exchange, free_port, until, Relay, TempDir};
 use sr_json::Value;
 
 const FLAGS: &str = r#"plain:
@@ -115,24 +115,18 @@ fn write(dir: &Path, case: &Case, port: u16) {
 
 /// A relay over the files of `case`, holding the port it was given.
 fn start(dir: &Path, case: &Case) -> (Relay, u16) {
-    // the port was free a moment ago: a relay that lost it to another socket ends, and the next gets another
-    for _ in 0..PORT_TRIES {
-        let port = free_port();
-        write(dir, case, port);
-        let config = dir.join("bootstrap.yaml");
-        let mut relay = Relay::start(dir, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
-        // one port has one listener: nothing is asked before this relay holds it
-        if relay.has_logged(LISTENING) {
-            return (relay, port);
-        }
-        assert!(
-            relay.output().contains(PORT_LOST),
-            "{}: {}",
-            case.name,
-            relay.output()
-        );
-    }
-    panic!("{}: no port", case.name)
+    let port = free_port();
+    write(dir, case, port);
+    let config = dir.join("bootstrap.yaml");
+    let mut relay = Relay::start(dir, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
+    // one port has one listener: nothing is asked before this relay holds it
+    assert!(
+        relay.has_listened(port),
+        "{}: port {port}: {}",
+        case.name,
+        relay.output()
+    );
+    (relay, port)
 }
 
 fn check(case: Case) {

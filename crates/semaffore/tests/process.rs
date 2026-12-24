@@ -83,7 +83,7 @@ fn status_at(host: &str, port: u16, path: &str) -> Option<u16> {
 
 /// Whether this relay answers on `port`: nothing is asked before its own log says that it holds the port.
 fn ready(relay: &mut Relay, port: u16) -> bool {
-    if !relay.has_logged(LISTENING) {
+    if !relay.has_listened(port) {
         return false;
     }
     let mut ready = false;

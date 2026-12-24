@@ -290,23 +290,14 @@ fn cold_starts_refuse_no_valid_key() {
             &[],
             &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
         );
-        // nothing is asked before this relay holds the port (or has ended because another does)
-        let _ = relay.has_logged(LISTENING);
+        // nothing is asked before this relay holds the port
+        assert!(relay.has_listened(port), "port {port}: {}", relay.output());
         let answer = wait_for("readiness", || {
             if relay.child.try_wait().unwrap().is_some() {
                 return Some(None);
             }
             (status(&ready(port)?) == "200").then(|| Some(keyed(port, "key-near")))
         });
-        // another process took the port first: its answers say nothing of this one
-        if relay.child.try_wait().unwrap().is_some() {
-            assert!(
-                relay.output().contains("Address already in use"),
-                "{}",
-                relay.output()
-            );
-            continue;
-        }
         done += 1;
         match answer {
             Some(answer) if status(&answer) == "200" => {}

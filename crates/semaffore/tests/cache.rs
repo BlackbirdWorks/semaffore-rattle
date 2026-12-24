@@ -16,7 +16,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use common::{free_port, make_fifo, until, TempDir, BOUND, LISTENING, PORT_LOST, PORT_TRIES};
+use common::{free_port, make_fifo, until, TempDir, BOUND};
 
 fn flag(value: u8) -> String {
     format!("f:\n  variations: {{a: {value}}}\n  defaultRule: {{variation: a}}\n")
@@ -64,16 +64,6 @@ impl Site {
     }
 
     fn start(&self) -> Relay {
-        // the port was free a moment ago: a relay that lost it to another socket ends, and the next gets another
-        for _ in 0..PORT_TRIES {
-            if let Some(relay) = self.start_once() {
-                return relay;
-            }
-        }
-        panic!("no port: {}", self.log())
-    }
-
-    fn start_once(&self) -> Option<Relay> {
         let port = free_port();
         let mut sources = self
             .prefixes
@@ -100,11 +90,8 @@ impl Site {
             &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
         );
         // one port has one listener: nothing is asked before this relay holds it
-        if process.has_logged(LISTENING) {
-            return Some(Relay { process, port });
-        }
-        assert!(self.log().contains(PORT_LOST), "{}", self.log());
-        None
+        assert!(process.has_listened(port), "port {port}: {}", self.log());
+        Relay { process, port }
     }
 
     fn log(&self) -> String {

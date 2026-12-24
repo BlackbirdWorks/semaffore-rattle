@@ -91,7 +91,7 @@ impl FlagSetState {
     /// ```
     #[must_use]
     pub fn pre_tag(&self, wanted: &BTreeSet<String>) -> Option<u64> {
-        let table = self.pre_tags.0.get_or_init(|| Table {
+        let table = self.derived.pre_tags.0.get_or_init(|| Table {
             generation: RandomState::new().hash_one(&self.name),
             never: self
                 .flags

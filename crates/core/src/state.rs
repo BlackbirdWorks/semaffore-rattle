@@ -63,6 +63,15 @@ pub struct FlagSetState {
     pub failures: Arc<RuleFailureLog>,
     /// What it was built from, kept only when the relay has a cache directory.
     pub record: Option<Arc<SetRecord>>,
+    /// What the relay derives from the rest and keeps beside it.
+    pub derived: Derived,
+}
+
+// A type apart, with every field of `FlagSetState` public: Rattle has no proof of sending a struct of another crate
+// that mixes public and private fields.
+/// What is derived from a [`FlagSetState`]: made on demand, never part of its content.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Derived {
     /// What [`Self::pre_tag`] computed for this flag set.
     pub(crate) pre_tags: PreTags,
     /// Set when the flag set is published by a registry that counts usage.
@@ -169,9 +178,7 @@ impl FlagSetState {
             flag_segments: BTreeMap::new(),
             failures,
             record: None,
-            pre_tags: PreTags::default(),
-            counters: Counted::default(),
-            whole_terms: WholeTerms::default(),
+            derived: Derived::default(),
         }
     }
 
@@ -200,7 +207,7 @@ impl FlagSetState {
 
     /// What a bulk over every flag asks: collected once at load, not walked flag by flag on each request.
     pub(crate) fn whole_terms(&self) -> &[(SegmentsHandle, Box<[SegmentTerm]>)] {
-        self.whole_terms.0.get_or_init(|| {
+        self.derived.whole_terms.0.get_or_init(|| {
             type Distinct<'a> = (Vec<&'a SegmentTerm>, HashSet<&'a SegmentTerm, RandomState>);
             let mut groups: Vec<(&Arc<Segments>, Distinct<'_>)> = Vec::new();
             for (flag, terms) in self.terms.iter() {
@@ -258,16 +265,16 @@ impl FlagSetState {
     /// ```
     #[must_use]
     pub fn counters(&self) -> Option<&SetCounters> {
-        self.counters.0.get().map(AsRef::as_ref)
+        self.derived.counters.0.get().map(AsRef::as_ref)
     }
 
     /// Give the flag set its counters: those of `before` when it held the same flags, so that a reload which adds and
     /// removes no flag registers nothing (semaphore `attachUsage`).
     fn attach_counters(&self, ledger: &UsageLedger, before: Option<&Self>) {
-        self.counters.0.get_or_init(|| {
+        self.derived.counters.0.get_or_init(|| {
             let keys = || self.flags.keys().map(String::as_str);
             before
-                .and_then(|old| old.counters.0.get())
+                .and_then(|old| old.derived.counters.0.get())
                 .filter(|held| held.holds_all(self.flags.len(), keys()))
                 .map_or_else(|| ledger.retain(&self.name, keys()), Arc::clone)
         });
@@ -336,7 +343,7 @@ impl Snapshot {
         for mut set in sets {
             let held = previous.sets.get(&set.name);
             if let Some(held) = held.filter(|held| held.same_content(&set)) {
-                set.pre_tags = held.pre_tags.share();
+                set.derived.pre_tags = held.derived.pre_tags.share();
             }
             let set = Arc::new(set);
             if set.api_keys.is_empty() {
@@ -355,7 +362,10 @@ impl Snapshot {
             (_, []) => None,
             (Some(kept), _) => Some(Arc::new(FlagSetState {
                 failures,
-                pre_tags: kept.pre_tags.share(),
+                derived: Derived {
+                    pre_tags: kept.derived.pre_tags.share(),
+                    ..Derived::default()
+                },
                 ..kept.clone()
             })),
             (None, [only]) => Some(Arc::new(Self::public_of_one(only, failures))),
@@ -408,9 +418,7 @@ impl Snapshot {
             flag_segments,
             failures,
             record: None,
-            pre_tags: PreTags::default(),
-            counters: Counted::default(),
-            whole_terms: WholeTerms::default(),
+            derived: Derived::default(),
         }
     }
 
@@ -450,9 +458,7 @@ impl Snapshot {
             flag_segments,
             failures,
             record: None,
-            pre_tags: PreTags::default(),
-            counters: Counted::default(),
-            whole_terms: WholeTerms::default(),
+            derived: Derived::default(),
         }
     }
 

@@ -1555,11 +1555,15 @@ impl Segments {
         }
         let mut left = Vec::new();
         for (mut miss, mut waiting) in joined {
-            let told = waiting
-                .wait_for(Option::is_some)
-                .await
-                .ok()
-                .and_then(|told| *told);
+            // not `wait_for`: Rattle refuses a future of another crate that holds its predicate
+            let told = loop {
+                if let Some(told) = *waiting.borrow_and_update() {
+                    break Some(told);
+                }
+                if waiting.changed().await.is_err() {
+                    break None;
+                }
+            };
             let Some(seg) = self.lookups.get(&miss.segment) else {
                 continue;
             };

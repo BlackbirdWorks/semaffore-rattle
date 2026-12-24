@@ -17,6 +17,9 @@ use std::time::Duration;
 use sr_core::poll::Waiter;
 use sr_core::ratelimit::{Elapsed, Monotonic};
 use sr_core::refresh::{RefreshError, Refresher};
+use sr_core::trace::{
+    Attr, Component, ServerStart, SharedTracer, Span, SpanEnd, SpanLink, Trace, Tracer,
+};
 use sr_rt::{yield_now, Handle, JoinHandle, ManualTimer, Race2, ThreadTimer, Timer};
 use support::{asked_places, begin_place, end_place, ManualWaiter};
 
@@ -1584,4 +1587,149 @@ fn a_place_that_goes_ends_a_call_that_waits_for_its_interval() {
         assert!(matches!(done, Ok(Ok(Ok(())))), "{done:?}");
         ended(&handle, 1).await;
     });
+}
+
+/// The links each check span was given and the status it was failed with.
+type Checks = Arc<std::sync::Mutex<Vec<(usize, String)>>>;
+
+struct CheckSpan(Checks, usize, String);
+
+impl Span for CheckSpan {
+    fn finish(&mut self, _end: SpanEnd) {
+        self.0.lock().unwrap().push((self.1, self.2.clone()));
+    }
+
+    fn trace(&self) -> Trace {
+        Trace::off()
+    }
+
+    fn set(&mut self, _key: &'static str, _value: Attr) {}
+
+    fn fail(&mut self, description: &str) {
+        description.clone_into(&mut self.2);
+    }
+
+    fn ok(&mut self) {}
+}
+
+struct CheckTracer(Checks);
+
+impl Tracer for CheckTracer {
+    fn trusted_caller(&self) -> bool {
+        true
+    }
+
+    fn skips(&self, _path: &str) -> bool {
+        false
+    }
+
+    fn server(&self, start: &ServerStart<'_>) -> Box<dyn Span> {
+        self.background(Component::ConfigSync, start.method)
+    }
+
+    fn background(&self, _component: Component, _operation: &str) -> Box<dyn Span> {
+        Box::new(CheckSpan(Arc::clone(&self.0), 0, String::new()))
+    }
+
+    fn background_linked(
+        &self,
+        _component: Component,
+        _operation: &str,
+        links: &[SpanLink],
+    ) -> Box<dyn Span> {
+        Box::new(CheckSpan(Arc::clone(&self.0), links.len(), String::new()))
+    }
+}
+
+// Go `Gate.check`: the span of a check links the requests that waited for its slot, at most eight of them, and is
+// failed when its pass is.
+#[test]
+fn a_check_span_links_the_requests_that_waited_for_it() {
+    support::run_single(|handle| async move {
+        use sr_core::refresh::ConfigCheck;
+        struct Case {
+            name: &'static str,
+            requests: usize,
+            ok: bool,
+            want: (usize, &'static str),
+        }
+        let case = |name, requests, ok, want| Case {
+            name,
+            requests,
+            ok,
+            want,
+        };
+        let cases = [
+            case("one request", 1, true, (1, "")),
+            case("three requests share a check", 3, true, (3, "")),
+            case(
+                "more requests than a span links",
+                10,
+                false,
+                (8, "check failed"),
+            ),
+        ];
+        for case in cases {
+            let gate = gate(&handle, SECOND);
+            // the first check of the slot starts at once; the ones after it wait for the next
+            let first = gate.ask("a");
+            gate.pass(0).await;
+            assert!(first.await.unwrap(), "{}", case.name);
+            let seen = Checks::default();
+            let tracer: SharedTracer = Arc::new(CheckTracer(Arc::clone(&seen)));
+            let check = Arc::new(
+                sr_core::refresh::BoundedCheck::new(
+                    Arc::clone(&gate.places),
+                    Duration::from_secs(2),
+                    (
+                        Arc::<Recording>::clone(&gate.bound),
+                        Arc::<Recording>::clone(&gate.slots),
+                    ),
+                    Arc::<TestClock>::clone(&gate.clock),
+                    SECOND,
+                )
+                .with_tracer(Some(tracer)),
+            );
+            let ask = |check: &Arc<sr_core::refresh::BoundedCheck>| {
+                let check = Arc::clone(check);
+                handle.spawn(async move {
+                    let cause = SpanLink::new([1; 16], [2; 8], 1);
+                    check.check_for("a", &["a".to_owned()], cause).await
+                })
+            };
+            let opening = ask(&check);
+            gate.clock.advance(SECOND);
+            gate.place_waits.tick();
+            gate.pass(0).await;
+            assert!(opening.await.unwrap(), "{}", case.name);
+            seen.lock().unwrap().clear();
+
+            let waiting: Vec<_> = (0..case.requests).map(|_| ask(&check)).collect();
+            gate.slots.armed(case.requests).await;
+            gate.clock.advance(SECOND);
+            for _ in 0..case.requests {
+                gate.slots.tick();
+            }
+            gate.settle().await;
+            gate.place_waits.tick();
+            while !asked_places(&gate.places).contains(&0) {
+                yield_now().await;
+            }
+            begin_place(&gate.places, 0);
+            end_place(&gate.places, 0, &[usize::from(!case.ok), 0]);
+            for request in waiting {
+                assert_eq!(request.await.unwrap(), case.ok, "{}", case.name);
+            }
+            let want = [(case.want.0, case.want.1.to_owned())];
+            assert_eq!(*seen.lock().unwrap(), want, "{}", case.name);
+            check.stop().await;
+            gate.check.stop().await;
+        }
+    });
+}
+
+#[test]
+fn the_errors_of_a_refresh_say_the_words_of_semaffore() {
+    assert_eq!(RefreshError::Pass.to_string(), "refresh: the pass failed");
+    assert_eq!(RefreshError::Stopped.to_string(), "refresh: stopped");
 }

@@ -43,6 +43,8 @@ struct Site {
     more: &'static str,
     /// Add a second connection, at `apart/`.
     apart: bool,
+    /// The port of an ops listener, 0 for none.
+    ops: u16,
 }
 
 impl Site {
@@ -52,6 +54,7 @@ impl Site {
             prefixes: &["flagsets/"],
             more: "",
             apart: false,
+            ops: 0,
         };
         std::fs::create_dir(site.path("flagsets")).unwrap();
         std::fs::write(site.path("flagsets/s.yaml"), "flags:\n  - key: f.yaml\n").unwrap();
@@ -82,7 +85,11 @@ impl Site {
             "version: 2\nconnections:\n  control: {{type: file, path: {root}}}\n{apart}flagSets:\n  jitter: 0\n  sources:\n{sources}{more}cacheDir: {root}/cache\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n",
             root = self.dir.path().display()
         );
-        std::fs::write(self.path("bootstrap.yaml"), text).unwrap();
+        let ops = match self.ops {
+            0 => String::new(),
+            port => format!("    - {{name: ops, role: ops, address: \"127.0.0.1:{port}\"}}\n"),
+        };
+        std::fs::write(self.path("bootstrap.yaml"), text + &ops).unwrap();
         let config = self.path("bootstrap.yaml");
         let mut process = common::Relay::start(
             self.dir.path(),
@@ -340,6 +347,32 @@ fn a_directory_that_cannot_be_used_does_not_stop_the_start() {
         }
         assert!(serving && logged, "{}: {}", case.name, site.log());
     }
+}
+
+#[test]
+fn a_refused_cache_directory_is_not_shown_as_in_use() {
+    let mut site = Site::new();
+    site.ops = free_port();
+    std::fs::write(site.path("cache"), "not a directory").unwrap();
+    let mut relay = site.start();
+    assert!(relay.readyz_says("serving"), "{}", site.log());
+    assert!(
+        relay.process.has_logged("\"message\":\"ops listening\""),
+        "{}",
+        site.log()
+    );
+    relay.port = site.ops;
+    let answer = relay.request("GET /info", "").unwrap_or_default();
+    let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+    let info = sr_json::parse(body.as_bytes()).unwrap();
+    for (name, want) in [("enabled", "false"), ("saveErrors", "0")] {
+        assert_eq!(
+            info.at("config").at("state").at(name),
+            &sr_json::parse(want.as_bytes()).unwrap(),
+            "{name}: {body}"
+        );
+    }
+    relay.stop();
 }
 
 #[test]

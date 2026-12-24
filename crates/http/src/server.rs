@@ -289,28 +289,24 @@ impl MainService {
         Admitted::check(self.state.registry.load(), &head.headers).map(Some)
     }
 
-    async fn route(
-        &self,
-        admitted: Option<Admitted>,
-        trace: Option<Trace>,
-        request: Request<'_>,
-    ) -> Response {
-        let method = request.head.method.clone();
-        let path = ofrep::split_target(&request.head.target).0;
+    /// The answer of every route that reads no body.
+    fn answer(&self, request: &Request<'_>) -> Response {
+        let method = request.head.method.as_str();
         let get = method == "GET" || method == "HEAD";
-        let post = method == "POST";
-        match MainRoute::of(path) {
-            Some(MainRoute::EvaluateOne) if post => {
-                ofrep::evaluate_one_admitted(&self.state, admitted, trace, request).await
-            }
-            Some(MainRoute::EvaluateBulk) if post => {
-                ofrep::evaluate_bulk_admitted(&self.state, admitted, trace, request).await
-            }
+        match MainRoute::of(ofrep::split_target(&request.head.target).0) {
             Some(MainRoute::Health) if get => health(),
             Some(MainRoute::Livez) if get => livez(&self.state),
             Some(MainRoute::Readyz) if get => readyz(&self.state),
             Some(MainRoute::Startupz) if get => startupz(&self.state),
-            _ => fallback(&method),
+            Some(
+                MainRoute::EvaluateOne
+                | MainRoute::EvaluateBulk
+                | MainRoute::Health
+                | MainRoute::Livez
+                | MainRoute::Readyz
+                | MainRoute::Startupz,
+            )
+            | None => fallback(method),
         }
     }
 
@@ -332,19 +328,89 @@ impl MainService {
                 self.admit(head, path).map_err(ofrep::refused)
             }
         };
-        Box::pin(async move {
-            let mut response = match answered {
-                Ok(admitted) => {
-                    let mut response = self.route(admitted, trace, request).await;
-                    set_length(&mut response);
-                    response
-                }
-                Err(response) => response,
-            };
-            self.shared
-                .finish(&mut response, &cors, health, unread_body);
-            response
-        })
+        let around = Around {
+            cors,
+            health,
+            unread_body,
+        };
+        match answered {
+            Ok(admitted) => self.route(admitted, trace, request, around),
+            Err(response) => self.refused(response, around),
+        }
+    }
+
+    // One future per route, chosen before it is boxed: Rattle's proof of one future that awaits both evaluations does
+    // not check. A request is boxed once, whatever its route.
+    fn route<'a>(
+        &'a self,
+        admitted: Option<Admitted>,
+        trace: Option<Trace>,
+        request: Request<'a>,
+        around: Around,
+    ) -> BoxFuture<'a, Response> {
+        match evaluation_of(&request.head) {
+            Some(MainRoute::EvaluateOne) => {
+                Box::pin(self.evaluate_one(admitted, trace, request, around))
+            }
+            Some(MainRoute::EvaluateBulk) => {
+                Box::pin(self.evaluate_bulk(admitted, trace, request, around))
+            }
+            Some(
+                MainRoute::Health | MainRoute::Livez | MainRoute::Readyz | MainRoute::Startupz,
+            )
+            | None => Box::pin(async move {
+                let response = self.answer(&request);
+                self.routed(response, &around)
+            }),
+        }
+    }
+
+    async fn evaluate_one(
+        &self,
+        admitted: Option<Admitted>,
+        trace: Option<Trace>,
+        request: Request<'_>,
+        around: Around,
+    ) -> Response {
+        let response = ofrep::evaluate_one_admitted(&self.state, admitted, trace, request).await;
+        self.routed(response, &around)
+    }
+
+    async fn evaluate_bulk(
+        &self,
+        admitted: Option<Admitted>,
+        trace: Option<Trace>,
+        request: Request<'_>,
+        around: Around,
+    ) -> Response {
+        let response = ofrep::evaluate_bulk_admitted(&self.state, admitted, trace, request).await;
+        self.routed(response, &around)
+    }
+
+    /// The answer of a request that the router never sees.
+    fn refused<'a>(&'a self, mut response: Response, around: Around) -> BoxFuture<'a, Response> {
+        around.finish(&self.shared, &mut response);
+        Box::pin(async move { response })
+    }
+
+    /// An answer of the router, with its length and the headers of the port.
+    fn routed(&self, mut response: Response, around: &Around) -> Response {
+        set_length(&mut response);
+        around.finish(&self.shared, &mut response);
+        response
+    }
+}
+
+/// What the headers of an answer need to know of its request.
+struct Around {
+    cors: cors::Request,
+    health: bool,
+    unread_body: bool,
+}
+
+impl Around {
+    fn finish(&self, shared: &Shared, response: &mut Response) {
+        shared.finish(response, &self.cors, self.health, self.unread_body);
     }
 }
 
@@ -439,6 +505,12 @@ fn fallback(method: &str) -> Response {
         };
     }
     ofrep::not_found()
+}
+
+/// The route of a request that evaluates: an evaluation path asked with `POST`.
+fn evaluation_of(head: &Head) -> Option<MainRoute> {
+    let route = MainRoute::of(ofrep::split_target(&head.target).0);
+    route.filter(|_| head.method == "POST")
 }
 
 /// Whether `path` is one of [`EVALUATE_BULK`] and [`EVALUATE_ONE`], as the router matches them. Every evaluation pays

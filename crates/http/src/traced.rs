@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::net::{IpAddr, SocketAddr};
 
 use sr_core::source::BoxFuture;
-use sr_core::trace::{ServerStart, SharedTracer, SpanEnd};
+use sr_core::trace::{ServerStart, SharedTracer, Span, SpanEnd};
 
 use crate::ofrep::split_target;
 use crate::server::{route_template, MainService};
@@ -153,15 +153,16 @@ impl Traced {
         Self { inner, tracer }
     }
 
-    async fn spanned(&self, path: String, request: Request<'_>) -> Response {
-        let head = &request.head;
+    /// The server span of a request: built apart from [`Traced::spanned`], so that its future keeps the span alone and
+    /// none of the parts borrowed for it.
+    fn started(&self, path: &str, head: &Head) -> Box<dyn Span> {
         let client = self
             .tracer
             .trusted_caller()
             .then(|| forwarded_client(head))
             .flatten();
         // none of these is checked before this point, and the span queue is bounded by count, not by bytes
-        let shown_path = bound(&path);
+        let shown_path = bound(path);
         let shown_host = bound(
             header(head, "host")
                 .or(head.authority.as_deref())
@@ -171,7 +172,7 @@ impl Traced {
         let shown_agent = header(head, "user-agent").map(bound);
         let start = ServerStart {
             method: &shown_method,
-            route: route_template(&head.method, &path),
+            route: route_template(&head.method, path),
             path: &shown_path,
             host: &shown_host,
             peer: Some(head.peer),
@@ -181,7 +182,11 @@ impl Traced {
             traceparent: header(head, "traceparent"),
             tracestate: header(head, "tracestate"),
         };
-        let mut span = self.tracer.server(&start);
+        self.tracer.server(&start)
+    }
+
+    async fn spanned(&self, path: String, request: Request<'_>) -> Response {
+        let mut span = self.started(&path, &request.head);
         let mut body = Counted {
             inner: request.body,
             read: 0,

@@ -14,9 +14,10 @@ use sr_json::{Map, Number, Style, Value, Writer};
 use crate::auth::{authenticate, Admitted, Refusal};
 use crate::configsync;
 use crate::etag;
+use crate::pretag::Key;
 use crate::request::{decode_context, utf8_lossy_per_byte};
 use crate::server::{AppState, EVALUATE_BULK};
-use crate::service::{Body, Request, Response};
+use crate::service::{Body, Head, Request, Response};
 
 const JSON: &str = "application/json";
 const CONTENT_TYPE: &str = "content-type";
@@ -345,6 +346,36 @@ struct Asked<'a> {
     ctx: &'a Context,
 }
 
+// Apart from the async function that waits for the evaluation: `Flag` mixes public and private fields, and Rattle has
+// no proof of sending a future that names such a type of another crate.
+/// What the span of a single evaluation tells once it is done.
+fn describe_span(
+    state: &AppState,
+    span: &mut Child,
+    asked: Asked<'_>,
+    outcome: Option<&Outcome<'_>>,
+) {
+    let Asked {
+        set,
+        flag_key,
+        headers,
+        ..
+    } = asked;
+    if let Some(outcome) = outcome.filter(|o| o.reason != Reason::Error) {
+        describe_evaluation(span, flag_key, outcome);
+        state.settings.span_entries.record_flag(
+            span,
+            headers,
+            set.and_then(|set| set.flags.get(flag_key))
+                .map(|prepared| prepared.flag()),
+            outcome,
+        );
+    } else {
+        // a failed evaluation has the request headers of the bootstrap alone
+        state.settings.span_entries.record_request(span, headers);
+    }
+}
+
 /// Go `flagEvaluation`: the evaluation under its span, a child of the server span.
 async fn evaluate_in_span<'a>(
     asked: Asked<'a>,
@@ -355,10 +386,7 @@ async fn evaluate_in_span<'a>(
         .unwrap_or_else(Trace::off)
         .child("flagEvaluation", SpanKind::Internal);
     let Asked {
-        set,
-        flag_key,
-        headers,
-        ctx,
+        set, flag_key, ctx, ..
     } = asked;
     let outcome = match set {
         Some(set) => {
@@ -366,22 +394,7 @@ async fn evaluate_in_span<'a>(
         }
         None => None,
     };
-    if let Some(outcome) = outcome.as_ref().filter(|o| o.reason != Reason::Error) {
-        describe_evaluation(&mut span, flag_key, outcome);
-        state.settings.span_entries.record_flag(
-            &mut span,
-            headers,
-            set.and_then(|set| set.flags.get(flag_key))
-                .map(|prepared| prepared.flag()),
-            outcome,
-        );
-    } else {
-        // a failed evaluation has the request headers of the bootstrap alone
-        state
-            .settings
-            .span_entries
-            .record_request(&mut span, headers);
-    }
+    describe_span(state, &mut span, asked, outcome.as_ref());
     outcome
 }
 
@@ -476,33 +489,69 @@ pub(crate) async fn evaluate_one_admitted(
     request: Request<'_>,
 ) -> Response {
     let Request { head, body } = request;
-    let headers = head.headers;
-    let set = match Admitted::of(admitted, &headers, &state.registry) {
-        Ok(admitted) => admitted.set,
-        Err(refusal) => return refused(refusal),
+    let (set, flag_key) = match asked_one(state, admitted, &head) {
+        Ok(asked) => asked,
+        Err(response) => return response,
     };
-    let flag_key = flag_key_of(split_target(&head.target).0);
-    let context = match read_context(&headers, body, state.settings.max_body_bytes).await {
-        Ok(context) => context,
-        Err(err) => return evaluate_error("INVALID_CONTEXT", &err.details(), &flag_key),
+    let context = read_context(&head.headers, body, state.settings.max_body_bytes).await;
+    let ctx = match context_one(state, context, &flag_key) {
+        Ok(ctx) => ctx,
+        Err(response) => return response,
     };
-    let Some(mut context) = context else {
-        return evaluate_error(
-            "INVALID_CONTEXT",
-            "Semaphore requires an evaluation context in the request.",
-            &flag_key,
-        );
-    };
-    strip_date(state.settings.allow_context_date_time, &mut context);
-    let ctx = eval_context(context, &state.settings.context_enrichment);
-    let details_text = format!("Error while evaluating the flag: {flag_key}");
     let asked = Asked {
         set: set.as_deref(),
         flag_key: &flag_key,
-        headers: &headers,
+        headers: &head.headers,
         ctx: &ctx,
     };
     let outcome = evaluate_in_span(asked, state, trace).await;
+    answer_one(state, set.as_deref(), &flag_key, outcome)
+}
+
+// The parts of a single evaluation between its waits are plain functions, so that its future keeps their results alone.
+
+/// Who asks and for which flag.
+fn asked_one(
+    state: &AppState,
+    admitted: Option<Admitted>,
+    head: &Head,
+) -> Result<(Option<Arc<FlagSetState>>, String), Response> {
+    let set = match Admitted::of(admitted, &head.headers, &state.registry) {
+        Ok(admitted) => admitted.set,
+        Err(refusal) => return Err(refused(refusal)),
+    };
+    Ok((set, flag_key_of(split_target(&head.target).0)))
+}
+
+/// The evaluation context of the body that was read.
+fn context_one(
+    state: &AppState,
+    context: Result<Option<Map>, ReadError>,
+    flag_key: &str,
+) -> Result<Context, Response> {
+    let context = match context {
+        Ok(context) => context,
+        Err(err) => return Err(evaluate_error("INVALID_CONTEXT", &err.details(), flag_key)),
+    };
+    let Some(mut context) = context else {
+        return Err(evaluate_error(
+            "INVALID_CONTEXT",
+            "Semaphore requires an evaluation context in the request.",
+            flag_key,
+        ));
+    };
+    strip_date(state.settings.allow_context_date_time, &mut context);
+    Ok(eval_context(context, &state.settings.context_enrichment))
+}
+
+/// The answer of a single evaluation.
+fn answer_one(
+    state: &AppState,
+    set: Option<&FlagSetState>,
+    flag_key: &str,
+    outcome: Option<Outcome<'_>>,
+) -> Response {
+    let details_text = format!("Error while evaluating the flag: {flag_key}");
     let Some(outcome) = outcome else {
         // a flag that the flag set does not hold is not usage (Go `Set.Count`)
         return json_body(
@@ -510,17 +559,17 @@ pub(crate) async fn evaluate_one_admitted(
             object(&[
                 ("errorCode", "FLAG_NOT_FOUND"),
                 ("errorDetails", &details_text),
-                ("key", &flag_key),
+                ("key", flag_key),
             ]),
         );
     };
-    if let Some(counters) = set.as_deref().and_then(FlagSetState::counters) {
+    if let Some(counters) = set.and_then(FlagSetState::counters) {
         // every answer that holds the flag counts, an error and a disabled flag too (Go `countUsage` runs before the
         // reason is read)
-        counters.count(&flag_key, state.clock.now().as_second());
+        counters.count(flag_key, state.clock.now().as_second());
     }
     if outcome.reason == Reason::Error {
-        return evaluate_error(error_code(&outcome), &details_text, &flag_key);
+        return evaluate_error(error_code(&outcome), &details_text, flag_key);
     }
     let metadata = Metadata {
         held: Some(outcome.metadata),
@@ -537,7 +586,7 @@ pub(crate) async fn evaluate_one_admitted(
     };
     let mut out = Writer::new(Style::Go);
     out.begin_object();
-    text_member(&mut out, "key", &flag_key);
+    text_member(&mut out, "key", flag_key);
     if let Some(value) = value {
         out.key("value");
         out.value(value);
@@ -674,45 +723,35 @@ pub(crate) async fn evaluate_bulk_admitted(
     request: Request<'_>,
 ) -> Response {
     let Request { head, body } = request;
-    let headers = head.headers;
     // one snapshot answers who asks and what the target is compared with, even when a pass publishes during the body
-    let Admitted { snapshot, set } = match Admitted::of(admitted, &headers, &state.registry) {
+    let Admitted { snapshot, set } = match admitted_bulk(state, admitted, &head.headers) {
         Ok(admitted) => admitted,
-        Err(refusal) => return refused(refusal),
+        Err(response) => return response,
     };
-    let context = match read_context(&headers, body, state.settings.max_body_bytes).await {
-        Ok(context) => context,
-        Err(err) => return invalid_context(&err.details()),
+    let context = read_context(&head.headers, body, state.settings.max_body_bytes).await;
+    let (wanted, ctx) = match context_bulk(state, context) {
+        Ok(asked) => asked,
+        Err(response) => return response,
     };
-    let Some(mut context) = context else {
-        return invalid_context("Semaphore requires an evaluation context in the request.");
-    };
-    strip_date(state.settings.allow_context_date_time, &mut context);
     let query = split_target(&head.target).1;
-    let checked = checked_set(state, query, &headers, &snapshot, (set, trace.as_ref())).await;
+    let checked = checked_set(
+        state,
+        query,
+        &head.headers,
+        &snapshot,
+        (set, trace.as_ref()),
+    )
+    .await;
     let set = match checked {
         Ok(set) => set,
         Err(refusal) => return refused(refusal),
     };
-    let wanted = flag_list(&context);
-    let ctx = eval_context(context, &state.settings.context_enrichment);
-    let legacy_only = state.settings.disable_semaphore_metadata;
     // Go `AllFlagsState`: the span of the bulk evaluation, a child of the server span
-    let mut span = trace
-        .unwrap_or_else(Trace::off)
-        .child("AllFlagsState", SpanKind::Internal);
-    state
-        .settings
-        .span_entries
-        .record_request(&mut span, &headers);
+    let mut span = bulk_span(state, trace, &head.headers);
     // Go `answerNotModified`, `noteNotModified`: a client that holds the tag of this answer costs no evaluation
-    let memo = &state.settings.tag_memo;
-    let memo_key = memo.key(set.as_deref(), &ctx, &wanted);
-    if let (Some(set), Some(key)) = (set.as_deref(), memo_key) {
-        if let Some(response) = memo.not_modified(key, &headers) {
-            count_usage(state, Some(set), &wanted);
-            return response;
-        }
+    let memo_key = state.settings.tag_memo.key(set.as_deref(), &ctx, &wanted);
+    if let Some(response) = not_modified(state, set.as_deref(), memo_key, &head.headers, &wanted) {
+        return response;
     }
     let outcomes = match &set {
         Some(set) => {
@@ -726,12 +765,83 @@ pub(crate) async fn evaluate_bulk_admitted(
     );
     drop(span);
     count_usage(state, set.as_deref(), &wanted);
-    let bytes = bulk_body(&outcomes, legacy_only);
+    answer_bulk(state, &outcomes, memo_key, &head.headers)
+}
+
+/// Who asks for the bulk evaluation.
+fn admitted_bulk(
+    state: &AppState,
+    admitted: Option<Admitted>,
+    headers: &HeaderMap,
+) -> Result<Admitted, Response> {
+    match Admitted::of(admitted, headers, &state.registry) {
+        Ok(admitted) => Ok(admitted),
+        Err(refusal) => Err(refused(refusal)),
+    }
+}
+
+/// The flags asked for and the evaluation context of the body that was read.
+fn context_bulk(
+    state: &AppState,
+    context: Result<Option<Map>, ReadError>,
+) -> Result<(BTreeSet<String>, Context), Response> {
+    let context = match context {
+        Ok(context) => context,
+        Err(err) => return Err(invalid_context(&err.details())),
+    };
+    let Some(mut context) = context else {
+        return Err(invalid_context(
+            "Semaphore requires an evaluation context in the request.",
+        ));
+    };
+    strip_date(state.settings.allow_context_date_time, &mut context);
+    let wanted = flag_list(&context);
+    Ok((
+        wanted,
+        eval_context(context, &state.settings.context_enrichment),
+    ))
+}
+
+fn bulk_span(state: &AppState, trace: Option<Trace>, headers: &HeaderMap) -> Child {
+    let mut span = trace
+        .unwrap_or_else(Trace::off)
+        .child("AllFlagsState", SpanKind::Internal);
+    state
+        .settings
+        .span_entries
+        .record_request(&mut span, headers);
+    span
+}
+
+/// The 304 of a client that holds the tag of this answer.
+fn not_modified(
+    state: &AppState,
+    set: Option<&FlagSetState>,
+    memo_key: Option<Key>,
+    headers: &HeaderMap,
+    wanted: &BTreeSet<String>,
+) -> Option<Response> {
+    let (set, key) = (set?, memo_key?);
+    let response = state.settings.tag_memo.not_modified(key, headers)?;
+    count_usage(state, Some(set), wanted);
+    Some(response)
+}
+
+/// The answer of a bulk evaluation.
+fn answer_bulk(
+    state: &AppState,
+    outcomes: &[(&str, Outcome<'_>)],
+    memo_key: Option<Key>,
+    headers: &HeaderMap,
+) -> Response {
+    let legacy_only = state.settings.disable_semaphore_metadata;
+    let memo = &state.settings.tag_memo;
+    let bytes = bulk_body(outcomes, legacy_only);
     let tag = tag_of(&bytes);
     if let Some(key) = memo_key {
         memo.put(key, &tag);
     }
-    if matches_tag(&headers, tag.as_bytes()) {
+    if matches_tag(headers, tag.as_bytes()) {
         return not_modified_with(&tag);
     }
     let mut response = Response {

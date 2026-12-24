@@ -10,7 +10,7 @@ use sr_core::evaluation::evaluate_one_in;
 use sr_core::lanes::LaneKey;
 use sr_core::loader::{Loader, LoaderConfig, SetSource};
 use sr_core::poll::TimerWaiter;
-use sr_core::segments::{CallBound, ConnStates, SegmentSetup, Ticker};
+use sr_core::segments::{CallBound, ConnStates, SegmentSetup, Store, Ticker};
 use sr_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use sr_core::state::{Readiness, Registry, Status};
 use sr_core::trace::Child;
@@ -23,6 +23,7 @@ use sr_time::Timestamp;
 use crate::common::run;
 
 mod held;
+mod parsed;
 mod wired;
 
 const KEY: &str = "reload-key";
@@ -150,6 +151,11 @@ struct Rig {
 }
 
 fn rig_over(handle: &Handle, mem: &Arc<Mem>) -> Rig {
+    rig_at(handle, mem, Some("sets/"), None)
+}
+
+/// A rig whose flag set files are found under `prefix` or named by `key`.
+fn rig_at(handle: &Handle, mem: &Arc<Mem>, prefix: Option<&str>, key: Option<&str>) -> Rig {
     let sink = Capture::default();
     let log = Logger::new(Format::Text, Level::Info, Arc::new(sink.clone()));
     let source: Arc<dyn Source> = Arc::<Mem>::clone(mem);
@@ -157,8 +163,8 @@ fn rig_over(handle: &Handle, mem: &Arc<Mem>) -> Rig {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
             connection: "mem".to_owned(),
-            prefix: Some("sets/".to_owned()),
-            key: None,
+            prefix: prefix.map(str::to_owned),
+            key: key.map(str::to_owned),
         }],
         default_set: None,
     };
@@ -1013,6 +1019,26 @@ fn segments_rig(handle: &Handle, mem: &Arc<Mem>) -> Rig {
         max_id: 0,
     });
     rig
+}
+
+const SEGMENT_SET: &str = "name: s\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n";
+const SNAPSHOT: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: snap, connection: mem, mode: snapshot, version: {key: snap-version}}\n";
+const GATED: &str = "gated:\n  variations: {a: A, b: B}\n  targeting:\n    - {name: in, query: 'userId in segment(\"snap\")', variation: a}\n  defaultRule: {name: d, variation: b}\n";
+
+/// The segment setup over `stores`, telling the states of the connections to `log`.
+fn setup_with(stores: BTreeMap<String, Arc<dyn Store>>, log: Logger) -> SegmentSetup {
+    SegmentSetup {
+        call: CallBound::new(
+            None,
+            Arc::new(TimerWaiter::new(Arc::new(ManualTimer::new()))),
+        ),
+        states: ConnStates::logged(log),
+        stores,
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker),
+        lru: None,
+        max_id: 0,
+    }
 }
 
 fn defines_beta(rig: &Rig) -> bool {

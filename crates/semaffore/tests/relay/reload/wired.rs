@@ -1,17 +1,19 @@
 //! Rows over the real routes on a bound listener, and the start gate against the passes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use semaffore::app::{first_start_end, start_failure, RunError};
+use sr_config::Layout;
 use sr_core::loader::Loader;
 use sr_core::poll::{
     run_after_connections_refreshable, Awaited, Check, Class, PollSettings, Polling, Spread,
     StartFailed, StartGate, Tally, Target, Waiter, CHECK_RETRY_EVERY,
 };
+use sr_core::segments::{default_key, Store};
 use sr_core::source::BoxFuture;
 use sr_core::state::{Readiness, Registry, Status};
 use sr_http::listen::{serve, Env, Limits, Server, Stats};
@@ -21,8 +23,9 @@ use sr_log::{Capture, Format, Level, Logger};
 use sr_rt::net::TcpListener;
 use sr_rt::{mpsc, now_or_never, oneshot, watch, yield_now, Handle, JoinHandle, ManualTimer};
 
-use super::{flag_file, rig_over, value, FixedClock, Mem, KEY, SET};
+use super::{flag_file, rig_over, value, FixedClock, Mem, GATED, KEY, SEGMENT_SET, SET, SNAPSHOT};
 use crate::common::{exchange, run, wiring, BOUND};
+use crate::seg_store::MemoryStore;
 
 struct Served {
     address: String,
@@ -488,4 +491,58 @@ fn a_failed_store_is_named_when_the_watchdog_is_ready_too() {
         "{ended:?}"
     );
     assert_eq!(sink.lines_with("store-one"), 1, "{}", sink.text());
+}
+
+/// The variant of the gated flag for `user`.
+fn variant(served: &Served, user: &str) -> Option<String> {
+    let body = format!("{{\"context\":{{\"userId\":\"{user}\"}}}}");
+    let request = format!(
+        "POST /ofrep/v1/evaluate/flags/gated HTTP/1.1\r\nHost: relay\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let (_, body) = answer(&served.address, &request);
+    body.get("variant")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// A store that a segment needs is down at the first pass, which still loads the flags; the store comes up, the next
+/// pass reads the snapshot, and the relay is ready and answers from it.
+#[test]
+fn a_segment_store_that_was_down_at_the_first_pass_is_read_by_the_next() {
+    run(|handle| async move {
+        let mem = Arc::new(Mem::default());
+        mem.put("sets/s.yaml", SEGMENT_SET);
+        mem.put("f.yaml", GATED);
+        mem.put("segs.yaml", SNAPSHOT);
+        let store = Arc::new(MemoryStore::default());
+        store.set_down(true);
+        let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
+        stores.insert("mem".to_owned(), Arc::<MemoryStore>::clone(&store));
+        let rig = rig_over(&handle, &mem);
+        let (registry, status) = (rig.registry, rig.status);
+        let loader = rig
+            .loader
+            .with_segments(super::setup_with(stores, Logger::disabled()));
+        let wired = wire(&handle, loader, &status, false);
+        let served = Served::start(&handle, &registry, &status);
+        passes(&status, 1).await;
+        assert_ne!(
+            variant(&served, "alice").as_deref(),
+            Some("a"),
+            "the snapshot is not loaded yet"
+        );
+        assert_eq!(probe(&served, "/readyz").1, "waiting-for-connections");
+        store.set_down(false);
+        store.put_set(&default_key("", "snap", Layout::Set), &["alice"]);
+        store.put_version("snap-version", "1");
+        wired.bring_up(&status).await;
+        wired.tick.send(()).await.unwrap();
+        passes(&status, 2).await;
+        assert_eq!(probe(&served, "/readyz"), (200, "serving".to_owned()));
+        assert_eq!(variant(&served, "alice").as_deref(), Some("a"));
+        wired.end().await;
+        served.end().await;
+    });
 }

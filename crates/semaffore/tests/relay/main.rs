@@ -10,3 +10,5 @@
 #[path = "../common/mod.rs"]
 mod common;
 mod reload;
+#[path = "../common/seg_store.rs"]
+mod seg_store;

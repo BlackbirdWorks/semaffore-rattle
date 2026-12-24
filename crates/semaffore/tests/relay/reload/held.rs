@@ -7,20 +7,17 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sr_core::loader::{Loader, LoaderConfig, SetSource};
-use sr_core::poll::TimerWaiter;
-use sr_core::segments::{
-    CallBound, Command, ConnStates, ProbePlan, Reply, SegmentSetup, Store, StoreError,
-};
+use sr_core::segments::{Command, ProbePlan, Reply, Store, StoreError};
 use sr_core::source::{BoxFuture, Source};
 use sr_core::state::{Readiness, Registry, Status};
 use sr_eval::Clock;
 use sr_log::Logger;
-use sr_rt::{Handle, ManualTimer};
+use sr_rt::Handle;
 use sr_time::Timestamp;
 
 use super::{
-    defines_beta, flag_file, named, rig_over, segments_bucket, segments_rig, served, value,
-    ManualTicker, Mem, Rig, BROKEN, ENTRY_SET, KEY, SEGMENTS_SET, SET, STATIC_SEGMENTS,
+    defines_beta, flag_file, named, rig_over, segments_bucket, segments_rig, served, setup_with,
+    value, Mem, Rig, BROKEN, ENTRY_SET, KEY, SEGMENTS_SET, SET, STATIC_SEGMENTS,
 };
 use crate::common::run;
 
@@ -584,21 +581,6 @@ impl Store for Recording {
     }
 }
 
-fn setup(stores: BTreeMap<String, Arc<dyn Store>>) -> SegmentSetup {
-    SegmentSetup {
-        call: CallBound::new(
-            None,
-            Arc::new(TimerWaiter::new(Arc::new(ManualTimer::new()))),
-        ),
-        states: ConnStates::logged(Logger::disabled()),
-        stores,
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker),
-        lru: None,
-        max_id: 0,
-    }
-}
-
 /// The stores are told the commands of what is served: a refused build does not replace them.
 #[test]
 fn a_refused_build_does_not_replace_the_commands_a_store_was_told() {
@@ -615,7 +597,9 @@ fn a_refused_build_does_not_replace_the_commands_a_store_was_told() {
         let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
         stores.insert("mem".to_owned(), Arc::<Recording>::clone(&store));
         let mut rig = rig_over(&handle, &mem);
-        rig.loader = rig.loader.with_segments(setup(stores));
+        rig.loader = rig
+            .loader
+            .with_segments(setup_with(stores, Logger::disabled()));
         let told = || {
             let plans = store.declared.lock().unwrap().clone();
             let sets = plans.iter().flat_map(|plan| &plan.sets);
@@ -656,7 +640,7 @@ fn two_buckets(handle: &Handle, mem: &Arc<Mem>, other: &Arc<Mem>) -> Rig {
         Arc::clone(&status),
     );
     let mut rig = rig_over(handle, mem);
-    rig.loader = loader.with_segments(setup(BTreeMap::new()));
+    rig.loader = loader.with_segments(setup_with(BTreeMap::new(), Logger::disabled()));
     rig.registry = registry;
     rig.status = status;
     rig

@@ -77,7 +77,7 @@ enum Ended {
 
 /// Resolves when the stop is told (also when its sender is gone).
 async fn halted(stop: &mut watch::Receiver<bool>) {
-    let _ = stop.wait_for(|stopped| *stopped).await;
+    let _ = stop.wait_true().await;
 }
 
 fn gate_of(lane: &Loader, env: &Env) -> Option<Refresher> {

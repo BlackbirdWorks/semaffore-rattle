@@ -102,7 +102,7 @@ fn a_file_loses_only_its_trailing_line_break() {
                 from_file: Some(path.display().to_string()),
             };
             assert_eq!(
-                resolve_secret_with(&handle, Some(&secret), |_| None).await,
+                resolve_secret_with(&handle, Some(&secret), &|_| None).await,
                 Ok(Some(want.to_owned())),
                 "{name}"
             );
@@ -152,13 +152,13 @@ fn a_reference_that_cannot_be_read_is_an_error_and_an_absent_key_is_not() {
         ];
         for (name, secret) in rows {
             assert_eq!(
-                resolve_secret_with(&handle, Some(&secret), |_| None).await,
+                resolve_secret_with(&handle, Some(&secret), &|_| None).await,
                 Err(Unresolved),
                 "{name}"
             );
         }
         assert_eq!(
-            resolve_secret_with(&handle, None, |_| None).await,
+            resolve_secret_with(&handle, None, &|_| None).await,
             Ok(None),
             "key absent"
         );
@@ -208,7 +208,7 @@ fn a_variable_is_read_through_the_lookup() {
                 from_file: None,
             };
             assert_eq!(
-                resolve_secret_with(&handle, Some(&secret), var).await,
+                resolve_secret_with(&handle, Some(&secret), &var).await,
                 case.want,
                 "{}",
                 case.name
@@ -228,7 +228,7 @@ fn a_file_that_is_not_text_cannot_be_resolved() {
             from_env_b64: None,
             from_file: Some(path.display().to_string()),
         };
-        let got = resolve_secret_with(&handle, Some(&secret), |_| None).await;
+        let got = resolve_secret_with(&handle, Some(&secret), &|_| None).await;
         assert_eq!(got, Err(Unresolved));
         assert_eq!(Unresolved.to_string(), "the secret cannot be resolved");
         let none = Secret {
@@ -236,7 +236,7 @@ fn a_file_that_is_not_text_cannot_be_resolved() {
             from_env_b64: None,
             from_file: None,
         };
-        let got = resolve_secret_with(&handle, Some(&none), |_| None).await;
+        let got = resolve_secret_with(&handle, Some(&none), &|_| None).await;
         assert_eq!(got, Ok(None), "a reference that names no source");
     });
 }

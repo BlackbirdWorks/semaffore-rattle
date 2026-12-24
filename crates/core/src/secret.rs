@@ -66,7 +66,7 @@ impl std::error::Error for Unresolved {}
 async fn secret_text(
     handle: &Handle,
     secret: &Secret,
-    var: impl Fn(&str) -> Option<String>,
+    var: &Lookup,
 ) -> Result<Option<String>, Unresolved> {
     if let Some(name) = secret.from_env.as_deref().filter(|n| !n.is_empty()) {
         return var(name).map(Some).ok_or(Unresolved);
@@ -101,10 +101,13 @@ pub type Lookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 ///
 ///
 /// The file is read on the blocking pool of the runtime of `handle`.
+///
+/// `var` is not generic: Rattle refuses another crate that awaits this future with the caller's type in it (a compiler
+/// bug).
 pub async fn resolve_secret_with(
     handle: &Handle,
     secret: Option<&Secret>,
-    var: impl Fn(&str) -> Option<String>,
+    var: &Lookup,
 ) -> Result<Option<String>, Unresolved> {
     match secret {
         Some(s) => secret_text(handle, s, var).await,

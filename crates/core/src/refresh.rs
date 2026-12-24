@@ -552,7 +552,7 @@ impl Job {
     /// it ends with its pass or at its own bound, whether or not a request still waits for it.
     async fn run(self, names: Vec<String>, mut stopping: watch::Receiver<bool>) {
         // told to stop, or the gate is gone: that branch goes first
-        let outcome = race2(stopping.wait_for(|stop| *stop), self.check(&names)).await;
+        let outcome = race2(stopping.wait_true(), self.check(&names)).await;
         let checked = match outcome {
             Race2::First(_) => false,
             Race2::Second(checked) => checked,
@@ -772,10 +772,15 @@ impl BoundedCheck {
             self.start_check(round, names);
         }
         let mut result = round.result.subscribe();
-        result
-            .wait_for(Option::is_some)
-            .await
-            .is_ok_and(|done| *done == Some(true))
+        // not `wait_for`: Rattle refuses a future of another crate that holds its predicate
+        loop {
+            if let Some(done) = *result.borrow_and_update() {
+                break done;
+            }
+            if result.changed().await.is_err() {
+                break false;
+            }
+        }
     }
 }
 

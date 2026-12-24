@@ -147,13 +147,7 @@ pub(crate) async fn run_writer(
         if stopping {
             return;
         }
-        match race3(
-            stop.wait_for(|stopped| *stopped),
-            published.changed(),
-            passes.changed(),
-        )
-        .await
-        {
+        match race3(stop.wait_true(), published.changed(), passes.changed()).await {
             Race3::First(stopped) => abandoned = stopped.is_err(),
             Race3::Second(changed) | Race3::Third(changed) => {
                 if changed.is_err() {

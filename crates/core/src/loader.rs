@@ -1859,7 +1859,7 @@ impl Loader {
                 // the stop first, as the original `biased;` select
                 sr_rt::race2(
                     async {
-                        let _ = restoring.give_up.wait_for(|give_up| *give_up).await;
+                        let _ = restoring.give_up.wait_true().await;
                     },
                     async {
                         Box::pin(built.follow_meta()).await;

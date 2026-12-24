@@ -490,6 +490,18 @@ pub async fn run_after_connections_refreshable(
     polling: Polling,
     places: Option<Arc<Places>>,
 ) -> Result<(), StartFailed> {
+    // TODO(rattle-route): boxed to get past compiler proof bug, remove
+    let run: BoxFuture<'_, Result<(), StartFailed>> = Box::pin(
+        run_after_connections_refreshable_unboxed(gate, polling, places),
+    );
+    run.await
+}
+
+async fn run_after_connections_refreshable_unboxed(
+    gate: StartGate,
+    polling: Polling,
+    places: Option<Arc<Places>>,
+) -> Result<(), StartFailed> {
     let StartGate {
         waits,
         limit,
@@ -629,6 +641,18 @@ pub const HOLD_STEP: Duration = Duration::from_millis(100);
 /// step, with no names or ids. A `segments hold refresh` root span is started per connection with due held sets when
 /// `tracer` is set.
 pub async fn run_holder_traced(
+    registry: Arc<Registry>,
+    waiter: &dyn Waiter,
+    stop: watch::Receiver<bool>,
+    tracer: Option<crate::trace::SharedTracer>,
+) {
+    // TODO(rattle-route): boxed to get past compiler proof bug, remove
+    let run: BoxFuture<'_, ()> =
+        Box::pin(run_holder_traced_unboxed(registry, waiter, stop, tracer));
+    run.await
+}
+
+async fn run_holder_traced_unboxed(
     registry: Arc<Registry>,
     waiter: &dyn Waiter,
     mut stop: watch::Receiver<bool>,
@@ -781,7 +805,18 @@ async fn watch_pass(pass: WatchPass, work: Vec<(Arc<Segments>, Due, Vec<StoreChe
 pub async fn run_meta_watch(
     watch: MetaWatch,
     waiter: &dyn Waiter,
-    mut jitter: impl FnMut(Duration) -> Duration,
+    jitter: impl FnMut(Duration) -> Duration + Send,
+    stop: watch::Receiver<bool>,
+) {
+    // TODO(rattle-route): boxed to get past compiler proof bug, remove
+    let run: BoxFuture<'_, ()> = Box::pin(run_meta_watch_unboxed(watch, waiter, jitter, stop));
+    run.await
+}
+
+async fn run_meta_watch_unboxed(
+    watch: MetaWatch,
+    waiter: &dyn Waiter,
+    mut jitter: impl FnMut(Duration) -> Duration + Send,
     mut stop: watch::Receiver<bool>,
 ) {
     let MetaWatch {
@@ -1070,6 +1105,17 @@ pub struct Checked<'a> {
 /// the check with no line. The outcome is recorded in `tally` (the count of every
 /// connection of the start).
 pub async fn run_check_counted(
+    checked: Checked<'_>,
+    waiter: &dyn Waiter,
+    stop: watch::Receiver<bool>,
+    tally: &Tally,
+) {
+    // TODO(rattle-route): boxed to get past compiler proof bug, remove
+    let run: BoxFuture<'_, ()> = Box::pin(run_check_counted_unboxed(checked, waiter, stop, tally));
+    run.await
+}
+
+async fn run_check_counted_unboxed(
     checked: Checked<'_>,
     waiter: &dyn Waiter,
     mut stop: watch::Receiver<bool>,

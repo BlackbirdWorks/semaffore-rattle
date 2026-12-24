@@ -186,6 +186,21 @@ impl Relay {
         Self { child, log }
     }
 
+    /// The relay with nothing in its environment but `env`, whose values need not be UTF-8.
+    #[must_use]
+    pub fn start_bare(dir: &Path, env: &[(&str, &std::ffi::OsStr)]) -> Self {
+        let log = dir.join("relay.log");
+        let file = std::fs::File::create(&log).unwrap();
+        let child = Command::new(relay_bin())
+            .env_clear()
+            .envs(env.iter().copied())
+            .stdout(Stdio::from(file.try_clone().unwrap()))
+            .stderr(Stdio::from(file))
+            .spawn()
+            .unwrap();
+        Self { child, log }
+    }
+
     pub fn signal(&self, name: &str) {
         let status = Command::new("kill")
             .arg(format!("-{name}"))

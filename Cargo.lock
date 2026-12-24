@@ -480,6 +480,7 @@ dependencies = [
  "sr-log",
  "sr-otel",
  "sr-otlp",
+ "sr-resp",
  "sr-rt",
  "sr-s3",
  "sr-sys",

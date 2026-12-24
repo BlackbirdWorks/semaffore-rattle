@@ -383,3 +383,9 @@ pub fn make_fifo(path: &Path) -> bool {
         .status()
         .is_ok_and(|status| status.success())
 }
+
+/// What a relay says when another socket took its port first.
+pub const PORT_LOST: &str = "Address already in use";
+
+/// The starts a row tries before it gives up on a port.
+pub const PORT_TRIES: usize = 5;

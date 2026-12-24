@@ -1188,6 +1188,38 @@ rattle_test(
 )
 
 rattle_library(
+    name = "core_status_it",
+    srcs = glob(
+        ["tests/**"],
+        allow_empty = True,
+        exclude = ["tests/*.rs"],
+    ) + ["tests/status.rs"],
+    const_eval = True,
+    crate_edition = "2021",
+    root = "tests/status.rs",
+    tags = ["manual"],
+    deps = [
+        "//crates/config:sr_config",
+        ":sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/rules:sr_rules",
+        "//lib/crypto:sr_crypto",
+        "//lib/hashseed:sr_hashseed",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/lru:sr_lru",
+        "//lib/rt:sr_rt",
+        "//lib/time:sr_time",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "status_test",
+    crate = ":core_status_it",
+)
+
+rattle_library(
     name = "core_evaluation_it",
     srcs = glob(
         ["tests/**"],

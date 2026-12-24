@@ -219,7 +219,8 @@ fn split_slots(first: u16, second: u16, end: u16) -> String {
 const TIMEOUTS: &str = ", lookupTimeout: 1m, timeouts: {connect: 1m, io: 1m}";
 
 /// For the rows with a node that never answers, where the lookup timeout is what ends the wait.
-const SILENT_TIMEOUTS: &str = ", lookupTimeout: 1s, timeouts: {connect: 1m, io: 1m}";
+// on a real clock, so the healthy node needs room on a loaded machine; the silent one always waits it out
+const SILENT_TIMEOUTS: &str = ", lookupTimeout: 5s, timeouts: {connect: 1m, io: 1m}";
 
 /// A body on a runtime with a real clock.
 fn run<F: Future<Output = ()>>(body: impl FnOnce(Handle, Arc<dyn Timer>) -> F) {

@@ -571,7 +571,7 @@ impl Conn {
     async fn drive(&self, driver: &mut Driver<'_>, mut input: Vec<u8>) {
         let mut drained = self.drained.clone();
         let mut stop: Pending<'_, ()> = Some(Box::pin(async move {
-            if drained.wait_for(|stop| *stop).await.is_err() {
+            if drained.wait_true().await.is_err() {
                 pending::<()>().await;
             }
         }));

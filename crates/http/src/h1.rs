@@ -219,7 +219,7 @@ impl Conn {
             }
             let mut room = vec![0; READ_CHUNK];
             let stopped = async {
-                if !reader.answered || drained.wait_for(|stop| *stop).await.is_err() {
+                if !reader.answered || drained.wait_true().await.is_err() {
                     pending::<()>().await;
                 }
             };

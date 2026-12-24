@@ -355,6 +355,16 @@ pub async fn serve<A: Accept>(
     env: Env,
     shutdown: impl Future<Output = ()> + Send,
 ) {
+    // TODO(rattle-route): boxed to get past compiler proof bug, remove
+    let run: BoxFuture<'_, ()> = Box::pin(serve_unboxed(server, env, shutdown));
+    run.await
+}
+
+async fn serve_unboxed<A: Accept>(
+    server: Server<A>,
+    env: Env,
+    shutdown: impl Future<Output = ()> + Send,
+) {
     let env = Env {
         log: env.log.at("semaffore_http::listen"),
         ..env
@@ -595,7 +605,7 @@ impl Conn {
         while seen.len() < PREFACE_TELLS {
             let left = room.get_mut(seen.len()..)?;
             let stopped = async {
-                if drained.wait_for(|stop| *stop).await.is_err() {
+                if drained.wait_true().await.is_err() {
                     pending::<()>().await;
                 }
             };

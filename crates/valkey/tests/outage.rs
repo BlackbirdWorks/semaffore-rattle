@@ -785,32 +785,50 @@ fn closing_the_store_ends_the_dial_task() {
 }
 
 /// The retry of the connection: a `retry` block turns it on unless it says `attempts: 0`; the count never bounds it.
+/// On the manual clock, so that the deadline of the call (`lookupTimeout: 2s`, semaffore's row) is met to the
+/// millisecond: a retried lookup is still out 1 ms before it, one that is not retried ends with the clock standing.
 #[test]
 fn a_lost_connection_is_read_again_until_the_deadline() {
-    for (name, extra, retried) in [
-        ("no retry block", "", false),
-        ("an empty block", ", retry: {}", true),
-        ("attempts 0", ", retry: {attempts: 0}", false),
-        ("attempts 1", ", retry: {attempts: 1}", true),
-        ("attempts 10", ", retry: {attempts: 10}", true),
-        ("a backoff only", ", retry: {backoff: 10ms}", true),
+    const LIMIT: Duration = Duration::from_secs(2);
+    const LAST: Duration = Duration::from_millis(1);
+    for (name, extra, sends) in [
+        ("no retry block", "", 1),
+        ("an empty block", ", retry: {}", 2),
+        ("attempts 0", ", retry: {attempts: 0}", 1),
+        ("attempts 1", ", retry: {attempts: 1}", 2),
+        ("attempts 10", ", retry: {attempts: 10}", 2),
+        ("a backoff only", ", retry: {backoff: 10ms}", 2),
     ] {
         run(|handle| async move {
-            let timer = thread_timer();
+            let (clock, timer) = timers();
             let node = Node::new("alice");
             let fake = node.serve(&handle);
             let extra = format!("{IO}, lookupTimeout: 2s, atomic: false{extra}");
             let options = GlideOptions::default();
             let store = open(&handle, &timer, &[fake.address.port()], &extra, &options).await;
             connected(&store).await;
-            let segments = segments(&timer, &store, ONE_SET);
+            let segments = Arc::new(segments(&timer, &store, ONE_SET));
             assert_eq!(state(&segments, "s", "alice").await, MEMBER, "{name}");
             node.set(DOWN);
             let before = store.lookup_sends();
-            assert_eq!(state(&segments, "s", "bob").await, FAILED, "{name}");
-            let sends = store.lookup_sends() - before;
-            assert_eq!(sends > 1, retried, "{name}: {sends} sends");
-            assert!(sends >= 1, "{name}: not sent");
+            let start = clock.now();
+            let asked = Arc::clone(&segments);
+            let task = handle.spawn(async move { state(&asked, "s", "bob").await });
+            if sends > 1 {
+                // the second send waits for a connection that never comes: only the deadline ends it
+                // the clock moves only once the call has read it for its deadline
+                until("sent", || store.lookup_sends() > before).await;
+                until("sent again", || {
+                    clock.advance(Duration::from_micros(2));
+                    store.lookup_sends() == before + sends
+                })
+                .await;
+                clock.advance((LIMIT - LAST).saturating_sub(clock.now() - start));
+                assert!(!task.is_finished(), "{name}: ended before the deadline");
+                clock.advance(LAST);
+            }
+            assert_eq!(task.await.unwrap(), FAILED, "{name}");
+            assert_eq!(store.lookup_sends() - before, sends, "{name}");
             shut(fake, store).await;
         });
     }

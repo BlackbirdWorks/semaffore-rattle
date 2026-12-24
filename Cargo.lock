@@ -474,6 +474,7 @@ dependencies = [
  "sr-eval",
  "sr-file",
  "sr-http",
+ "sr-http1",
  "sr-httpclient",
  "sr-json",
  "sr-log",

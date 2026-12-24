@@ -22,6 +22,9 @@ use sr_time::Timestamp;
 
 use crate::common::run;
 
+mod held;
+mod wired;
+
 const KEY: &str = "reload-key";
 
 /// A secret-looking value is kept base64 encoded and decoded where it is used.
@@ -66,6 +69,14 @@ impl Mem {
             .lock()
             .unwrap()
             .insert(key.to_owned(), (stamp, body));
+    }
+
+    fn put_all(&self, files: &[(String, String)]) {
+        let mut map = self.files.lock().unwrap();
+        for (key, body) in files {
+            let stamp = self.stamp.fetch_add(1, Ordering::SeqCst);
+            map.insert(key.clone(), (stamp, body.as_bytes().to_vec()));
+        }
     }
 
     fn delete(&self, key: &str) {

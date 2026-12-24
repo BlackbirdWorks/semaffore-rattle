@@ -654,11 +654,14 @@ fn a_preface_that_no_settings_follow_is_closed_after_two_seconds() {
     let server = Running::start(api());
     let mut client = server.client();
     client.send(PREFACE);
+    // the server writes its SETTINGS only once it waits for these, so the clock may move from here
+    let mut client = support::h2::H2::resume(client.0);
+    assert!(matches!(client.frame(), Some((head, _)) if head.kind == SETTINGS));
     server.settled();
     server.timer.advance(secs(2) - MS);
     assert_eq!(server.stats.connections(), 1);
     server.timer.advance(MS);
-    let rest = client.rest();
+    let rest = Client(client.io).rest();
     let kinds = support::h2::kinds(&rest);
     assert!(!kinds.contains(&GOAWAY), "{kinds:?}");
     server.until(|stats| stats.connections() == 0);

@@ -1,6 +1,7 @@
 //! The client spans of a lookup whose transaction the server refuses: the call that was refused and the plain call
-//! that follows are two round trips, each with its own client span. The original runs these against a container; here
-//! the server is scripted to answer as Valkey 9.1 does, so the rows need none.
+//! that follows are two round trips, each with its own client span. Every row runs on a server scripted to answer as
+//! Valkey 9.1 does, and again, as the original does, on a real one (`SR_VALKEY_ADDR`, see `common/valkey.rs`). The row
+//! on a store that never connected needs no server and has no twin.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -10,6 +11,11 @@ mod common;
 mod fake_valkey;
 #[path = "common/manual.rs"]
 mod manual;
+#[allow(dead_code)]
+#[path = "relay/rig.rs"]
+mod rig;
+#[path = "common/valkey.rs"]
+mod valkey;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -38,12 +44,12 @@ struct Behaviour {
 }
 
 /// A scripted server; once `paused` it holds every command.
-struct Server {
+struct Scripted {
     fake: Fake,
     paused: Arc<AtomicBool>,
 }
 
-impl Server {
+impl Scripted {
     fn start(handle: &Handle, behaviour: Behaviour) -> Self {
         let paused = Arc::new(AtomicBool::new(false));
         let held = Arc::clone(&paused);
@@ -90,9 +96,58 @@ impl Server {
         });
         Self { fake, paused }
     }
+}
+
+/// Where a row runs: on a scripted server, or on the real one at a port.
+#[derive(Clone, Copy)]
+enum On {
+    Scripted,
+    Real(u16),
+}
+
+enum Server {
+    Scripted(Scripted),
+    Real(valkey::Server),
+}
+
+impl Server {
+    async fn start(handle: &Handle, on: On, behaviour: Behaviour) -> Self {
+        match on {
+            On::Scripted => Self::Scripted(Scripted::start(handle, behaviour)),
+            On::Real(port) => {
+                let server = valkey::Server::fresh(handle, port).await;
+                if behaviour.refuse {
+                    server
+                        .cli(&["ACL", "SETUSER", "default", "-multi", "-exec"])
+                        .await;
+                }
+                if behaviour.wrong_type {
+                    server.cli(&["SET", "k", "text"]).await;
+                }
+                Self::Real(server)
+            }
+        }
+    }
 
     fn port(&self) -> u16 {
-        self.fake.address.port()
+        match self {
+            Self::Scripted(server) => server.fake.address.port(),
+            Self::Real(server) => server.port,
+        }
+    }
+
+    async fn stop(self) {
+        match self {
+            Self::Scripted(server) => server.fake.stop().await,
+            Self::Real(server) => server.reset().await,
+        }
+    }
+}
+
+/// The row on the real server, when the environment names one.
+fn real<F: std::future::Future<Output = ()>>(row: impl FnOnce(Handle, On) -> F) {
+    if let Some(port) = valkey::port(valkey::ADDRESS) {
+        run(|handle| row(handle, On::Real(port)));
     }
 }
 
@@ -179,98 +234,134 @@ fn members() -> [Command; 1] {
 
 #[test]
 fn a_refused_transaction_and_the_plain_call_after_it_each_have_a_client_span() {
-    run(|handle| async move {
-        let refuse = Behaviour {
-            refuse: true,
-            ..Behaviour::default()
-        };
-        let server = Server::start(&handle, refuse);
-        let store = store_of(&handle, server.port(), &GlideOptions::default()).await;
-        assert!(store.wait_up(common::BOUND).await);
-        let (tracer, exporter) = recording(&handle);
-        let root = tracer.background(Component::FlagSource, "lookup");
-        let commands = members();
-        let answered = store.round_trip_traced(&commands, &root.trace()).await;
-        assert!(answered.is_ok(), "the plain call after the refusal answers");
-        drop(root);
-        let mut spans = clients(&exporter);
-        spans.sort_by_key(|span| span.start);
-        let names: Vec<&str> = spans.iter().map(|span| span.name.as_str()).collect();
-        assert_eq!(names, ["MULTI SMISMEMBER EXEC", "SMISMEMBER"]);
-        assert!(
-            matches!(spans[0].status, Status::Error(_)),
-            "the refused call is an error"
-        );
-        assert_eq!(spans[1].status, Status::Ok, "the plain call is ok");
-        store.close().await;
-        server.fake.stop().await;
+    run(|handle| {
+        a_refused_transaction_and_the_plain_call_after_it_each_have_a_client_span_row(
+            handle,
+            On::Scripted,
+        )
     });
+}
+
+#[test]
+fn a_refused_transaction_and_the_plain_call_after_it_each_have_a_client_span_on_a_real_server() {
+    real(a_refused_transaction_and_the_plain_call_after_it_each_have_a_client_span_row);
+}
+
+async fn a_refused_transaction_and_the_plain_call_after_it_each_have_a_client_span_row(
+    handle: Handle,
+    on: On,
+) {
+    let refuse = Behaviour {
+        refuse: true,
+        ..Behaviour::default()
+    };
+    let server = Server::start(&handle, on, refuse).await;
+    let store = store_of(&handle, server.port(), &GlideOptions::default()).await;
+    assert!(store.wait_up(common::BOUND).await);
+    let (tracer, exporter) = recording(&handle);
+    let root = tracer.background(Component::FlagSource, "lookup");
+    let commands = members();
+    let answered = store.round_trip_traced(&commands, &root.trace()).await;
+    assert!(answered.is_ok(), "the plain call after the refusal answers");
+    drop(root);
+    let mut spans = clients(&exporter);
+    spans.sort_by_key(|span| span.start);
+    let names: Vec<&str> = spans.iter().map(|span| span.name.as_str()).collect();
+    assert_eq!(names, ["MULTI SMISMEMBER EXEC", "SMISMEMBER"]);
+    assert!(
+        matches!(spans[0].status, Status::Error(_)),
+        "the refused call is an error"
+    );
+    assert_eq!(spans[1].status, Status::Ok, "the plain call is ok");
+    store.close().await;
+    server.stop().await;
 }
 
 /// A call that its caller gives up (the lookup bound of the core) is an error with an exception event.
 #[test]
 fn a_cut_call_fails_the_client_span() {
-    run(|handle| async move {
-        let server = Server::start(&handle, Behaviour::default());
-        let store = store_of(&handle, server.port(), &GlideOptions::default()).await;
-        assert!(store.wait_up(common::BOUND).await);
-        let (tracer, exporter) = recording(&handle);
-        let commands = members();
-        assert!(store.round_trip(&commands).await.is_ok(), "connected");
-        // the server holds every command, so the caller's bound is what ends the call
-        server.paused.store(true, Ordering::SeqCst);
-        let sent = server.fake.commands().len();
-        let root = tracer.background(Component::FlagSource, "lookup");
-        let trace = root.trace();
-        let cut = race2(
-            store.round_trip_traced(&commands, &trace),
-            became(|| server.fake.commands().len() > sent),
-        )
-        .await;
-        assert!(
-            matches!(cut, Race2::Second(true)),
-            "the paused server answered"
-        );
-        drop(root);
-        let spans = clients(&exporter);
-        assert_eq!(spans.len(), 1);
-        assert!(
-            matches!(spans[0].status, Status::Error(_)),
-            "the cut call is an error"
-        );
-        let events: Vec<&str> = spans[0].events.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(events, ["exception"]);
-        store.close().await;
-        server.fake.stop().await;
-    });
+    run(|handle| a_cut_call_fails_the_client_span_row(handle, On::Scripted));
+}
+
+#[test]
+fn a_cut_call_fails_the_client_span_on_a_real_server() {
+    real(a_cut_call_fails_the_client_span_row);
+}
+
+async fn a_cut_call_fails_the_client_span_row(handle: Handle, on: On) {
+    let server = Server::start(&handle, on, Behaviour::default()).await;
+    let store = store_of(&handle, server.port(), &GlideOptions::default()).await;
+    assert!(store.wait_up(common::BOUND).await);
+    let (tracer, exporter) = recording(&handle);
+    let commands = members();
+    assert!(store.round_trip(&commands).await.is_ok(), "connected");
+    // the server holds every command, so the caller's bound is what ends the call
+    let root = tracer.background(Component::FlagSource, "lookup");
+    let trace = root.trace();
+    let call = store.round_trip_traced(&commands, &trace);
+    let held = match &server {
+        Server::Scripted(scripted) => {
+            scripted.paused.store(true, Ordering::SeqCst);
+            let sent = scripted.fake.commands().len();
+            let cut = race2(call, became(|| scripted.fake.commands().len() > sent)).await;
+            matches!(cut, Race2::Second(true))
+        }
+        Server::Real(real) => {
+            // the pause outlasts the caller's bound and ends by itself
+            real.cli(&["CLIENT", "PAUSE", "2000", "ALL"]).await;
+            let timer = wiring(&handle).timer;
+            sr_rt::timeout(&*timer, Duration::from_millis(100), call)
+                .await
+                .is_err()
+        }
+    };
+    assert!(held, "the paused server answered");
+    drop(root);
+    let spans = clients(&exporter);
+    assert_eq!(spans.len(), 1);
+    assert!(
+        matches!(spans[0].status, Status::Error(_)),
+        "the cut call is an error"
+    );
+    let events: Vec<&str> = spans[0].events.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(events, ["exception"]);
+    store.close().await;
+    server.stop().await;
 }
 
 /// An error reply of a command arrives inside the answer: the client span is an error, with a fixed text.
 #[test]
 fn an_error_reply_in_the_answer_fails_the_client_span() {
-    run(|handle| async move {
-        let wrong_type = Behaviour {
-            wrong_type: true,
-            ..Behaviour::default()
-        };
-        let server = Server::start(&handle, wrong_type);
-        let store = store_of(&handle, server.port(), &GlideOptions::default()).await;
-        assert!(store.wait_up(common::BOUND).await);
-        let (tracer, exporter) = recording(&handle);
-        let root = tracer.background(Component::FlagSource, "lookup");
-        let commands = members();
-        let answered = store.round_trip_traced(&commands, &root.trace()).await;
-        assert!(answered.is_ok(), "an error reply fails its own lookup only");
-        drop(root);
-        let spans = clients(&exporter);
-        assert_eq!(spans.len(), 1);
-        assert_eq!(
-            spans[0].status,
-            Status::Error("a command answered with an error".to_owned())
-        );
-        store.close().await;
-        server.fake.stop().await;
-    });
+    run(|handle| an_error_reply_in_the_answer_fails_the_client_span_row(handle, On::Scripted));
+}
+
+#[test]
+fn an_error_reply_in_the_answer_fails_the_client_span_on_a_real_server() {
+    real(an_error_reply_in_the_answer_fails_the_client_span_row);
+}
+
+async fn an_error_reply_in_the_answer_fails_the_client_span_row(handle: Handle, on: On) {
+    let wrong_type = Behaviour {
+        wrong_type: true,
+        ..Behaviour::default()
+    };
+    let server = Server::start(&handle, on, wrong_type).await;
+    let store = store_of(&handle, server.port(), &GlideOptions::default()).await;
+    assert!(store.wait_up(common::BOUND).await);
+    let (tracer, exporter) = recording(&handle);
+    let root = tracer.background(Component::FlagSource, "lookup");
+    let commands = members();
+    let answered = store.round_trip_traced(&commands, &root.trace()).await;
+    assert!(answered.is_ok(), "an error reply fails its own lookup only");
+    drop(root);
+    let spans = clients(&exporter);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(
+        spans[0].status,
+        Status::Error("a command answered with an error".to_owned())
+    );
+    store.close().await;
+    server.stop().await;
 }
 
 // semaphore `traceUnreached`: a lookup that finds no connection has the client span of a call, named after the kind,
@@ -302,157 +393,190 @@ fn a_lookup_on_a_store_that_never_connected_has_a_span_with_its_class() {
 /// address, a root when the dial is background work. The class of a failure stands where semaphore has the error text.
 #[test]
 fn each_try_of_the_background_dial_has_a_root_span_of_its_own() {
-    run(|handle| async move {
-        struct Case {
-            name: &'static str,
-            port: u16,
-            status: Status,
-            class: Option<&'static str>,
-        }
-        let server = Server::start(&handle, Behaviour::default());
-        let cases = [
-            Case {
-                name: "a store that answers",
-                port: server.port(),
-                status: Status::Ok,
-                class: None,
-            },
-            Case {
-                name: "nothing listens",
-                port: free_port(),
-                status: Status::Error("refused".to_owned()),
-                class: Some("refused"),
-            },
-        ];
-        for case in cases {
-            let (tracer, exporter) = recording(&handle);
-            // no wait is ever let end: one try
-            let options = GlideOptions {
-                dial_tracer: Some(DialTracer(tracer)),
-                retry_waiter: Some(RetryWaiter(ManualWaiter::new())),
-                ..GlideOptions::default()
-            };
-            let store = store_of(&handle, case.port, &options).await;
-            assert!(
-                became(|| !exporter.finished_spans().is_empty()).await,
-                "{}",
-                case.name
-            );
-            let spans = exporter.finished_spans();
-            let dial = &spans[0];
-            assert_eq!(dial.name, "valkey.dial", "{}", case.name);
-            assert!(matches!(dial.kind, SpanKind::Client), "{}", case.name);
-            assert!(dial.parent.is_none(), "{}", case.name);
-            assert_eq!(dial.status, case.status, "{}", case.name);
-            let port = case.port.to_string();
-            let mut want = vec![
-                ("db.system", "valkey"),
-                ("server.address", "127.0.0.1"),
-                ("server.port", port.as_str()),
-            ];
-            want.extend(case.class.map(|class| ("error.type", class)));
-            let want: Vec<(String, String)> = want
-                .iter()
-                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-                .collect();
-            assert_eq!(attributes(dial), want, "{}", case.name);
-            store.close().await;
-        }
-        server.fake.stop().await;
+    run(|handle| {
+        each_try_of_the_background_dial_has_a_root_span_of_its_own_row(handle, On::Scripted)
     });
+}
+
+#[test]
+fn each_try_of_the_background_dial_has_a_root_span_of_its_own_on_a_real_server() {
+    real(each_try_of_the_background_dial_has_a_root_span_of_its_own_row);
+}
+
+async fn each_try_of_the_background_dial_has_a_root_span_of_its_own_row(handle: Handle, on: On) {
+    struct Case {
+        name: &'static str,
+        port: u16,
+        status: Status,
+        class: Option<&'static str>,
+    }
+    let server = Server::start(&handle, on, Behaviour::default()).await;
+    let cases = [
+        Case {
+            name: "a store that answers",
+            port: server.port(),
+            status: Status::Ok,
+            class: None,
+        },
+        Case {
+            name: "nothing listens",
+            port: free_port(),
+            status: Status::Error("refused".to_owned()),
+            class: Some("refused"),
+        },
+    ];
+    for case in cases {
+        let (tracer, exporter) = recording(&handle);
+        // no wait is ever let end: one try
+        let options = GlideOptions {
+            dial_tracer: Some(DialTracer(tracer)),
+            retry_waiter: Some(RetryWaiter(ManualWaiter::new())),
+            ..GlideOptions::default()
+        };
+        let store = store_of(&handle, case.port, &options).await;
+        assert!(
+            became(|| !exporter.finished_spans().is_empty()).await,
+            "{}",
+            case.name
+        );
+        let spans = exporter.finished_spans();
+        let dial = &spans[0];
+        assert_eq!(dial.name, "valkey.dial", "{}", case.name);
+        assert!(matches!(dial.kind, SpanKind::Client), "{}", case.name);
+        assert!(dial.parent.is_none(), "{}", case.name);
+        assert_eq!(dial.status, case.status, "{}", case.name);
+        let port = case.port.to_string();
+        let mut want = vec![
+            ("db.system", "valkey"),
+            ("server.address", "127.0.0.1"),
+            ("server.port", port.as_str()),
+        ];
+        want.extend(case.class.map(|class| ("error.type", class)));
+        let want: Vec<(String, String)> = want
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        assert_eq!(attributes(dial), want, "{}", case.name);
+        store.close().await;
+    }
+    server.stop().await;
 }
 
 /// Semaphore `startRetryTx`: the try of a refused transaction is background work, a root span of its own and never a
 /// child of the request whose lookup started it.
 #[test]
 fn the_recheck_of_a_refused_transaction_has_a_root_span_of_its_own() {
-    run(|handle| async move {
-        let refuse = Behaviour {
-            refuse: true,
-            ..Behaviour::default()
-        };
-        let server = Server::start(&handle, refuse);
-        let (tracer, exporter) = recording(&handle);
-        let options = GlideOptions {
-            dial_tracer: Some(DialTracer(tracer)),
-            transaction_recheck: Some(Duration::ZERO),
-            ..GlideOptions::default()
-        };
-        let store = store_of(&handle, server.port(), &options).await;
-        assert!(store.wait_up(common::BOUND).await);
-        let commands = members();
-        let rechecked = || {
-            let spans = exporter.finished_spans();
-            spans
-                .into_iter()
-                .find(|span| span.name == "segments transaction recheck")
-        };
-        let began = std::time::Instant::now();
-        while rechecked().is_none() {
-            assert!(began.elapsed() < common::BOUND, "no recheck");
-            assert!(store.round_trip(&commands).await.is_ok());
-            sr_rt::yield_now().await;
-        }
-        let span = rechecked().unwrap();
-        assert!(matches!(span.kind, SpanKind::Internal));
-        assert!(span.parent.is_none());
-        store.close().await;
-        server.fake.stop().await;
+    run(|handle| {
+        the_recheck_of_a_refused_transaction_has_a_root_span_of_its_own_row(handle, On::Scripted)
     });
+}
+
+#[test]
+fn the_recheck_of_a_refused_transaction_has_a_root_span_of_its_own_on_a_real_server() {
+    real(the_recheck_of_a_refused_transaction_has_a_root_span_of_its_own_row);
+}
+
+async fn the_recheck_of_a_refused_transaction_has_a_root_span_of_its_own_row(
+    handle: Handle,
+    on: On,
+) {
+    let refuse = Behaviour {
+        refuse: true,
+        ..Behaviour::default()
+    };
+    let server = Server::start(&handle, on, refuse).await;
+    let (tracer, exporter) = recording(&handle);
+    let options = GlideOptions {
+        dial_tracer: Some(DialTracer(tracer)),
+        transaction_recheck: Some(Duration::ZERO),
+        ..GlideOptions::default()
+    };
+    let store = store_of(&handle, server.port(), &options).await;
+    assert!(store.wait_up(common::BOUND).await);
+    let commands = members();
+    let rechecked = || {
+        let spans = exporter.finished_spans();
+        spans
+            .into_iter()
+            .find(|span| span.name == "segments transaction recheck")
+    };
+    let began = std::time::Instant::now();
+    while rechecked().is_none() {
+        assert!(began.elapsed() < common::BOUND, "no recheck");
+        assert!(store.round_trip(&commands).await.is_ok());
+        sr_rt::yield_now().await;
+    }
+    let span = rechecked().unwrap();
+    assert!(matches!(span.kind, SpanKind::Internal));
+    assert!(span.parent.is_none());
+    store.close().await;
+    server.stop().await;
 }
 
 // the names and sizes are those of the client spans of semaphore for the same keys
 #[test]
 fn each_read_of_the_background_work_has_a_client_span_under_its_pass() {
-    run(|handle| async move {
-        let server = Server::start(&handle, Behaviour::default());
-        let set = "semaphore:segment:{snap}";
-        let pass = PassTrace::default();
-        let options = GlideOptions {
-            pass_trace: pass.clone(),
-            ..GlideOptions::default()
-        };
-        let store = store_of(&handle, server.port(), &options).await;
-        assert!(store.wait_up(common::BOUND).await);
-        let (inner, exporter) = recording(&handle);
-        let tracer = pass.follow(inner);
-        let root = tracer.background(Component::Segments, "snapshot refresh");
-        let meta = ["semaphore:segment:{always}:meta".to_owned()];
-        store.members(set).await.unwrap();
-        store
-            .version("semaphore:segment:snap:version")
-            .await
-            .unwrap();
-        store.size(set).await.unwrap();
-        store.metadata(&meta).await.unwrap();
-        drop(root);
-        // outside a pass nothing is traced
-        store.size(set).await.unwrap();
-        let spans = exporter.finished_spans();
-        let root = spans
-            .iter()
-            .find(|span| span.name == "segments snapshot refresh")
-            .unwrap();
-        let got: Vec<(String, bool, Option<String>)> = clients(&exporter)
-            .iter()
-            .map(|span| {
-                let size = attributes(span)
-                    .into_iter()
-                    .find(|(key, _)| key == "db.stmt_size")
-                    .map(|(_, value)| value);
-                let under = span.parent.map(|(id, _)| id) == Some(root.context.span_id());
-                (span.name.clone(), under, size)
-            })
-            .collect();
-        let want = [
-            ("SSCAN", "39"),
-            ("GET", "33"),
-            ("SCARD", "29"),
-            ("HMGET", "76"),
-        ]
-        .map(|(name, size)| (name.to_owned(), true, Some(size.to_owned())));
-        assert_eq!(got, want);
-        store.close().await;
-        server.fake.stop().await;
+    run(|handle| {
+        each_read_of_the_background_work_has_a_client_span_under_its_pass_row(handle, On::Scripted)
     });
+}
+
+#[test]
+fn each_read_of_the_background_work_has_a_client_span_under_its_pass_on_a_real_server() {
+    real(each_read_of_the_background_work_has_a_client_span_under_its_pass_row);
+}
+
+async fn each_read_of_the_background_work_has_a_client_span_under_its_pass_row(
+    handle: Handle,
+    on: On,
+) {
+    let server = Server::start(&handle, on, Behaviour::default()).await;
+    let set = "semaphore:segment:{snap}";
+    let pass = PassTrace::default();
+    let options = GlideOptions {
+        pass_trace: pass.clone(),
+        ..GlideOptions::default()
+    };
+    let store = store_of(&handle, server.port(), &options).await;
+    assert!(store.wait_up(common::BOUND).await);
+    let (inner, exporter) = recording(&handle);
+    let tracer = pass.follow(inner);
+    let root = tracer.background(Component::Segments, "snapshot refresh");
+    let meta = ["semaphore:segment:{always}:meta".to_owned()];
+    store.members(set).await.unwrap();
+    store
+        .version("semaphore:segment:snap:version")
+        .await
+        .unwrap();
+    store.size(set).await.unwrap();
+    store.metadata(&meta).await.unwrap();
+    drop(root);
+    // outside a pass nothing is traced
+    store.size(set).await.unwrap();
+    let spans = exporter.finished_spans();
+    let root = spans
+        .iter()
+        .find(|span| span.name == "segments snapshot refresh")
+        .unwrap();
+    let got: Vec<(String, bool, Option<String>)> = clients(&exporter)
+        .iter()
+        .map(|span| {
+            let size = attributes(span)
+                .into_iter()
+                .find(|(key, _)| key == "db.stmt_size")
+                .map(|(_, value)| value);
+            let under = span.parent.map(|(id, _)| id) == Some(root.context.span_id());
+            (span.name.clone(), under, size)
+        })
+        .collect();
+    let want = [
+        ("SSCAN", "39"),
+        ("GET", "33"),
+        ("SCARD", "29"),
+        ("HMGET", "76"),
+    ]
+    .map(|(name, size)| (name.to_owned(), true, Some(size.to_owned())));
+    assert_eq!(got, want);
+    store.close().await;
+    server.stop().await;
 }

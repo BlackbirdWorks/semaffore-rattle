@@ -1,0 +1,67 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_library")
+load("//lib/tls:axioms.bzl", "TLS_AXIOMS", "TLS_FOREIGN_STACK", "TLS_RUST_DEPS")
+
+# The library keeps the name of the cargo crate, which `main.rs` imports, so the program takes another.
+rattle_library(
+    name = "semaffore",
+    const_eval = True,
+    crate_edition = "2021",
+    deps = [
+        "//crates/config:sr_config",
+        "//crates/core:sr_core",
+        "//crates/eval:sr_eval",
+        "//crates/file:sr_file",
+        "//crates/http:sr_http",
+        "//crates/otel:sr_otel",
+        "//crates/s3:sr_s3",
+        "//crates/valkey:sr_valkey",
+        "//lib/awscreds:sr_awscreds",
+        "//lib/httpclient:sr_httpclient",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/otlp:sr_otlp",
+        "//lib/rt:sr_rt",
+        "//lib/sys:sr_sys",
+        "//lib/time:sr_time",
+        "//lib/tls:sr_tls",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_binary(
+    name = "relay",
+    axioms = TLS_AXIOMS,
+    const_eval = True,
+    crate_edition = "2021",
+    foreign_stack = TLS_FOREIGN_STACK,
+    rust_deps = TLS_RUST_DEPS,
+    deps = [
+        ":semaffore",
+        "//lib/awscreds:sr_awscreds",
+        "//crates/http:sr_http",
+        "//lib/log:sr_log",
+        "//lib/rt:sr_rt",
+        "@rattle//library/std",
+    ],
+)
+
+# The release build of the same source and proofs, for measurements: O3 over all the crates as one. Build it with
+# `-c opt` as well, so the Rust code behind the TLS port is optimized too.
+rattle_binary(
+    name = "relay.o3",
+    axioms = TLS_AXIOMS,
+    const_eval = True,
+    crate_edition = "2021",
+    foreign_stack = TLS_FOREIGN_STACK,
+    o3 = True,
+    rust_deps = TLS_RUST_DEPS,
+    whole_program = True,
+    deps = [
+        ":semaffore",
+        "//lib/awscreds:sr_awscreds",
+        "//crates/http:sr_http",
+        "//lib/log:sr_log",
+        "//lib/rt:sr_rt",
+        "@rattle//library/std",
+    ],
+)

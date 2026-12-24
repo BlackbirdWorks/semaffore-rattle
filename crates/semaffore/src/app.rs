@@ -317,6 +317,20 @@ async fn wired(
 /// [`RunError`] for a bootstrap file that cannot be used, a listener that fails, a start that times out, or a hard
 /// stop.
 pub async fn run_with(
+    host: Host,
+    config: &Path,
+    overrides: &Overrides,
+    variables: &Variables,
+    var: Arc<Lookup>,
+) -> Result<(), RunError> {
+    // TODO(rattle-route): boxed to get past compiler proof bug, remove
+    let run: std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(), RunError>> + Send + '_>,
+    > = Box::pin(run_with_unboxed(host, config, overrides, variables, var));
+    run.await
+}
+
+async fn run_with_unboxed(
     mut host: Host,
     config: &Path,
     overrides: &Overrides,
@@ -420,7 +434,7 @@ pub async fn run_with(
     );
     let gate = start_failure(log.clone(), failed_rx, signals.signalled);
     let outcome = {
-        let hard = hard_rx.wait_for(|hard| *hard);
+        let hard = hard_rx.wait_true();
         let start = first_start_end(gate, watchdog);
         let server = serve_listeners(
             &wiring,
@@ -597,7 +611,7 @@ pub async fn cut_by_hard_stop<T>(
     stage: impl Future<Output = T>,
     hard: &mut watch::Receiver<bool>,
 ) -> Option<T> {
-    match race2(hard.wait_for(|hard| *hard), stage).await {
+    match race2(hard.wait_true(), stage).await {
         Race2::First(_) => None,
         Race2::Second(done) => Some(done),
     }
@@ -704,8 +718,8 @@ fn spawn_reload(
         let mut told_ignored = running.ignored.clone();
         loop {
             match race3(
-                stop.wait_for(|stopped| *stopped),
-                signalled.wait_for(|signalled| *signalled),
+                stop.wait_true(),
+                signalled.wait_true(),
                 hangup.recv(),
             )
             .await
@@ -729,8 +743,8 @@ fn spawn_reload(
                 }
             });
             let ended = match race3(
-                stop.wait_for(|stopped| *stopped),
-                signalled.wait_for(|signalled| *signalled),
+                stop.wait_true(),
+                signalled.wait_true(),
                 job.join_next(),
             )
             .await
@@ -1221,7 +1235,7 @@ fn own_config_checks(
     settings.config_check = Some(shared);
     wiring.handle.spawn(async move {
         // an error is the sender gone, which is a stop too
-        let _ = stopped.wait_for(|stop| *stop).await;
+        let _ = stopped.wait_true().await;
         checks.stop().await;
     })
 }
@@ -1315,6 +1329,11 @@ struct Listeners {
     ops: Option<(TcpListener, String, Option<Identity>, Limits)>,
 }
 
+// A function, not a closure: Rattle refuses a server of another crate that holds one.
+async fn stopped_by(mut drain: watch::Receiver<bool>, mut halted: watch::Receiver<bool>) {
+    race2(drain.wait_true(), halted.wait_true()).await;
+}
+
 /// Serve the main listener and, when there is one, the ops listener; both drain on the one signal. When either fails,
 /// the relay stops with that error: the other listener is drained first.
 async fn serve_listeners(
@@ -1325,9 +1344,6 @@ async fn serve_listeners(
     tracer: Option<SharedTracer>,
 ) -> Result<(), RunError> {
     let (halt, halted) = watch::channel(false);
-    let stop_on = |mut drain: watch::Receiver<bool>, mut halted: watch::Receiver<bool>| async move {
-        race2(drain.wait_for(|done| *done), halted.wait_for(|stop| *stop)).await;
-    };
     let (main_listener, _, main_tls, main_limits) = listeners.main;
     let server = async {
         // no tracer: the bare service is served, with no wrapper and no span
@@ -1339,7 +1355,7 @@ async fn serve_listeners(
         serve_one(
             wiring,
             (main_listener, service, main_tls, main_limits),
-            stop_on(drain.clone(), halted.clone()),
+            stopped_by(drain.clone(), halted.clone()),
         )
         .await;
         Ok(())
@@ -1356,7 +1372,7 @@ async fn serve_listeners(
                 ops_tls,
                 ops_limits,
             ),
-            stop_on(drain.clone(), halted.clone()),
+            stopped_by(drain.clone(), halted.clone()),
         )
         .await;
         Ok(())

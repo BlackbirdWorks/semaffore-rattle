@@ -25,8 +25,10 @@ use sr_config::Bootstrap;
 use sr_core::flush::Flusher;
 use sr_core::loader::Loader;
 use sr_core::state::{Registry, Status};
+use sr_core::trace::SharedTracer;
 use sr_eval::Clock;
 use sr_http::server::{router, AppState};
+use sr_http::traced::Traced;
 use sr_log::{Capture, Format, Level, Logger};
 use sr_rt::{Handle, ThreadTimer, Timer};
 use sr_time::Timestamp;
@@ -324,6 +326,11 @@ pub const FIXTURE_AT: i64 = 1_749_988_800;
 impl Relay {
     /// Wiring, one loader pass, then the routes.
     pub async fn start(handle: &Handle, setup: Setup<'_>) -> Self {
+        Self::traced(handle, setup, None).await
+    }
+
+    /// [`Relay::start`], with a server span around every request on `tracer`.
+    pub async fn traced(handle: &Handle, setup: Setup<'_>, tracer: Option<SharedTracer>) -> Self {
         let dir = TempDir::new();
         for (path, text) in &setup.files {
             crate::rig::write(&dir, path, text);
@@ -361,9 +368,14 @@ impl Relay {
             clock: Arc::new(Fixed(setup.at)),
             settings: Arc::new(parts.settings),
         };
+        let routes = router(state);
+        let main = match tracer {
+            Some(tracer) => Served::start(handle, Arc::new(Traced::new(routes, tracer))),
+            None => Served::start(handle, Arc::new(routes)),
+        };
         Self {
             dir,
-            main: Served::start(handle, Arc::new(router(state))),
+            main,
             loader,
             registry,
             flusher: parts.flusher,

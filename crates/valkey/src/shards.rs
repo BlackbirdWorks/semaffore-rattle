@@ -162,7 +162,7 @@ impl<N: Node> Shard<N> {
             };
             let became_down = async {
                 // the sender lives in the shard, so the wait ends only when the node is down
-                if down.wait_for(|down| *down).await.is_err() {
+                if down.wait_true().await.is_err() {
                     std::future::pending::<()>().await;
                 }
             };

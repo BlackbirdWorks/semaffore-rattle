@@ -100,10 +100,21 @@ impl Phases {
     /// Waits for the first dial to end, at most `limit`; the phase it is in then.
     pub(crate) async fn settled(&self, limit: Duration) -> Phase {
         let mut rx = self.tx.subscribe();
-        let ended = rx.wait_for(|p| *p != Phase::Dialing);
+        // not `wait_for`: Rattle refuses a future of another crate that holds its predicate
+        let ended = async {
+            loop {
+                let phase = *rx.borrow_and_update();
+                if phase != Phase::Dialing {
+                    return Some(phase);
+                }
+                if rx.changed().await.is_err() {
+                    return None;
+                }
+            }
+        };
         match sr_rt::timeout(&*self.timer, limit, ended).await {
-            Ok(Ok(phase)) => *phase,
-            Ok(Err(_)) | Err(_) => self.now(),
+            Ok(Some(phase)) => phase,
+            Ok(None) | Err(_) => self.now(),
         }
     }
 

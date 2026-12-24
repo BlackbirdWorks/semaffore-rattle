@@ -258,7 +258,7 @@ async fn credentials(
     if conn.password.is_none() {
         return Ok(None);
     }
-    let password = resolve_secret_with(handle, conn.password.as_ref(), |key| var(key))
+    let password = resolve_secret_with(handle, conn.password.as_ref(), var)
         .await
         .ok()
         .flatten()
@@ -315,9 +315,11 @@ async fn link(
     let dial = Dial::of(&addresses, roots.clone(), connect_timeout);
     let tls = match roots {
         Some(roots) => {
-            let broken = || ValkeyBuildError::Client(name.to_owned());
             let trust = handle.spawn_blocking(move || roots.trust()).await;
-            Some(trust.map_err(|_| broken())?.map_err(|_| broken())?)
+            let Ok(Ok(trust)) = trust else {
+                return Err(ValkeyBuildError::Client(name.to_owned()));
+            };
+            Some(trust)
         }
         None => None,
     };

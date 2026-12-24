@@ -1,6 +1,7 @@
 //! A request on the client of the connection: commands as words, routed to a node by the slot of their key.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use sr_resp::{ServerError, Value};
 
@@ -47,17 +48,21 @@ pub(super) struct Mode {
     pub(super) inline: bool,
     /// The commands only read, so a replica may serve them.
     pub(super) read: bool,
+    /// Give up a connection that stays silent this long; `None` leaves it, whatever it does.
+    pub(super) silent_after: Option<Duration>,
 }
 
 /// A read that fails on the first error reply.
 pub(super) const READ: Mode = Mode {
     inline: false,
     read: true,
+    silent_after: None,
 };
 /// A read that keeps the error replies.
 pub(super) const READ_EACH: Mode = Mode {
     inline: true,
     read: true,
+    silent_after: None,
 };
 
 fn slot(words: &[String]) -> u16 {
@@ -68,7 +73,7 @@ impl Batch {
     /// The batch as one pipeline.
     pub(super) fn pipeline(&self) -> Pipeline {
         let commands: Vec<&Vec<String>> = self.commands.iter().collect();
-        pipeline(&commands, self.atomic)
+        pipeline(&commands, self.atomic, None)
     }
 
     /// The hash slot of the first key, `None` with no command.
@@ -77,8 +82,11 @@ impl Batch {
     }
 }
 
-fn pipeline(commands: &[&Vec<String>], atomic: bool) -> Pipeline {
+fn pipeline(commands: &[&Vec<String>], atomic: bool, silent_after: Option<Duration>) -> Pipeline {
     let mut pipeline = Pipeline::new();
+    if let Some(limit) = silent_after {
+        pipeline.give_up_after(limit);
+    }
     for words in commands {
         if let Some((name, rest)) = words.split_first() {
             pipeline.cmd(name);
@@ -127,7 +135,7 @@ async fn replies(
     if slots.len() < 2 {
         let commands: Vec<&Vec<String>> = batch.commands.iter().collect();
         let first = batch.commands.first().map_or(0, |words| slot(words));
-        let pipeline = pipeline(&commands, batch.atomic);
+        let pipeline = pipeline(&commands, batch.atomic, mode.silent_after);
         return one(client, read_from, mode, first, &pipeline).await;
     }
     let parts = sr_rt::join_all(slots.into_iter().map(|(slot, indexes)| async move {
@@ -135,7 +143,7 @@ async fn replies(
             .iter()
             .filter_map(|index| batch.commands.get(*index))
             .collect();
-        let pipeline = pipeline(&commands, false);
+        let pipeline = pipeline(&commands, false, mode.silent_after);
         let answer = one(client, read_from, mode, slot, &pipeline).await;
         (indexes, answer)
     }))

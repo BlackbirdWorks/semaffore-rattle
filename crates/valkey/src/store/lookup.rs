@@ -220,26 +220,6 @@ impl Drop for Reviving {
     }
 }
 
-/// Gives up the connections that serve the commands, so that each is dialled again.
-fn renew(client: &Client, batch: &Batch) {
-    match client {
-        Client::Standalone(client) => client.renew(),
-        Client::Cluster(client) => {
-            let mut slots: Vec<u16> = batch
-                .commands
-                .iter()
-                .filter_map(|words| words.get(1))
-                .map(|key| slot_of(key))
-                .collect();
-            slots.sort_unstable();
-            slots.dedup();
-            for slot in slots {
-                client.renew(slot);
-            }
-        }
-    }
-}
-
 impl ValkeyStore {
     /// Runs a batch on the client, once the connection is made.
     pub(super) async fn run_mode(
@@ -510,8 +490,10 @@ impl ValkeyStore {
     }
 
     /// Watches the lookup calls for a lost connection (semaphore `reviveAfter`): after two in a row that the store
-    /// did not answer, one task gives up the connections of the unanswered commands of the last one and sends them
-    /// until the store answers or the connect timeout ends, and counts the reconnect.
+    /// did not answer, one task sends the unanswered commands of the last one until the store answers or the connect
+    /// timeout ends, and counts the reconnect. A connection that says nothing to a try for half that bound, or for the
+    /// I/O timeout when that is shorter, is given up and dialled again (valkey-go closes a connection that does not
+    /// answer in time); one that answers, however late a lookup found it, is left to the requests that wait on it.
     fn revive_after(
         &self,
         commands: &[Command],
@@ -539,7 +521,7 @@ impl ValkeyStore {
             return;
         }
         let claim = Reviving(Arc::clone(&self.revival));
-        // only what went unanswered: the connections of the healthy nodes of a cluster are serving others
+        // only what went unanswered: the healthy nodes of a cluster have nothing to prove
         let batch = batch(&silent, false);
         let endpoint = Arc::clone(&self.endpoint);
         let waiter = Arc::clone(&self.waiter);
@@ -547,6 +529,11 @@ impl ValkeyStore {
         let read_from = self.read_from;
         let log = self.log.clone();
         let (name, bound) = (self.name.clone(), self.connect_timeout);
+        let mode = Mode {
+            // half, so that a new connection gets a try within the bound
+            silent_after: bound.checked_div(2),
+            ..READ
+        };
         let task = self.handle.spawn(async move {
             let fields = [("connection", Field::display(&name))];
             log.info("segment store: opening the lost connection again", &fields);
@@ -556,8 +543,7 @@ impl ValkeyStore {
                     let Some(client) = client.as_ref() else {
                         return;
                     };
-                    renew(client, &batch);
-                    match send::run_on(client, read_from, &batch, READ).await {
+                    match send::run_on(client, read_from, &batch, mode).await {
                         Err(err) if unanswered(&classify(&err)) => waiter.wait(REVIVE_GAP).await,
                         Ok(_) | Err(_) => return,
                     }

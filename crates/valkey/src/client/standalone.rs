@@ -142,11 +142,6 @@ impl Standalone {
         self.primary.send(pipeline).await
     }
 
-    /// Gives up the connection; it is dialled again.
-    pub fn renew(&self) {
-        self.primary.renew();
-    }
-
     /// Ends the connection and waits for its task.
     pub async fn close(self) {
         self.primary.close().await;

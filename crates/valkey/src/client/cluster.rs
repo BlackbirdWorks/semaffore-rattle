@@ -441,15 +441,6 @@ impl Cluster {
         self.inner.send(slot, true, pipeline).await
     }
 
-    /// Gives up the connections of the nodes that serve the slot; each is dialled again.
-    pub fn renew(&self, slot: u16) {
-        for replica in [false, true] {
-            if let Ok((_, node)) = self.inner.serving(slot, replica) {
-                node.renew();
-            }
-        }
-    }
-
     /// The primary that serves the slot and its connection.
     pub(crate) fn primary_node(&self, slot: u16) -> Option<((String, u16), Arc<Redial>)> {
         self.inner.serving(slot, false).ok()

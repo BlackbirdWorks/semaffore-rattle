@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use sr_resp::{encode_command, read_transaction, TransactionError, TransactionOutcome, Value};
 
 use super::ClientError;
@@ -8,6 +10,8 @@ pub struct Pipeline {
     commands: Vec<Vec<Vec<u8>>>,
     atomic: bool,
     asking: bool,
+    /// See [`Pipeline::give_up_after`].
+    silent_after: Option<Duration>,
 }
 
 impl Pipeline {
@@ -18,6 +22,7 @@ impl Pipeline {
             commands: Vec::new(),
             atomic: false,
             asking: false,
+            silent_after: None,
         }
     }
 
@@ -39,6 +44,17 @@ impl Pipeline {
     pub fn atomic(&mut self) -> &mut Self {
         self.atomic = true;
         self
+    }
+
+    /// Makes a connection that does not answer this request within `limit`, or within its I/O timeout when that is
+    /// shorter, be given up, so that it is dialled again. Any other request only fails itself.
+    pub fn give_up_after(&mut self, limit: Duration) -> &mut Self {
+        self.silent_after = Some(limit);
+        self
+    }
+
+    pub(super) const fn silent_after(&self) -> Option<Duration> {
+        self.silent_after
     }
 
     /// The same commands behind `ASKING`, written with them so that no other request comes between.
@@ -63,6 +79,7 @@ impl Pipeline {
             commands,
             atomic: false,
             asking: false,
+            silent_after: self.silent_after,
         }
     }
 

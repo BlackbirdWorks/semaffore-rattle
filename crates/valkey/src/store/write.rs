@@ -13,12 +13,14 @@ use crate::errors::{classify_write, WriteError};
 const PRIMARY: Mode = Mode {
     inline: false,
     read: false,
+    silent_after: None,
 };
 
 /// A write that keeps the error reply of each command.
 const WRITE: Mode = Mode {
     inline: true,
     read: false,
+    silent_after: None,
 };
 
 impl ValkeyStore {

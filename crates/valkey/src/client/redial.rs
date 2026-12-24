@@ -101,36 +101,43 @@ impl Redial {
         }
     }
 
-    /// One round trip, as [`Connection::send`], on the connection there is or the next one.
+    /// One round trip, as [`Connection::send`], on the connection there is or the next one. A pipeline that says so
+    /// ([`Pipeline::give_up_after`]) also gives up the connection that did not answer it: a server that says nothing
+    /// is only left by dialling it again.
     ///
     /// # Errors
-    /// [`ClientError`]; [`ClientError::Timeout`] when no connection came in time.
+    /// [`ClientError`]; [`ClientError::Timeout`] when no connection or no answer came in time.
     pub async fn send(&self, pipeline: &Pipeline) -> Result<Vec<Value>, ClientError> {
-        let exchange = async {
-            let mut current = self.shared.current.subscribe();
-            loop {
-                let connection = self.shared.current.borrow();
-                if let Some(connection) = connection.as_ref() {
-                    if !connection.is_broken() {
-                        return connection.send(pipeline).await;
-                    }
-                }
-                drop(connection);
-                self.shared.demand.notify_one();
-                if current.changed().await.is_err() {
-                    return Err(ClientError::Connection("closed"));
-                }
-            }
-        };
-        sr_rt::timeout(&*self.timer, self.io_timeout, exchange)
+        let silent_after = pipeline.silent_after();
+        let limit = silent_after.map_or(self.io_timeout, |limit| limit.min(self.io_timeout));
+        let mut used = None;
+        let answer = sr_rt::timeout(&*self.timer, limit, self.exchange(pipeline, &mut used))
             .await
-            .map_err(|_| ClientError::Timeout)?
+            .unwrap_or(Err(ClientError::Timeout));
+        if silent_after.is_some() && matches!(answer, Err(ClientError::Timeout)) {
+            if let Some(silent) = used {
+                silent.abandon();
+            }
+        }
+        answer
     }
 
-    /// Gives up the connection there is: a server that says nothing is only left by dialling it again.
-    pub fn renew(&self) {
-        if let Some(connection) = self.shared.current.borrow().as_ref() {
-            connection.abandon();
+    /// Waits for a connection and sends on it; `used` is left naming it.
+    async fn exchange(
+        &self,
+        pipeline: &Pipeline,
+        used: &mut Option<Arc<Connection>>,
+    ) -> Result<Vec<Value>, ClientError> {
+        let mut current = self.shared.current.subscribe();
+        loop {
+            let connection = self.shared.current.borrow().as_ref().clone();
+            if let Some(connection) = connection.filter(|connection| !connection.is_broken()) {
+                return used.insert(connection).send(pipeline).await;
+            }
+            self.shared.demand.notify_one();
+            if current.changed().await.is_err() {
+                return Err(ClientError::Connection("closed"));
+            }
         }
     }
 

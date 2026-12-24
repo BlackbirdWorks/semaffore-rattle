@@ -526,14 +526,18 @@ fn requests((mut from, mut to): (TcpStream, TcpStream), shared: &Shared, waiting
     while let Ok(n @ 1..) = from.read(&mut chunk) {
         let mut window = std::mem::take(&mut tail);
         window.extend_from_slice(&chunk[..n]);
-        tail = window[window.len().saturating_sub(EXEC.len())..].to_vec();
+        // one byte short of the needle, so that a command seen is not seen again in the next chunk
+        tail = window[window.len().saturating_sub(EXEC.len() - 1)..].to_vec();
         if has(&window, EXEC) {
             let armed = shared.fault.swap(NO_FAULT, Ordering::SeqCst);
             if armed == code(Fault::DropRequest) {
                 shared.fired.fetch_add(1, Ordering::SeqCst);
                 break;
             }
-            waiting.store(armed == code(Fault::DropAnswer), Ordering::SeqCst);
+            // never cleared: whatever is sent after the `EXEC` must not let its answer through
+            if armed == code(Fault::DropAnswer) {
+                waiting.store(true, Ordering::SeqCst);
+            }
         }
         if to.write_all(&chunk[..n]).is_err() {
             break;

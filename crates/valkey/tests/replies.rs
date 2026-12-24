@@ -636,7 +636,16 @@ fn two_unanswered_lookups_replace_a_silent_connection() {
         let mute = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (first_dead, muted) = (Arc::clone(&dead), Arc::clone(&mute));
         let conns: Mutex<BTreeMap<usize, Conn>> = Mutex::default();
+        // the first of the two shared lookups is answered with the second, so that the two are surely under way at once
+        let shared = std::sync::atomic::AtomicUsize::new(0);
         let fake = Fake::start(&handle, move |number, words| {
+            if is_lookup(words) {
+                match shared.fetch_add(1, Ordering::SeqCst) {
+                    0 => return Act::Mute,
+                    1 => return Act::Send(b"*1\r\n:1\r\n*1\r\n:1\r\n".to_vec()),
+                    _ => {}
+                }
+            }
             let mut dead = first_dead.lock().unwrap_or_else(PoisonError::into_inner);
             if muted.load(Ordering::SeqCst) && is_lookup(words) {
                 muted.store(false, Ordering::SeqCst);
@@ -653,7 +662,8 @@ fn two_unanswered_lookups_replace_a_silent_connection() {
                 None,
             )
         });
-        let settings = ", atomic: false, lookupTimeout: 500ms, timeouts: {connect: 1m, io: 1m}";
+        // on a real clock: the muted lookups and the reconnect's try (half of `connect`) wait these out
+        let settings = ", atomic: false, lookupTimeout: 2s, timeouts: {connect: 4s, io: 1m}";
         let store = store(&handle, &timer, &[fake.address.port()], settings, false).await;
         let commands = store_support::members("k");
         // follows valkey-go (owner decision 2026-12-23); semaffore/GLIDE: no shared call before them. A connection

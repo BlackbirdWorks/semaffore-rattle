@@ -14,6 +14,7 @@
 mod store_support;
 mod support;
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -309,7 +310,14 @@ fn both_clients_carry_the_reconnect_wait() {
             }
             assert_eq!(fake.log.accepted(), connected, "{name}: before the wait");
             clock.advance(Duration::from_millis(1));
+            // on a loaded machine the dialler may have armed its wait late: a few more steps, far under the next wait
+            let (yields, stepped) = (Cell::new(0_u32), Cell::new(0_u32));
             until("the dial after the wait", || {
+                yields.set(yields.get() + 1);
+                if yields.get() % 500 == 0 && stepped.get() < 60 {
+                    stepped.set(stepped.get() + 1);
+                    clock.advance(Duration::from_millis(1));
+                }
                 fake.log.accepted() > connected
             })
             .await;

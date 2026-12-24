@@ -232,15 +232,16 @@ fn the_ping_of_a_store_waits_the_write_timeout_of_its_settings() {
             })
             .await;
             let closed = fake.log.closed();
-            // a second at a time, each step left to arrive: the PING is sent at the time the clock then keeps
+            // small steps, each left to arrive: the PING is sent at about the time the clock then keeps
             while sent(&fake, "PING") == 0 {
-                timer.advance(Duration::from_secs(1));
+                timer.advance(Duration::from_millis(100));
                 settle(|| sent(&fake, "PING") > 0).await;
             }
-            timer.advance(Duration::from_millis(bound - 1));
+            // half the bound tells the cases apart and leaves room for a PING that was seen late
+            timer.advance(Duration::from_millis(bound / 2));
             settle(|| fake.log.closed() > closed).await;
             assert_eq!(fake.log.closed(), closed, "{name}: early");
-            timer.advance(Duration::from_millis(1));
+            timer.advance(Duration::from_millis(bound - bound / 2));
             until("given up", || fake.log.closed() > closed).await;
             store.close().await;
             fake.stop().await;

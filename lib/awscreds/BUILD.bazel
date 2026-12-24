@@ -1,0 +1,22 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "sr_awscreds",
+    const_eval = True,
+    crate_edition = "2021",
+    visibility = [
+        "//crates/s3:__pkg__",
+        "//crates/semaffore:__pkg__",
+    ],
+    deps = [
+        "//lib/http1:sr_http1",
+        "//lib/httpclient:sr_httpclient",
+        "//lib/json:sr_json",
+        "//lib/log:sr_log",
+        "//lib/rt:sr_rt",
+        "//lib/sigv4:sr_sigv4",
+        "//lib/time:sr_time",
+        "//lib/xml:sr_xml",
+        "@rattle//library/std",
+    ],
+)

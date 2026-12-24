@@ -31,7 +31,7 @@ refused.
    "Declared differences".
 2. Test driven, per unit: (a) port the unit's tests and fixtures from semaffore, run them and see them fail for the
    right reason; (b) port the code; (c) make them pass; (d) one signed commit holding both, pushed to `main`. No commit
-   to `main` with a red `task ci` (until Rattle builds, it is the cargo side: format, clippy, tests and secrets).
+   to `main` with a red `task ci` (the cargo side: format, clippy, tests and secrets).
 3. No panic on input. A panic aborts the whole process and there is no unwinding, so request and reload paths must not
    be able to panic on input: checked or saturating arithmetic, `get()` instead of indexing, typed errors, and the same
    input caps as semaffore (the limits in its rules crate, the loader caps, 64 KiB request body, 1 MiB headers).
@@ -65,9 +65,11 @@ refused.
 
 ## Dual build
 
-- Every change is green under both builds: cargo (`task ci`) and Rattle (`task rattle-build`, `task rattle-test`).
-  `ci` does not run Rattle, so that it works on a machine without it; run the Rattle tasks on the machine that has the
-  compiler before pushing. A new crate or `tests/*.rs` file needs its `BUILD.bazel` entry.
+- Every change is green under both builds: cargo (`task ci`) and Rattle (`task ci-rattle`). A new crate or
+  `tests/*.rs` file needs its `BUILD.bazel` entry.
+- Cargo CI (`.github/workflows/ci.yaml`) guards every push. A hosted runner has no Rattle compiler, so `task ci-rattle`
+  is run on the machine that has it after any change to shared crates and before a release. A change that breaks it is
+  fixed at once.
 - Not in the Rattle build yet: the crates above `lib/rt` without a `BUILD.bazel`, and the tests that a `BUILD.bazel`
   comments out as cargo only.
 - TLS in the Rattle build: `lib/tls` takes `src/ffi_rattle.rs` in the place of `ffi.rs` (the `rattle` feature), and its
@@ -181,8 +183,8 @@ Anything else found during the port is stopped and reported, not added here sile
 
 ## Verification
 
-- Per commit: `task ci` = proved `bazel build //...`, `bazel test //...`, the 90% coverage gate (per crate and total)
-  and the secrets check.
+- Per commit: `task ci` (format, clippy, tests, secrets). CI adds the 90% line coverage gate over the workspace
+  (`task coverage`) and the rows against the emulators (`task emulator`).
 - Per milestone: the acceptance suite (semaffore's black-box rows) and the differential run against a semaffore release
   build on the same bootstrap file, flags and requests: status, headers and bodies byte-identical. Never loosen the
   comparison to make a row pass. An accepted difference is listed with its reason, and its entry is removed once the

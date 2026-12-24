@@ -1,6 +1,7 @@
 version: "3"
 
-# Both sides of the dual build. `ci` is the cargo side alone, so that it runs on a machine without Rattle.
+# Both sides of the dual build. `ci` is the cargo side alone, so that it runs on a machine without Rattle. The workflow
+# .github/workflows/ci.yaml runs the same commands, and `coverage` and `emulator` in jobs of their own.
 tasks:
   fmt-check:
     desc: rustfmt, without writing
@@ -9,15 +10,15 @@ tasks:
   lint:
     desc: clippy over every target, warnings are errors
     cmds:
-      - cargo clippy --workspace --all-targets {{.CLI_ARGS}} -- -D warnings
+      - cargo clippy --locked --workspace --all-targets {{.CLI_ARGS}} -- -D warnings
   test:
     desc: every test of the workspace
     cmds:
-      - cargo test --workspace {{.CLI_ARGS}}
+      - cargo test --locked --workspace {{.CLI_ARGS}}
   coverage:
     desc: line coverage of the workspace, at least 90% (needs cargo-llvm-cov)
     cmds:
-      - cargo llvm-cov --workspace --summary-only --fail-under-lines 90 {{.CLI_ARGS}}
+      - cargo llvm-cov --locked --workspace --summary-only --fail-under-lines 90 {{.CLI_ARGS}}
   ci:
     desc: the gate of a commit
     cmds:
@@ -25,6 +26,10 @@ tasks:
       - task: lint
       - task: test
       - task: secrets-check
+  emulator:
+    desc: the rows gated on gopherstack and Valkey, in containers started for them (needs docker on Linux)
+    cmds:
+      - tools/emulators.sh
   secrets-check:
     desc: gitleaks over the tree and over every commit (needs gitleaks on PATH)
     cmds:
@@ -48,3 +53,8 @@ tasks:
     cmds:
       - task: rattle-check
       - bazel test //... {{.CLI_ARGS}}
+  ci-rattle:
+    desc: proved build and tests of every Bazel target (needs the Rattle checkout)
+    cmds:
+      - task: rattle-build
+      - task: rattle-test

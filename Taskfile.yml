@@ -58,3 +58,8 @@ tasks:
     cmds:
       - task: rattle-build
       - task: rattle-test
+  rattle-relay:
+    desc: proved release build of the relay, O3 as one program (needs the Rattle checkout)
+    cmds:
+      - task: rattle-check
+      - bazel build -c opt {{.CLI_ARGS}} //crates/semaffore:relay.o3

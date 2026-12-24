@@ -99,6 +99,10 @@ Dialect, do and don't:
 | consume a boxed trait object (a `self: Box<Self>` method) in an `async` block that has to be `Send`: `Box::pin(async move { let span = start(); work().await; span.finish() })` | hand it to a plain fn: `.. work().await; end_span(span)` (or make the block an `async fn`) |
 | await while something a `match` took from a parser is still in the function (`let (used, event) = parser.feed(&buf)?; match event { .. None => io.read(..).await }`) | parse in a plain fn that answers what to do next, and await in the caller |
 | build a value from borrowed parts in the `async` fn that then awaits, if Rattle has no proof for sending its future | build it in a plain fn and keep only what is used after the `await` |
+| one `async fn` whose match arms await different routes, when the proof of the method that awaits it does not check | give each route its own `async fn` |
+| `watch::Receiver::wait_for` in a future that another crate awaits: it holds its predicate | `Receiver<bool>::wait_true`, or loop over `borrow_and_update` and `changed` |
+| a closure (or an `impl Fn` parameter) in a future that another crate awaits | a `fn` item, a `&dyn` or concrete argument, or a named `async fn`; failing that, box the dependency's future as below |
+| remove the boxed futures marked `TODO(rattle-route)` (in `core`, `http`, `otel` and `semaffore`) | keep them until the compiler proves the plain `async fn` |
 
 Every rule sets `crate_edition = "2021"` and `const_eval = True`, and lists std in `deps`. A crate that calls the system
 needs `proofs/Lib.antt` naming the default tactic.
